@@ -1,0 +1,156 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+/**
+ * The ledger: one JSON line per event, appended to .mandrill/ledger/<YYYY-MM>.jsonl.
+ * Agents, gates and runs record what they cost and how they ended; `mandrill
+ * stats` reads it back. Recording never breaks a run: a write error is reported
+ * once and ignored.
+ *
+ * Context (which command, run, plan or node an event belongs to) travels with
+ * AsyncLocalStorage, so code deep in a run records events without being told
+ * where it is.
+ */
+
+/** Mandrill's agents, plus "team": the role-based baseline the benchmark compares against. */
+export type AgentName = "howler" | "tarsier" | "silverback" | "gibbon" | "capuchin" | "macaque" | "team";
+
+export interface Ctx {
+  command?: "review" | "index" | "do" | "plan" | "run";
+  runId?: string;
+  planId?: string;
+  nodeId?: string;
+}
+
+export interface Usage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export type LedgerEvent =
+  | {
+      type: "agent";
+      agent: AgentName;
+      model: string;
+      ok: boolean;
+      error?: string;
+      costUsd: number;
+      turns: number;
+      durationMs: number;
+      usage: Usage;
+    }
+  | { type: "gate"; gate: "contract"; passed: boolean; violations: number }
+  | { type: "gate"; gate: "command"; command: string; passed: boolean; timedOut: boolean; durationMs: number }
+  | {
+      type: "gate";
+      gate: "review";
+      passed: boolean;
+      findings: Record<"critical" | "major" | "minor" | "nit", number>;
+      costUsd: number;
+    }
+  | {
+      type: "work";
+      status: "passed" | "failed" | "cancelled" | "error";
+      reason: string | null;
+      attempts: number;
+      costUsd: number;
+      durationMs: number;
+      files: number;
+    }
+  | {
+      /** A plan was saved; its planning agents ran before the plan had an id. */
+      type: "plan";
+      costUsd: number;
+      nodes: number;
+    }
+  | {
+      type: "node";
+      kind: "work" | "explore";
+      status: "passed" | "failed" | "cancelled";
+      costUsd: number;
+      durationMs: number;
+      added?: number;
+    };
+
+export type LedgerEntry = LedgerEvent & { v: 1; ts: string; ctx: Ctx };
+
+export interface LedgerSink {
+  write(entry: LedgerEntry): void;
+}
+
+const store = new AsyncLocalStorage<Ctx>();
+let sink: LedgerSink | null = null;
+let warned = false;
+
+export function currentCtx(): Ctx {
+  return store.getStore() ?? {};
+}
+
+/** Runs `fn` with `ctx` merged over the surrounding context. */
+export function withCtx<T>(ctx: Ctx, fn: () => T): T {
+  return store.run({ ...currentCtx(), ...ctx }, fn);
+}
+
+/**
+ * Enters `ctx` for the rest of the current async flow. For the CLI, which runs
+ * one command per process; library code should use withCtx.
+ */
+export function enterCtx(ctx: Ctx): void {
+  store.enterWith({ ...currentCtx(), ...ctx });
+}
+
+export function configureLedger(next: LedgerSink | null): void {
+  sink = next;
+}
+
+export function record(event: LedgerEvent, now: Date = new Date()): void {
+  if (!sink) return;
+  try {
+    sink.write({ v: 1, ts: now.toISOString(), ctx: currentCtx(), ...event } as LedgerEntry);
+  } catch (err) {
+    if (!warned) {
+      warned = true;
+      process.emitWarning(`mandrill: could not write to the ledger: ${(err as Error).message}`);
+    }
+  }
+}
+
+/** Appends to one file per month, so the ledger never needs rewriting. */
+export function fileSink(dir: string): LedgerSink {
+  return {
+    write(entry) {
+      mkdirSync(dir, { recursive: true });
+      appendFileSync(path.join(dir, `${entry.ts.slice(0, 7)}.jsonl`), JSON.stringify(entry) + "\n");
+    },
+  };
+}
+
+export function memorySink(): LedgerSink & { entries: LedgerEntry[] } {
+  const entries: LedgerEntry[] = [];
+  return { entries, write: (e) => void entries.push(e) };
+}
+
+/** All entries, oldest first. Lines that are not valid JSON (a torn write) are skipped and counted. */
+export function readLedger(dir: string): { entries: LedgerEntry[]; skipped: number } {
+  if (!existsSync(dir)) return { entries: [], skipped: 0 };
+  const entries: LedgerEntry[] = [];
+  let skipped = 0;
+  for (const file of readdirSync(dir).filter((f) => /^\d{4}-\d{2}\.jsonl$/.test(f)).sort()) {
+    for (const line of readFileSync(path.join(dir, file), "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const e = JSON.parse(line) as LedgerEntry;
+        const valid = e && e.v === 1 && typeof e.type === "string" && typeof e.ts === "string" && typeof e.ctx === "object" && e.ctx !== null;
+        if (valid) entries.push(e);
+        else skipped++;
+      } catch {
+        skipped++;
+      }
+    }
+  }
+  entries.sort((a, b) => a.ts.localeCompare(b.ts));
+  return { entries, skipped };
+}

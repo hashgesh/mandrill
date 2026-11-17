@@ -1,0 +1,57 @@
+{
+  "model": "claude-opus-5-5",
+  "review": {
+    "effort": "high",
+    "maxTurns": 30,
+    "failOn": "major",
+    "maxDiffBytes": 400000,
+    "useIndex": true,
+    "indexMapBytes": 40000
+  },
+  "index": {
+    "effort": "low",
+    "exclude": [
+      ".mandrill/**",
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/build/**",
+      "**/*.min.*",
+      "**/*.map",
+      "**/package-lock.json",
+      "**/yarn.lock",
+      "**/pnpm-lock.yaml",
+      "**/*.lock"
+    ],
+    "maxFileBytes": 100000,
+    "batchBytes": 60000,
+    "concurrency": 4
+  },
+  "work": {
+    "effort": "high",
+    "maxTurns": 80,
+    "maxRepairs": 2,
+    "writes": [
+      "**"
+    ],
+    "gates": [
+      "npm run typecheck",
+      "npm test"
+    ],
+    "gateTimeoutSec": 900,
+    "review": true
+  },
+  "plan": {
+    "effort": "high",
+    "maxTurns": 40,
+    "maxNodes": 8,
+    "mapBytes": 60000
+  },
+  "run": {
+    "concurrency": 2,
+    "setup": [],
+    "shareDirs": [
+      "node_modules"
+    ],
+    "keepFailedWorktrees": true
+  }
+}

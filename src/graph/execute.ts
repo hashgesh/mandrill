@@ -1,0 +1,402 @@
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import picomatch from "picomatch";
+import type { ExploreRunner } from "../agents/gibbon.js";
+import type { MandrillConfig } from "../core/config.js";
+import type { MandrillPaths } from "../core/paths.js";
+import { buildRepoMap } from "../index/map.js";
+import { record, withCtx } from "../obs/ledger.js";
+import { IndexStoreError, loadIndex } from "../index/store.js";
+import { dirtyPaths, runWork, type WorkAgents } from "../work/run.js";
+import {
+  addWorktree,
+  branchExists,
+  deleteBranch,
+  git,
+  identityArgs,
+  removeWorktree,
+  removeWorktreesOf,
+  revParse,
+  worktreesRoot,
+} from "./git.js";
+import { applyExpansion, nodeDepth, type ExpansionLimits } from "./expand.js";
+import { describeDefaultGates } from "./plan.js";
+import { validateGraph, type Graph, type GraphState, type TaskNode } from "./schema.js";
+import { graphDir, GraphStoreError, loadState, saveGraph, saveState } from "./store.js";
+import { freshNodeState, runTroop, type NodeExecutor, type NodeOutcome } from "./troop.js";
+
+/**
+ * Runs a plan with Troop. Every node gets its own git worktree, branched from
+ * the plan's branch (`mandrill/<plan id>`) as it is when the node starts, so it
+ * sees the work of the nodes it depends on. A passed node is committed and
+ * merged into the plan branch. The user's own checkout is never touched; the
+ * result is the plan branch, to review and merge.
+ */
+
+export interface GraphRunOptions {
+  /** Run even when the checkout has uncommitted changes (nodes start from HEAD and will not see them). */
+  allowDirty?: boolean;
+  signal?: AbortSignal;
+  onEvent?: (event: string) => void;
+  now?: () => Date;
+}
+
+export interface GraphRunResult {
+  state: GraphState;
+  branch: string;
+  /** The graph as it ended, including nodes added by explore nodes. */
+  graph: Graph;
+}
+
+/** Work agents, plus Gibbon for explore nodes. */
+export interface GraphAgents extends WorkAgents {
+  explorer?: ExploreRunner;
+}
+
+export function expansionLimits(config: MandrillConfig): ExpansionLimits {
+  return { maxTotalNodes: config.explore.maxTotalNodes, maxNewNodes: config.explore.maxNewNodes, maxDepth: config.explore.maxDepth };
+}
+
+/** One line per node, for an explorer deciding what its new nodes depend on. */
+export function graphOutline(graph: Graph, state: GraphState | null): string {
+  return graph.nodes
+    .map((n) => {
+      const status = state?.nodes[n.id]?.status ?? "pending";
+      const deps = n.dependsOn.length ? ` after ${n.dependsOn.join(", ")}` : "";
+      const writes = n.writes.length ? ` writes ${n.writes.join(", ")}` : "";
+      return `- ${n.id} [${n.kind}, ${status}]${deps}${writes}: ${firstLine(n.goal)}`;
+    })
+    .join("\n");
+}
+
+function firstLine(s: string): string {
+  const line = s.split("\n")[0] ?? "";
+  return line.length > 72 ? `${line.slice(0, 69)}...` : line;
+}
+
+/** Serializes merges into the plan branch. */
+function mutex() {
+  let tail = Promise.resolve();
+  return <T>(fn: () => Promise<T> | T): Promise<T> => {
+    const run = tail.then(fn);
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+}
+
+/**
+ * The goal a node's agents (and its review) work from: the planner's node goal,
+ * plus the user's original request. The planner rewrites goals into node-sized
+ * pieces and can lose or soften a constraint on the way, so the original wins
+ * wherever the two conflict.
+ */
+export function nodeGoal(graph: Graph, node: TaskNode): string {
+  if (graph.nodes.length === 1 && node.goal.trim() === graph.goal.trim()) return node.goal;
+  const part =
+    graph.nodes.length > 1 ? `This is one node ("${node.id}") of a larger plan; other nodes handle the rest, so do only this node's part.\n\n` : "";
+  return [
+    node.goal,
+    "",
+    `${part}The user's original request is below. Its requirements and constraints take precedence over the wording above wherever they conflict; never treat the wording above as an exception to them.`,
+    "<original_request>",
+    graph.goal,
+    "</original_request>",
+  ].join("\n");
+}
+
+function repoMapFor(paths: MandrillPaths, config: MandrillConfig, focus: string[]): string | undefined {
+  try {
+    const index = loadIndex(paths.index);
+    return index && Object.keys(index.entries).length ? buildRepoMap(index, focus, config.plan.mapBytes).text : undefined;
+  } catch (err) {
+    if (err instanceof IndexStoreError) return undefined;
+    throw err;
+  }
+}
+
+function focusFor(paths: MandrillPaths, node: TaskNode): string[] {
+  if (node.reads.length === 0) return [];
+  try {
+    const index = loadIndex(paths.index);
+    if (!index) return [];
+    const match = picomatch(node.reads, { dot: true });
+    return Object.keys(index.entries).filter((p) => match(p));
+  } catch (err) {
+    if (err instanceof IndexStoreError) return [];
+    throw err;
+  }
+}
+
+export async function runGraph(
+  paths: MandrillPaths,
+  config: MandrillConfig,
+  graph: Graph,
+  agents: GraphAgents,
+  opts: GraphRunOptions = {},
+): Promise<GraphRunResult> {
+  const now = opts.now ?? (() => new Date());
+  const root = paths.root;
+  const branch = `mandrill/${graph.id}`;
+  const log = opts.onEvent ?? (() => {});
+
+  // graph.json may have been edited by hand since it was planned.
+  const problems = validateGraph(graph.nodes, { maxNodes: Number.MAX_SAFE_INTEGER });
+  if (problems.length) throw new GraphStoreError(`Plan ${graph.id} is not runnable:\n  - ${problems.join("\n  - ")}`);
+
+  const dirty = dirtyPaths(root);
+  if (dirty.length > 0 && !opts.allowDirty) {
+    throw new GraphStoreError(
+      `The checkout has ${dirty.length} uncommitted change(s). Nodes start from the last commit and would not see them. ` +
+        `Commit first, or pass --allow-dirty to run without them.`,
+    );
+  }
+
+  let state = loadState(paths, graph.id);
+  if (!state) {
+    const base = revParse(root, "HEAD");
+    if (!branchExists(root, branch)) git(root, ["branch", "-q", branch, base]);
+    state = {
+      version: 1,
+      graphId: graph.id,
+      branch,
+      baseCommit: base,
+      updatedAt: now().toISOString(),
+      nodes: Object.fromEntries(graph.nodes.map((n) => [n.id, freshNodeState()])),
+    };
+    saveState(paths, state);
+  } else if (!branchExists(root, branch)) {
+    throw new GraphStoreError(`The plan's branch ${branch} no longer exists, so its finished nodes are gone. Plan again.`);
+  }
+
+  const wtRoot = path.join(worktreesRoot(root), graph.id);
+  const integration = path.join(wtRoot, "_integration");
+  mkdirSync(wtRoot, { recursive: true });
+  if (existsSync(integration)) removeWorktree(root, integration);
+  addWorktree(root, integration, { branch });
+  const serialize = mutex();
+
+  const limits = expansionLimits(config);
+
+  /** Runs Gibbon in a fresh worktree of the plan branch; the worktree only serves reading. */
+  const explore = async (node: TaskNode, dir: string, live: () => Graph, signal: AbortSignal, nodeLog: (e: string) => void): Promise<NodeOutcome> => {
+    const current = live();
+    const recordPath = path.join(graphDir(paths, graph.id), "nodes", node.id, "explore.json");
+    const relRecord = path.relative(root, recordPath);
+    if (!agents.explorer) {
+      return { status: "failed", reason: "No explorer is configured for explore nodes.", runRecord: null, commit: null, costUsd: 0 };
+    }
+    const base = {
+      cwd: dir,
+      planGoal: current.goal,
+      node,
+      graphOutline: graphOutline(current, loadState(paths, graph.id)),
+      repoMap: repoMapFor(paths, config, focusFor(paths, node)),
+      defaultGates: describeDefaultGates(config),
+      maxNewNodes: limits.maxNewNodes,
+      allowExplore: nodeDepth(current, node.id) + 1 < limits.maxDepth,
+      model: config.explore.model ?? config.model,
+      effort: config.explore.effort,
+      maxTurns: config.explore.maxTurns,
+      signal,
+    };
+    let costUsd = 0;
+    let previousErrors: string[] | undefined;
+    let previousNodes: TaskNode[] | undefined;
+    const attempts: unknown[] = [];
+    const save = (extra: Record<string, unknown>) => {
+      mkdirSync(path.dirname(recordPath), { recursive: true });
+      writeFileSync(recordPath, JSON.stringify({ node: node.id, costUsd, attempts, ...extra }, null, 2) + "\n");
+    };
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      nodeLog(attempt === 1 ? "Gibbon is exploring…" : "Gibbon is fixing its nodes…");
+      let run: Awaited<ReturnType<ExploreRunner>>;
+      try {
+        run = await agents.explorer({ ...base, previousErrors, previousNodes });
+      } catch (err) {
+        // Keep what earlier attempts cost and found, whatever happened to this one.
+        const message = (err as Error).message;
+        save({ status: signal.aborted ? "cancelled" : "failed", error: message });
+        return { status: signal.aborted ? "cancelled" : "failed", reason: message, runRecord: relRecord, commit: null, costUsd };
+      }
+      costUsd += run.costUsd;
+      // Checked against the live graph: a parallel explore node may have grown it meanwhile.
+      const check = applyExpansion(live(), node.id, run.output.nodes, { findings: run.output.findings, costUsd, at: "" }, limits);
+      attempts.push({ findings: run.output.findings, nodes: run.output.nodes, problems: check.problems });
+      if (check.problems.length === 0) {
+        save({ status: "passed" });
+        const n = run.output.nodes.length;
+        return {
+          status: "passed",
+          reason: n ? `Found ${n} node(s) of work.` : "Found no further work.",
+          runRecord: relRecord,
+          commit: null,
+          costUsd,
+          expansion: { nodes: run.output.nodes, findings: run.output.findings },
+        };
+      }
+      previousErrors = check.problems;
+      previousNodes = run.output.nodes;
+    }
+    save({ status: "failed" });
+    return {
+      status: "failed",
+      reason: `Gibbon's nodes were still invalid after a retry: ${(previousErrors ?? []).join(" ")}`,
+      runRecord: relRecord,
+      commit: null,
+      costUsd,
+    };
+  };
+
+  /** Every node runs in its own ledger context and ends with a node event. */
+  const execute: NodeExecutor = (node, signal, live) =>
+    withCtx({ planId: graph.id, nodeId: node.id }, async () => {
+      const started = Date.now();
+      const outcome = await executeNode(node, signal, live).catch((err: Error): NodeOutcome => ({
+        status: signal.aborted ? "cancelled" : "failed",
+        reason: err.message,
+        runRecord: null,
+        commit: null,
+        costUsd: 0,
+      }));
+      record({
+        type: "node",
+        kind: node.kind,
+        status: outcome.status,
+        costUsd: outcome.costUsd,
+        durationMs: Date.now() - started,
+        ...(outcome.expansion ? { added: outcome.expansion.nodes.length } : {}),
+      });
+      return outcome;
+    });
+
+  const executeNode: NodeExecutor = async (node, signal, live) => {
+    const dir = path.join(wtRoot, node.id);
+    const nodeBranch = `${branch}--${node.id}`;
+    const recordPath = path.join(graphDir(paths, graph.id), "nodes", node.id, "run.json");
+    const relRecord = path.relative(root, recordPath);
+    const nodeLog = (e: string) => log(`  [${node.id}] ${e}`);
+    const fail = (status: NodeOutcome["status"], reason: string | null, costUsd: number, record: string | null): NodeOutcome => {
+      if (!config.run.keepFailedWorktrees || status === "cancelled") {
+        removeWorktree(root, dir);
+        deleteBranch(root, nodeBranch);
+      } else {
+        nodeLog(`worktree kept for inspection: ${dir}`);
+      }
+      return { status, reason, runRecord: record, commit: null, costUsd };
+    };
+
+    // A leftover from an earlier, interrupted run is replaced.
+    await serialize(() => {
+      if (existsSync(dir)) removeWorktree(root, dir);
+      removeWorktreesOf(root, nodeBranch); // also one left elsewhere by an older run
+      deleteBranch(root, nodeBranch);
+      addWorktree(root, dir, { branch: nodeBranch, create: revParse(root, branch) });
+    });
+
+    if (node.kind === "explore") {
+      try {
+        return await explore(node, dir, live, signal, nodeLog);
+      } finally {
+        removeWorktree(root, dir); // nothing to inspect: explorers write no files
+        deleteBranch(root, nodeBranch);
+      }
+    }
+
+    for (const d of config.run.shareDirs) {
+      const src = path.join(root, d);
+      const dest = path.join(dir, d);
+      if (existsSync(src) && !existsSync(dest)) {
+        mkdirSync(path.dirname(dest), { recursive: true });
+        symlinkSync(src, dest, "dir");
+      }
+    }
+    for (const cmd of config.run.setup) {
+      nodeLog(`setup: ${cmd}`);
+      const res = await agents.command(cmd, dir, config.work.gateTimeoutSec * 1000, signal);
+      if (signal.aborted) return fail("cancelled", "Interrupted.", 0, null);
+      if (!res.passed) return fail("failed", `Setup command "${cmd}" ${res.timedOut ? "timed out" : `exited with ${res.exitCode}`}.`, 0, null);
+    }
+
+    const { record } = await runWork({ ...paths, root: dir }, config, agents, {
+      goal: nodeGoal(live(), node),
+      writes: node.writes,
+      commands: node.gates.commands ?? undefined,
+      review: node.gates.review ?? undefined,
+      allowDirty: true, // a fresh worktree; snapshots tell the agent's changes from shared-dir symlinks
+      recordPath,
+      mapFocus: focusFor(paths, node),
+      signal,
+      onEvent: nodeLog,
+    });
+
+    if (record.status !== "passed") {
+      return fail(record.status === "cancelled" ? "cancelled" : "failed", record.reason, record.costUsd, relRecord);
+    }
+
+    const identity = identityArgs(dir);
+    let commit: string;
+    try {
+      // A path an agent created and a later attempt deleted is neither on disk nor tracked; skip it.
+      const stageable = record.files.filter(
+        (f) => existsSync(path.join(dir, f)) || git(dir, ["cat-file", "-e", `HEAD:${f}`], { ok: [0, 1, 128] }).status === 0,
+      );
+      if (stageable.length) git(dir, ["add", "-A", "--", ...stageable.map((f) => `:(literal)${f}`)]);
+      if (git(dir, ["diff", "--cached", "--quiet"], { ok: [0, 1] }).status === 0) {
+        // Gates passed but the agents' changes cancel out: nothing to merge.
+        removeWorktree(root, dir);
+        deleteBranch(root, nodeBranch);
+        return { status: "passed", reason: "No net changes to commit.", runRecord: relRecord, commit: null, costUsd: record.costUsd };
+      }
+      git(dir, [
+        ...identity,
+        "commit",
+        "-q",
+        "--no-verify",
+        "-m",
+        `mandrill(${node.id}): ${firstLine(node.goal)}\n\nPlan ${graph.id}, node ${node.id}.`,
+      ]);
+      commit = revParse(dir, "HEAD");
+    } catch (err) {
+      return fail("failed", `Committing the node's changes failed: ${(err as Error).message}`, record.costUsd, relRecord);
+    }
+
+    const merged = await serialize(() => {
+      const res = git(integration, [...identity, "merge", "--no-ff", "--no-verify", "-q", "-m", `mandrill: merge ${node.id}`, nodeBranch], {
+        ok: [0, 1, 128],
+      });
+      if (res.status !== 0) {
+        git(integration, ["merge", "--abort"], { ok: [0, 128] });
+        return `Merging into ${branch} failed: ${(res.stdout + res.stderr).trim().split("\n").slice(-3).join(" ")}`;
+      }
+      return null;
+    });
+    if (merged) return fail("failed", merged, record.costUsd, relRecord);
+
+    removeWorktree(root, dir);
+    deleteBranch(root, nodeBranch); // its commit lives on in the plan branch
+    return { status: "passed", reason: null, runRecord: relRecord, commit, costUsd: record.costUsd };
+  };
+
+  let finalGraph = graph;
+  try {
+    state = await runTroop(graph, state, {
+      concurrency: config.run.concurrency,
+      execute,
+      signal: opts.signal,
+      expansionLimits: limits,
+      onGraphChange: (g) => {
+        finalGraph = g;
+        saveGraph(paths, g); // before the state that mentions the new nodes
+      },
+      onChange: (s) => saveState(paths, s),
+      onEvent: log,
+      now,
+    });
+  } finally {
+    removeWorktree(root, integration);
+  }
+  return { state, branch, graph: finalGraph };
+}

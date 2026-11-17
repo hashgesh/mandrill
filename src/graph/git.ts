@@ -1,0 +1,67 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import path from "node:path";
+
+export class GitError extends Error {}
+
+export function git(cwd: string, args: string[], opts: { ok?: number[] } = {}): { stdout: string; stderr: string; status: number } {
+  const res = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  if (res.error) throw new GitError(`git ${args.join(" ")}: ${res.error.message}`);
+  const status = res.status ?? -1;
+  if (!(opts.ok ?? [0]).includes(status)) {
+    throw new GitError(`git ${args.join(" ")} failed: ${(res.stderr || res.stdout).trim() || `exit ${status}`}`);
+  }
+  return { stdout: res.stdout, stderr: res.stderr, status };
+}
+
+export const revParse = (cwd: string, ref: string) => git(cwd, ["rev-parse", "--verify", `${ref}^{commit}`]).stdout.trim();
+
+export function branchExists(cwd: string, branch: string): boolean {
+  return git(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { ok: [0, 1] }).status === 0;
+}
+
+/**
+ * Where Mandrill keeps a repository's worktrees: outside the repository, in the
+ * user's cache ($XDG_CACHE_HOME or ~/.cache), one directory per repository.
+ *
+ * Not inside the checkout, where test runners and linters run from the root
+ * would pick them up, and not inside .git: tools such as Jest skip every path
+ * that contains "/.git/", so no test would be found in a worktree there.
+ */
+export function worktreesRoot(repoRoot: string): string {
+  const common = git(repoRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).stdout.trim();
+  const cache = process.env.XDG_CACHE_HOME || path.join(homedir(), ".cache");
+  const name = path.basename(path.dirname(common)) || "repo";
+  const id = createHash("sha256").update(common).digest("hex").slice(0, 8);
+  return path.join(cache, "mandrill", "worktrees", `${name}-${id}`);
+}
+
+export function addWorktree(repoRoot: string, dir: string, opts: { branch: string; create?: string }): void {
+  const args = opts.create ? ["worktree", "add", "-q", "-b", opts.branch, dir, opts.create] : ["worktree", "add", "-q", dir, opts.branch];
+  git(repoRoot, args);
+}
+
+export function removeWorktree(repoRoot: string, dir: string): void {
+  git(repoRoot, ["worktree", "remove", "--force", dir], { ok: [0, 128] });
+  git(repoRoot, ["worktree", "prune"]);
+}
+
+/** Removes any worktree that has `branch` checked out, wherever it is (e.g. left by an older Mandrill). */
+export function removeWorktreesOf(repoRoot: string, branch: string): void {
+  const list = git(repoRoot, ["worktree", "list", "--porcelain"]).stdout;
+  for (const block of list.split("\n\n")) {
+    const dir = /^worktree (.+)$/m.exec(block)?.[1];
+    if (dir && block.includes(`\nbranch refs/heads/${branch}`)) removeWorktree(repoRoot, dir);
+  }
+}
+
+export function deleteBranch(repoRoot: string, branch: string): void {
+  if (branchExists(repoRoot, branch)) git(repoRoot, ["branch", "-q", "-D", branch]);
+}
+
+/** `-c` flags giving commits an author when the user has none configured. */
+export function identityArgs(cwd: string): string[] {
+  const email = git(cwd, ["config", "user.email"], { ok: [0, 1] }).stdout.trim();
+  return email ? [] : ["-c", "user.name=Mandrill", "-c", "user.email=mandrill@localhost"];
+}

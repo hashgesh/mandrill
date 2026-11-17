@@ -1,0 +1,12 @@
+{
+  "id": "fix-csv",
+  "title": "Find and fix a bug (debugging)",
+  "goal": "Users report that parseCsv in src/csv.js breaks on real files: a comma inside a double-quoted field splits the field, a doubled double quote inside a quoted field is not turned into one quote, and Windows line endings (\\r\\n) leave a trailing \\r on the last field of each row. Fix parseCsv so it handles these cases as RFC 4180 describes, without breaking the cases that work today, and add regression tests for each reported problem.",
+  "gates": [
+    "node --test \"test/**/*.test.js\""
+  ],
+  "accept": "node --test \"accept/**/*.test.js\"",
+  "tags": [
+    "debug"
+  ]
+}

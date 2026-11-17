@@ -1,0 +1,12 @@
+{
+  "id": "three-modules",
+  "title": "Independent modules plus an index (parallelizable)",
+  "goal": "Add src/numbers.js exporting clamp(n, min, max), which returns n limited to [min, max], throws a TypeError if any argument is not a finite number and a RangeError if min > max. Add src/dates.js exporting isLeapYear(year) with the Gregorian rules (divisible by 4, except centuries unless divisible by 400), throwing a TypeError if year is not an integer. Each module gets its own test file under test/. Then add src/index.js that re-exports everything from src/strings.js, src/numbers.js and src/dates.js.",
+  "gates": [
+    "node --test \"test/**/*.test.js\""
+  ],
+  "accept": "node --test \"accept/**/*.test.js\"",
+  "tags": [
+    "parallel"
+  ]
+}

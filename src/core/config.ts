@@ -1,0 +1,141 @@
+import { existsSync, readFileSync } from "node:fs";
+import { z } from "zod";
+import { SEVERITIES } from "../review/findings.js";
+
+export const DEFAULT_INDEX_EXCLUDE = [
+  ".mandrill/**",
+  "**/node_modules/**",
+  "**/dist/**",
+  "**/build/**",
+  "**/*.min.*",
+  "**/*.map",
+  "**/package-lock.json",
+  "**/yarn.lock",
+  "**/pnpm-lock.yaml",
+  "**/*.lock",
+];
+
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+export const ConfigSchema = z.object({
+  /** Model used by agents unless an agent overrides it. */
+  model: z.string().default("claude-opus-5-5"),
+  review: z
+    .object({
+      model: z.string().optional(),
+      effort: z.enum(EFFORT_LEVELS).default("high"),
+      maxTurns: z.number().int().positive().default(30),
+      /** Findings at or above this severity fail the gate. */
+      failOn: z.enum(SEVERITIES).default("major"),
+      /** Diffs larger than this are refused instead of being truncated. */
+      maxDiffBytes: z.number().int().positive().default(400_000),
+      /** Give Howler a repository map built from Tarsier's index, when one exists. */
+      useIndex: z.boolean().default(true),
+      /** Size cap for that map; files nearest the change are kept first. */
+      indexMapBytes: z.number().int().positive().default(40_000),
+    })
+    .prefault({}),
+  index: z
+    .object({
+      model: z.string().optional(),
+      effort: z.enum(EFFORT_LEVELS).default("low"),
+      /**
+       * Globs (repository-relative) never sent to the model. Setting this replaces these
+       * defaults; secret-looking files (SECRET_EXCLUDE in src/index/files.ts) are always excluded.
+       */
+      exclude: z.array(z.string()).default(DEFAULT_INDEX_EXCLUDE),
+      /** Larger files are skipped, not truncated. */
+      maxFileBytes: z.number().int().positive().default(100_000),
+      /** Files are packed into batches of about this many bytes per agent call. */
+      batchBytes: z.number().int().positive().default(60_000),
+      /** Batches summarized in parallel. */
+      concurrency: z.number().int().positive().max(16).default(4),
+    })
+    .prefault({}),
+  work: z
+    .object({
+      model: z.string().optional(),
+      effort: z.enum(EFFORT_LEVELS).default("high"),
+      maxTurns: z.number().int().positive().default(80),
+      /** Macaque attempts after the first failed gate run. */
+      maxRepairs: z.number().int().min(0).max(10).default(2),
+      /** Default writes contract for `mandrill do` (globs). */
+      writes: z.array(z.string()).min(1).default(["**"]),
+      /** Shell commands that must exit 0, e.g. ["npm test"]. Run in order, before the review gate. */
+      gates: z.array(z.string()).default([]),
+      gateTimeoutSec: z.number().int().positive().default(900),
+      /** Run Howler as the last gate. */
+      review: z.boolean().default(true),
+      /** Files larger than this (bytes) are read in ranges of at most maxRangeLines lines. */
+      largeFileBytes: z.number().int().positive().default(32_000),
+      maxRangeLines: z.number().int().positive().default(400),
+    })
+    .prefault({}),
+  plan: z
+    .object({
+      model: z.string().optional(),
+      effort: z.enum(EFFORT_LEVELS).default("high"),
+      maxTurns: z.number().int().positive().default(40),
+      maxNodes: z.number().int().positive().max(50).default(8),
+      /** Size cap for the repository map Silverback gets. */
+      mapBytes: z.number().int().positive().default(60_000),
+    })
+    .prefault({}),
+  explore: z
+    .object({
+      model: z.string().optional(),
+      effort: z.enum(EFFORT_LEVELS).default("high"),
+      maxTurns: z.number().int().positive().default(40),
+      /** Nodes one explore node may add. */
+      maxNewNodes: z.number().int().positive().max(20).default(6),
+      /** Upper bound on the plan's size, however it grows. */
+      maxTotalNodes: z.number().int().positive().max(100).default(20),
+      /** Nesting of explore nodes: 2 lets a planned explore node add one more level of explore nodes. */
+      maxDepth: z.number().int().min(1).max(4).default(2),
+    })
+    .prefault({}),
+  run: z
+    .object({
+      /** Nodes run at the same time (each in its own git worktree). */
+      concurrency: z.number().int().positive().max(8).default(2),
+      /** Commands run once in each node's fresh worktree before the agent starts, e.g. ["npm ci"]. */
+      setup: z.array(z.string()).default([]),
+      /** Directories symlinked from the main checkout into each worktree instead of set up again, e.g. ["node_modules"]. */
+      shareDirs: z.array(z.string()).default([]),
+      /** Leave a failed node's worktree in place for inspection (it is replaced on the next run). */
+      keepFailedWorktrees: z.boolean().default(true),
+    })
+    .prefault({}),
+});
+
+export type MandrillConfig = z.infer<typeof ConfigSchema>;
+
+/** Cross-field rules that the per-field schema cannot express. */
+function crossFieldProblems(c: MandrillConfig): string[] {
+  const problems: string[] = [];
+  if (c.explore.maxTotalNodes < c.plan.maxNodes) {
+    problems.push(
+      `explore.maxTotalNodes (${c.explore.maxTotalNodes}) is below plan.maxNodes (${c.plan.maxNodes}); a full-size plan could then never be expanded.`,
+    );
+  }
+  return problems;
+}
+
+export class ConfigError extends Error {}
+
+export function loadConfig(file: string): MandrillConfig {
+  if (!existsSync(file)) return ConfigSchema.parse({});
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new ConfigError(`${file} is not valid JSON: ${(err as Error).message}`);
+  }
+  const parsed = ConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ConfigError(`${file} is invalid:\n${z.prettifyError(parsed.error)}`);
+  }
+  const problems = crossFieldProblems(parsed.data);
+  if (problems.length) throw new ConfigError(`${file} is invalid:\n${problems.map((p) => `  ✖ ${p}`).join("\n")}`);
+  return parsed.data;
+}

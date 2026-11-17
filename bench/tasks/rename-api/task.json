@@ -1,0 +1,12 @@
+{
+  "id": "rename-api",
+  "title": "Rename an API across its callers (multi-file refactor)",
+  "goal": "Rename the function fetchUser exported by src/api/users.js to getUser, and update every caller in the repository (source and tests) to import and call getUser instead. Keep a deprecated export fetchUser in src/api/users.js that simply delegates to getUser, so external code keeps working; nothing inside the repository may use fetchUser any more.",
+  "gates": [
+    "node --test \"test/**/*.test.js\""
+  ],
+  "accept": "node --test \"accept/**/*.test.js\"",
+  "tags": [
+    "refactor"
+  ]
+}

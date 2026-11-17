@@ -1,0 +1,376 @@
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { buildWorkPrompt, CAPUCHIN_SYSTEM_PROMPT, type WorkBrief } from "../agents/capuchin.js";
+import type { ReviewRunner } from "../agents/howler.js";
+import { buildRepairPrompt, MACAQUE_SYSTEM_PROMPT } from "../agents/macaque.js";
+import type { WorkerRole, WorkerRunner } from "../agents/worker.js";
+import type { MandrillConfig } from "../core/config.js";
+import { isStatePath, type MandrillPaths } from "../core/paths.js";
+import { record as recordEvent, withCtx } from "../obs/ledger.js";
+import { buildRepoMap } from "../index/map.js";
+import { IndexStoreError, loadIndex } from "../index/store.js";
+import { collectDiff } from "../review/diff.js";
+import { ReviewInputError, runReview } from "../review/review.js";
+import { WriteGuard } from "./contract.js";
+import { describeFailures, type CommandRunner, type GateResult } from "./gates.js";
+
+/**
+ * `mandrill do`: one work node, run deterministically. No LLM decides what
+ * happens next; this function does.
+ *
+ *   Capuchin → gates (contract → commands → review) → pass, or
+ *   Macaque  → gates → … until the gates pass or maxRepairs is used up.
+ *
+ * The run record is written to .mandrill/graphs/<id>/run.json after every step.
+ */
+
+export type RunStatus = "running" | "passed" | "failed" | "cancelled" | "error";
+
+export interface Attempt {
+  agent: WorkerRole;
+  /** Paths this attempt created, modified or deleted (measured, not self-reported). */
+  changed: string[];
+  summary: string;
+  filesChanged: string[];
+  notes: string | null;
+  denied: string[];
+  costUsd: number;
+  turns: number;
+  durationMs: number;
+  gates: GateResult[];
+}
+
+export interface RunRecord {
+  version: 1;
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+  status: RunStatus;
+  reason: string | null;
+  node: { kind: "work"; goal: string; writes: string[]; commands: string[]; review: boolean; maxRepairs: number };
+  model: string;
+  attempts: Attempt[];
+  /** Files the agents changed (not counting changes present before the run). */
+  files: string[];
+  /** Files changed by gate commands (formatters, builds, lockfiles); not checked against the contract. */
+  gateFiles: string[];
+  costUsd: number;
+}
+
+export class WorkInputError extends Error {}
+
+/** A gate that cannot run at all; no repair can fix it, so the run fails. */
+class GateSetupError extends Error {}
+
+export interface WorkAgents {
+  worker: WorkerRunner;
+  reviewer: ReviewRunner;
+  command: CommandRunner;
+}
+
+export interface WorkOptions {
+  goal: string;
+  writes?: string[];
+  commands?: string[];
+  review?: boolean;
+  maxRepairs?: number;
+  allowDirty?: boolean;
+  /** Where to write the run record (default: .mandrill/graphs/<run id>/run.json). */
+  recordPath?: string;
+  /** Repository-relative files to put first in the repository map. */
+  mapFocus?: string[];
+  /** Run id (default: generated from the start time). */
+  runId?: string;
+  signal?: AbortSignal;
+  onEvent?: (event: string) => void;
+  now?: () => Date;
+}
+
+/** Paths with uncommitted changes, tracked or untracked (ignored files excluded). */
+export function dirtyPaths(root: string): string[] {
+  const res = spawnSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: root, encoding: "utf8" });
+  if (res.status !== 0) throw new WorkInputError(`git status failed: ${res.stderr.trim()}`);
+  const entries = res.stdout.split("\0").filter(Boolean);
+  const paths: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i] as string;
+    const p = e.slice(3);
+    if (!isStatePath(p)) paths.push(p);
+    if (e[0] === "R" || e[0] === "C") i++; // rename/copy: the next entry is the source path
+  }
+  return paths;
+}
+
+/** Fingerprint of every uncommitted path; comparing two snapshots shows who changed what. */
+export function snapshotDirty(root: string): Map<string, string> {
+  const snap = new Map<string, string>();
+  for (const rel of dirtyPaths(root)) {
+    const abs = path.join(root, rel);
+    let print = "deleted";
+    if (existsSync(abs) || isSymlink(abs)) {
+      const st = lstatSync(abs);
+      print = st.isSymbolicLink()
+        ? `link:${readlinkSync(abs)}`
+        : st.isFile()
+          ? createHash("sha256").update(readFileSync(abs)).digest("hex")
+          : `other:${st.mode}`;
+    }
+    snap.set(rel, print);
+  }
+  return snap;
+}
+
+function isSymlink(abs: string): boolean {
+  try {
+    return lstatSync(abs).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Paths that differ between two snapshots, including ones that became clean again. */
+export function changedBetween(a: Map<string, string>, b: Map<string, string>): string[] {
+  const out = new Set<string>();
+  for (const [p, v] of b) if (a.get(p) !== v) out.add(p);
+  for (const p of a.keys()) if (!b.has(p)) out.add(p);
+  return [...out].sort();
+}
+
+export function newRunId(now: Date): string {
+  return `${now.toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
+}
+
+function saveRecord(file: string, record: RunRecord): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(record, null, 2) + "\n");
+  renameSync(tmp, file);
+}
+
+/** Runs one work node; everything it records in the ledger carries its run id. */
+export async function runWork(
+  paths: MandrillPaths,
+  config: MandrillConfig,
+  agents: WorkAgents,
+  opts: WorkOptions,
+): Promise<{ record: RunRecord; recordPath: string }> {
+  const startedAt = (opts.now ?? (() => new Date()))();
+  const runId = opts.runId ?? newRunId(startedAt);
+  return withCtx({ runId }, () => runWorkInner(paths, config, agents, { ...opts, runId }, startedAt));
+}
+
+async function runWorkInner(
+  paths: MandrillPaths,
+  config: MandrillConfig,
+  agents: WorkAgents,
+  opts: WorkOptions,
+  created: Date,
+): Promise<{ record: RunRecord; recordPath: string }> {
+  const now = opts.now ?? (() => new Date());
+  const goal = opts.goal.trim();
+  if (!goal) throw new WorkInputError("Give the task as text, e.g. mandrill do \"add input validation to parseConfig\".");
+
+  const initialDirty = dirtyPaths(paths.root);
+  if (initialDirty.length > 0 && !opts.allowDirty) {
+    throw new WorkInputError(
+      `The working tree has ${initialDirty.length} uncommitted change(s). Commit or stash them first, so the run's changes ` +
+        `can be told apart, or pass --allow-dirty (gates then also see your existing changes).`,
+    );
+  }
+
+  const writes = opts.writes?.length ? opts.writes : config.work.writes;
+  const commands = opts.commands ?? config.work.gates;
+  const review = opts.review ?? config.work.review;
+  const maxRepairs = opts.maxRepairs ?? config.work.maxRepairs;
+  const model = config.work.model ?? config.model;
+  const guard = new WriteGuard(paths.root, writes);
+
+  const id = opts.runId ?? newRunId(created);
+  const recordPath = opts.recordPath ?? path.join(paths.graphs, id, "run.json");
+  const record: RunRecord = {
+    version: 1,
+    id,
+    createdAt: created.toISOString(),
+    updatedAt: created.toISOString(),
+    status: "running",
+    reason: null,
+    node: { kind: "work", goal, writes, commands, review, maxRepairs },
+    model,
+    attempts: [],
+    files: [],
+    gateFiles: [],
+    costUsd: 0,
+  };
+  const save = () => {
+    record.updatedAt = now().toISOString();
+    saveRecord(recordPath, record);
+  };
+  const finish = (status: RunStatus, reason: string | null) => {
+    record.status = status;
+    record.reason = reason;
+    save();
+    recordEvent({
+      type: "work",
+      status: status === "running" ? "error" : status,
+      reason,
+      attempts: record.attempts.length,
+      costUsd: record.costUsd,
+      durationMs: now().getTime() - created.getTime(),
+      files: record.files.length,
+    });
+    return { record, recordPath };
+  };
+  save();
+
+  let repoMap: string | undefined;
+  try {
+    const index = loadIndex(paths.index);
+    if (index && Object.keys(index.entries).length > 0) {
+      repoMap = buildRepoMap(index, opts.mapFocus ?? [], config.review.indexMapBytes).text;
+    }
+  } catch (err) {
+    if (!(err instanceof IndexStoreError)) throw err;
+    opts.onEvent?.(`warning: working without the repository map: ${err.message}`);
+  }
+
+  const gateNames = [
+    ...commands.map((c) => `command: ${c} (must exit 0)`),
+    ...(review ? [`review: Howler, no findings at or above ${config.review.failOn}`] : []),
+  ];
+  const brief: WorkBrief = { goal, writes, gates: gateNames, repoMap };
+
+  // Who changed what: agents' paths are checked and reviewed; gate commands' paths are only recorded.
+  const agentFiles = new Set<string>();
+  const gateFiles = new Set<string>();
+  const syncFiles = () => {
+    record.files = [...agentFiles].sort();
+    record.gateFiles = [...gateFiles].filter((f) => !agentFiles.has(f)).sort();
+  };
+  const agentDiff = () =>
+    collectDiff(paths.root, { kind: "worktree", includeUntracked: true, paths: [...agentFiles] });
+
+  const evaluateGates = async (attempt: Attempt): Promise<GateResult[]> => {
+    const gates: GateResult[] = [];
+    // The contract is checked against what this attempt measurably changed, before any command runs.
+    const violations = attempt.changed.flatMap((f) => {
+      const c = guard.check(f);
+      return c.ok ? [] : [c.reason];
+    });
+    gates.push({ type: "contract", passed: violations.length === 0, violations });
+    recordEvent({ type: "gate", gate: "contract", passed: violations.length === 0, violations: violations.length });
+    if (violations.length > 0) return gates;
+
+    for (const command of commands) {
+      if (opts.signal?.aborted) return gates;
+      opts.onEvent?.(`gate: ${command}`);
+      const snap = snapshotDirty(paths.root);
+      const res = await agents.command(command, paths.root, config.work.gateTimeoutSec * 1000, opts.signal);
+      for (const f of changedBetween(snap, snapshotDirty(paths.root))) gateFiles.add(f);
+      syncFiles();
+      gates.push(res);
+      recordEvent({ type: "gate", gate: "command", command, passed: res.passed, timedOut: res.timedOut, durationMs: res.durationMs });
+      if (!res.passed) return gates; // later gates would review broken code; repair this first
+    }
+
+    if (review) {
+      opts.onEvent?.("gate: Howler review");
+      let outcome: Awaited<ReturnType<typeof runReview>>;
+      try {
+        outcome = await runReview(paths, config, agents.reviewer, {
+          source: { kind: "worktree", includeUntracked: true, paths: [...agentFiles] },
+          goal,
+          signal: opts.signal,
+        });
+      } catch (err) {
+        if (err instanceof ReviewInputError) throw new GateSetupError(`The review gate could not run: ${err.message}`);
+        throw err;
+      }
+      if (outcome.kind === "empty") {
+        throw new GateSetupError("The review gate found no diff to review.");
+      } else {
+        const r = outcome.report;
+        record.costUsd += r.costUsd;
+        gates.push({
+          type: "review",
+          passed: r.gate.passed,
+          summary: r.summary,
+          blocking: r.gate.blocking,
+          reportPath: path.relative(paths.root, outcome.savedTo),
+          costUsd: r.costUsd,
+        });
+      }
+    }
+    return gates;
+  };
+
+  const runAgent = async (role: WorkerRole, prompt: string, systemPrompt: string): Promise<Attempt> => {
+    opts.onEvent?.(role === "capuchin" ? "Capuchin is working…" : `Macaque is repairing (attempt ${record.attempts.length} of ${maxRepairs})…`);
+    const snap = snapshotDirty(paths.root);
+    const run = await agents.worker({
+      role,
+      cwd: paths.root,
+      systemPrompt,
+      prompt,
+      guard,
+      model,
+      effort: config.work.effort,
+      maxTurns: config.work.maxTurns,
+      largeFileBytes: config.work.largeFileBytes,
+      maxRangeLines: config.work.maxRangeLines,
+      signal: opts.signal,
+    });
+    record.costUsd += run.costUsd;
+    const changed = changedBetween(snap, snapshotDirty(paths.root));
+    for (const f of changed) agentFiles.add(f);
+    syncFiles();
+    const attempt: Attempt = {
+      agent: role,
+      changed,
+      ...run.output,
+      denied: run.denied,
+      costUsd: run.costUsd,
+      turns: run.turns,
+      durationMs: run.durationMs,
+      gates: [],
+    };
+    record.attempts.push(attempt);
+    save();
+    return attempt;
+  };
+
+  try {
+    let attempt = await runAgent("capuchin", buildWorkPrompt(brief), CAPUCHIN_SYSTEM_PROMPT);
+    for (;;) {
+      if (opts.signal?.aborted) return finish("cancelled", "Interrupted.");
+      if (attempt.changed.length === 0) {
+        return finish("failed", `${attempt.agent === "capuchin" ? "Capuchin" : "Macaque"} made no changes.`);
+      }
+      attempt.gates = await evaluateGates(attempt);
+      save();
+      if (opts.signal?.aborted) return finish("cancelled", "Interrupted.");
+
+      const failed = attempt.gates.filter((g) => !g.passed);
+      if (failed.length === 0) return finish("passed", null);
+      if (failed.some((g) => g.type === "contract")) {
+        return finish("failed", "Changes outside the writes contract; not repairable automatically.");
+      }
+      const repairsUsed = record.attempts.length - 1;
+      if (repairsUsed >= maxRepairs) {
+        return finish("failed", `Gates still failing after ${maxRepairs} repair attempt(s).`);
+      }
+      const diff = agentDiff().text;
+      attempt = await runAgent(
+        "macaque",
+        buildRepairPrompt({ ...brief, diff, failures: describeFailures(attempt.gates), attempt: repairsUsed + 1, maxAttempts: maxRepairs }),
+        MACAQUE_SYSTEM_PROMPT,
+      );
+    }
+  } catch (err) {
+    if (opts.signal?.aborted) return finish("cancelled", "Interrupted.");
+    if (err instanceof GateSetupError) return finish("failed", err.message);
+    finish("error", (err as Error).message);
+    throw err;
+  }
+}

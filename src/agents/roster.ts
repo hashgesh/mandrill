@@ -1,0 +1,65 @@
+/**
+ * Mandrill's agent roster. Agents are not personas that chat with each other;
+ * each name labels one kind of single-use worker (or a deterministic component)
+ * in the task graph. See VISION.md → "Ajan kadrosu".
+ */
+export const ROSTER = {
+  howler: {
+    name: "Howler",
+    animal: "Uluyan maymun (howler monkey)",
+    role: "Review kapısı: diff'i inceler, yapılandırılmış bulgular üretir.",
+    llm: true,
+    status: "available",
+  },
+  tarsier: {
+    name: "Tarsier",
+    animal: "Tarsier",
+    role: "Kod tabanı indeksi: dosya başına kalıcı, hash'e bağlı özetler.",
+    llm: true,
+    status: "available",
+  },
+  silverback: {
+    name: "Silverback",
+    animal: "Gümüş sırtlı goril",
+    role: "Planlayıcı: hedefi kontratlı düğümlerden oluşan bir görev grafına çevirir.",
+    llm: true,
+    status: "available",
+  },
+  troop: {
+    name: "Troop",
+    animal: "Maymun sürüsü",
+    role: "Zamanlayıcı (LLM değil): bağımlılıkları çözer, paralel çalıştırır, önbelleği yönetir.",
+    llm: false,
+    status: "available",
+  },
+  marmoset: {
+    name: "Marmoset",
+    animal: "Marmoset",
+    role: "Bağlam derleyici (LLM değil): düğüme yalnızca gereken dosya ve özetleri toplar.",
+    llm: false,
+    status: "partial", // today: the repository map given to Howler
+  },
+  capuchin: {
+    name: "Capuchin",
+    animal: "Kapuçin maymunu",
+    role: "İşçi: bir work düğümünü uygular (alet kullanan maymun).",
+    llm: true,
+    status: "available",
+  },
+  gibbon: {
+    name: "Gibbon",
+    animal: "Jibon",
+    role: "Kaşif: explore düğümlerinde kodu gezer, grafı genişletir.",
+    llm: true,
+    status: "available",
+  },
+  macaque: {
+    name: "Macaque",
+    animal: "Makak",
+    role: "Onarıcı: kapıdan geçemeyen düğümün çıktısını düzeltir.",
+    llm: true,
+    status: "available",
+  },
+} as const;
+
+export type AgentId = keyof typeof ROSTER;

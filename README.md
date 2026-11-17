@@ -1,0 +1,81 @@
+<div align="center">
+  <img src="assets/banner.jpg" alt="mandrill — powerful CLI companion for developers" width="100%"/>
+</div>
+
+Powerful CLI companion for developers — automate · streamline · boost productivity.
+
+## Quick start
+
+```bash
+npm install && npm run build
+npx mandrill init                 # creates .mandrill/ (config.json, review-rules.md)
+npx mandrill index --dry-run      # what Tarsier would summarize (no model calls)
+npx mandrill index                # Tarsier summarizes new/changed files into .mandrill/index/
+npx mandrill review               # Howler reviews your uncommitted changes (uses the index map)
+npx mandrill review --staged      # only staged changes
+npx mandrill review --base main   # commits on HEAD since it left main
+npx mandrill review --patch x.diff --json
+npx mandrill review --no-index    # review without the repository map
+npx mandrill do "add input validation to parseConfig" -w "src/**" -w "test/**" -g "npm test"
+                                  # Capuchin implements, gates check, Macaque repairs failures
+npx mandrill plan "add rate limiting to the API"   # Silverback plans a graph of nodes
+npx mandrill run --yes            # Troop runs the newest plan; result on branch mandrill/<plan>
+npx mandrill status [plan]        # plans, or one plan's node states
+npx mandrill stats [--since 7d] [--plan <id>]      # cost, tokens, gate and repair rates
+npx mandrill agents               # the agent roster
+```
+
+`mandrill review` exits `0` when the gate passes, `1` when a finding at or above
+`--fail-on` (default `major`) is reported, and `2` on errors. It needs Claude
+credentials as the Claude Agent SDK expects (`ANTHROPIC_API_KEY` or a Claude Code login).
+
+The index is incremental: a file is summarized again only when its content, the
+model or the summary format changes, and progress is saved after every batch.
+Secret-looking files (`.env*`, keys, `.npmrc`, …) and symlinks are never sent to the model.
+
+`mandrill do` runs one work node: Capuchin makes the change, then the gates run in
+order (the writes contract, each `-g` command, then Howler), and Macaque repairs
+failures up to `work.maxRepairs` times. It needs a clean working tree (or
+`--allow-dirty`), leaves the result uncommitted, and records every step in
+`.mandrill/graphs/<run>/run.json`. Exit codes: `0` passed, `1` gates failed, `2` error.
+Agents have no shell; a single tool policy, enforced on every call, limits reads
+to the repository (no secrets, no `.git/`) and writes to the `-w` contract.
+
+`mandrill plan` asks Silverback (read-only) for a graph of work nodes, each with
+its own goal, `dependsOn`, `writes` and gates; the graph is checked by code
+(no cycles, no parallel nodes writing the same files) and saved under
+`.mandrill/graphs/<plan>/`. `mandrill run` hands it to Troop, a deterministic
+scheduler: each node runs as a `mandrill do` in its own git worktree (kept outside
+the repository, under `~/.cache/mandrill/worktrees/`), branched from the plan branch so it sees its dependencies' work;
+independent nodes run in parallel (`run.concurrency`); a passed node is committed
+and merged into `mandrill/<plan>`. Your checkout is never touched. If a node fails,
+the nodes behind it are blocked; fix the cause and `mandrill run <plan>` again to
+continue where it stopped.
+
+When part of the work can only be known later (which callers to migrate, which
+functions an earlier node chose to write), Silverback adds an *explore* node.
+Troop runs it with Gibbon, a read-only agent that looks at the plan branch as
+built so far and proposes work nodes; code checks them (ids, dependencies, writes,
+`explore.maxNewNodes`, `explore.maxTotalNodes`, `explore.maxDepth`) and grafts them
+onto the graph. Nodes that depended on the explore node also wait for the new ones.
+
+Use `run.setup` (e.g. `["npm ci"]`) or `run.shareDirs`
+(e.g. `["node_modules"]`) so gate commands work in fresh worktrees.
+
+Every agent call, gate and run is appended to a ledger, `.mandrill/ledger/<YYYY-MM>.jsonl`,
+tagged with the command, run, plan and node it belongs to. `mandrill stats` reads it:
+cost and tokens per agent and command, cache hit rate, how often work passes on the
+first try, how often Macaque is needed and how often its repairs get work through,
+which gates fail and how long they take, and why runs did not pass.
+
+## Benchmark
+
+`npm run bench` runs a small task suite with Mandrill and with a role-based agent
+team baseline (same model, same tasks, judged by hidden tests, costs from the same
+ledger). See [bench/README.md](bench/README.md), and [bench/REAL-WORLD.md](bench/REAL-WORLD.md) for a trial on commander.js.
+
+## Status
+
+`wip` — under construction. Status and next steps: [ROADMAP.md](ROADMAP.md).
+
+See [VISION.md](VISION.md) for the design direction (Turkish).

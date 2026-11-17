@@ -1,0 +1,12 @@
+{
+  "id": "add-slugify",
+  "title": "Add one function (single change)",
+  "goal": "Add and export a function slugify(text) from src/strings.js. It must: transliterate the Turkish letters ç→c, ğ→g, ı→i, İ→i, ö→o, ş→s, ü→u (and their capital forms) to ASCII; lowercase the text; replace every run of characters that are not a-z or 0-9 with a single hyphen; strip leading and trailing hyphens; and throw a TypeError if text is not a string. Add tests for it in test/strings.test.js.",
+  "gates": [
+    "node --test \"test/**/*.test.js\""
+  ],
+  "accept": "node --test \"accept/**/*.test.js\"",
+  "tags": [
+    "single"
+  ]
+}
