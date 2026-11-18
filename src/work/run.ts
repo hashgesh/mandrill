@@ -13,6 +13,7 @@ import { buildRepoMap } from "../index/map.js";
 import { IndexStoreError, loadIndex } from "../index/store.js";
 import { collectDiff } from "../review/diff.js";
 import { ReviewInputError, runReview } from "../review/review.js";
+import { compileContext } from "./context.js";
 import { WriteGuard } from "./contract.js";
 import { describeFailures, type CommandRunner, type GateResult } from "./gates.js";
 
@@ -79,6 +80,8 @@ export interface WorkOptions {
   allowDirty?: boolean;
   /** Where to write the run record (default: .mandrill/graphs/<run id>/run.json). */
   recordPath?: string;
+  /** Globs of files to put into the worker's prompt up front, up to work.contextBytes. */
+  contextGlobs?: string[];
   /** Repository-relative files to put first in the repository map. */
   mapFocus?: string[];
   /** Run id (default: generated from the start time). */
@@ -239,14 +242,18 @@ async function runWorkInner(
     ...commands.map((c) => `command: ${c} (must exit 0)`),
     ...(review ? [`review: Howler, no findings at or above ${config.review.failOn}`] : []),
   ];
-  const brief: WorkBrief = { goal, writes, gates: gateNames, repoMap };
+  const gateRunLimit = commands.length ? config.work.agentGateRuns : 0;
+  const contextFiles = compileContext(guard, opts.contextGlobs ?? [], { maxFileBytes: config.work.largeFileBytes, budgetBytes: config.work.contextBytes });
+  const brief: WorkBrief = { goal, writes, gates: gateNames, repoMap, contextFiles, gateRuns: gateRunLimit };
 
   // Who changed what: agents' paths are checked and reviewed; gate commands' paths are only recorded.
   const agentFiles = new Set<string>();
   const gateFiles = new Set<string>();
+  // Paths the agents' own gate runs (run_gates) changed, with their state right after: gate output, not the agent's work.
+  const agentGateFiles = new Map<string, string | undefined>();
   const syncFiles = () => {
     record.files = [...agentFiles].sort();
-    record.gateFiles = [...gateFiles].filter((f) => !agentFiles.has(f)).sort();
+    record.gateFiles = [...new Set([...gateFiles, ...agentGateFiles.keys()])].filter((f) => !agentFiles.has(f)).sort();
   };
   const agentDiff = () =>
     collectDiff(paths.root, { kind: "worktree", includeUntracked: true, paths: [...agentFiles] });
@@ -319,10 +326,30 @@ async function runWorkInner(
       maxTurns: config.work.maxTurns,
       largeFileBytes: config.work.largeFileBytes,
       maxRangeLines: config.work.maxRangeLines,
+      gateRuns: gateRunLimit
+        ? {
+            commands,
+            limit: gateRunLimit,
+            run: async (command) => {
+              opts.onEvent?.(`${role === "capuchin" ? "Capuchin" : "Macaque"} runs gate: ${command}`);
+              const before = snapshotDirty(paths.root);
+              const res = await agents.command(command, paths.root, config.work.gateTimeoutSec * 1000, opts.signal);
+              const after = snapshotDirty(paths.root);
+              for (const f of changedBetween(before, after)) {
+                // A path the agent had already changed stays the agent's, whatever the gate did to it.
+                if (agentFiles.has(f) || before.get(f) !== snap.get(f)) continue;
+                agentGateFiles.set(f, after.get(f));
+              }
+              return res;
+            },
+          }
+        : undefined,
       signal: opts.signal,
     });
     record.costUsd += run.costUsd;
-    const changed = changedBetween(snap, snapshotDirty(paths.root));
+    // A path still exactly as a gate run left it is the gate's; one the agent edited afterwards is the agent's.
+    const now = snapshotDirty(paths.root);
+    const changed = changedBetween(snap, now).filter((f) => !agentGateFiles.has(f) || agentGateFiles.get(f) !== now.get(f));
     for (const f of changed) agentFiles.add(f);
     syncFiles();
     const attempt: Attempt = {

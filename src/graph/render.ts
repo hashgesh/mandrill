@@ -67,6 +67,14 @@ export function renderState(graph: Graph, state: GraphState, color = process.std
   }
   const sum = summarize(state);
   lines.push("");
+  if (state.finalReview) {
+    const fr = state.finalReview;
+    lines.push(
+      fr.passed
+        ? paint("green", `Final review: passed${fr.reportPath ? ` (${fr.reportPath})` : ""}`)
+        : paint("red", `Final review: failed${fr.findings ? ` (${fr.findings} blocking finding(s))` : ""}${fr.error ? `: ${fr.error}` : ""}`),
+    );
+  }
   lines.push(
     `${sum.passed}/${graph.nodes.length} passed` +
       (sum.failed ? `, ${sum.failed} failed` : "") +
@@ -76,7 +84,7 @@ export function renderState(graph: Graph, state: GraphState, color = process.std
       ` · total $${(sum.costUsd + graph.costUsd).toFixed(4)} (incl. planning)`,
   );
   lines.push(
-    sum.done
+    sum.done && state.finalReview?.passed !== false
       ? paint("green", `Done. Review and merge: git log ${state.baseCommit.slice(0, 9)}..${state.branch} && git merge ${state.branch}`)
       : paint("yellow", `Not finished. Fix what failed (see each node's run record), then: mandrill run ${graph.id}`),
   );

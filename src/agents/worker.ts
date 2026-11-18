@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { EFFORT_LEVELS } from "../core/config.js";
 import type { WriteGuard } from "../work/contract.js";
-import { runQuery } from "./sdk.js";
+import type { CommandGateResult } from "../work/gates.js";
+import { createSdkMcpServer, runQuery, tool } from "./sdk.js";
 import { AgentError } from "./errors.js";
 import { enforcePolicy } from "./policy.js";
 
@@ -27,7 +28,37 @@ export interface WorkerRequest {
   /** Range-read limits for large files (defaults in policy.ts). */
   largeFileBytes?: number;
   maxRangeLines?: number;
+  /** The run_gates tool; absent = the agent cannot run gates. */
+  gateRuns?: GateRuns;
   signal?: AbortSignal;
+}
+
+export interface GateRuns {
+  /** The node's command gates, run in order. The agent never chooses a command. */
+  commands: string[];
+  /** Runs allowed per agent session. */
+  limit: number;
+  run: (command: string) => Promise<CommandGateResult>;
+}
+
+/** What run_gates does: the gates in order up to the first failure, at most `limit` times. */
+export function gateRunHandler(g: GateRuns): () => Promise<{ text: string; isError: boolean }> {
+  let used = 0;
+  return async () => {
+    if (used >= g.limit) return { text: `No gate runs left (${g.limit} per session). Finish; Mandrill runs the gates after you.`, isError: true };
+    used++;
+    const parts: string[] = [];
+    for (const command of g.commands) {
+      const r = await g.run(command);
+      if (r.passed) {
+        parts.push(`$ ${command}\npassed`);
+        continue;
+      }
+      parts.push(`$ ${command}\n${r.timedOut ? "timed out" : `exited with ${r.exitCode}`}. Output (tail):\n${r.outputTail}`);
+      break;
+    }
+    return { text: `${parts.join("\n\n")}\n\n(${g.limit - used} run(s) left)`, isError: false };
+  };
 }
 
 export const WorkerOutputSchema = z.object({
@@ -58,7 +89,25 @@ function workerJsonSchema(): Record<string, unknown> {
 
 export const runWorker: WorkerRunner = async (req) => {
   const denied: string[] = [];
-  const policy = enforcePolicy(req.guard, { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines }, denied);
+  const policy = enforcePolicy(
+    req.guard,
+    { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines, gateTool: !!req.gateRuns },
+    denied,
+  );
+  const handler = req.gateRuns && gateRunHandler(req.gateRuns);
+  const mcpServers = handler
+    ? {
+        mandrill: createSdkMcpServer({
+          name: "mandrill",
+          tools: [
+            tool("run_gates", "Runs this task's gate commands in order, up to the first failure, and returns their output. Limited runs per session.", {}, async () => {
+              const r = await handler();
+              return { content: [{ type: "text", text: r.text }], isError: r.isError };
+            }),
+          ],
+        }),
+      }
+    : undefined;
   const name = req.role === "capuchin" ? "Capuchin" : "Macaque";
 
   const result = await runQuery(
@@ -71,6 +120,7 @@ export const runWorker: WorkerRunner = async (req) => {
       maxTurns: req.maxTurns,
       systemPrompt: req.systemPrompt,
       tools: [...READ_TOOLS, ...WRITE_TOOLS],
+      ...(mcpServers ? { mcpServers } : {}),
       // The policy runs as a PreToolUse hook on every call, and answers permission checks.
       permissionMode: "default",
       hooks: policy.hooks,

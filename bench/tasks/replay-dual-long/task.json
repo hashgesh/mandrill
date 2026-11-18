@@ -1,0 +1,16 @@
+{
+  "id": "replay-dual-long",
+  "title": "commander.js 8263b7f: two long flags when there is no short flag",
+  "goal": "Feature request: allow an option to have two long flags when it has no short flag, e.g. `.option('--ws, --workspace <name>', 'use a custom workspace')`, with the flags separated by a comma, a space or a vertical bar, as for a short and a long flag today. The second flag names the option (`opts().workspace`), both flags work on the command line, and the help shows both. Document it in the Readme with an example. Flag forms that are not supported today must stay rejected (for example three long flags, two short flags, a short flag with more than one character, or a flag with three dashes).",
+  "gates": ["npx jest", "npm run check:type", "npx eslint .", "npx prettier --check ."],
+  "accept": "npx jest accept/",
+  "tags": ["replay", "feature", "multi-file"],
+  "timeoutSec": 3000,
+  "mode": "plan",
+  "replay": {
+    "repo": "https://github.com/tj/commander.js",
+    "fix": "8263b7f",
+    "setup": ["npm ci"],
+    "shareDirs": ["node_modules"]
+  }
+}

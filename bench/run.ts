@@ -2,10 +2,13 @@
 /**
  * npm run bench -- [--tasks a,b] [--systems mandrill,team] [--repeat 1] [--model id]
  *                  [--out bench/results] [--work-root dir] [--self-check] [--yes]
+ *                  [--config '{"review":{"model":"…"}}'] [--index]
  *
  * Runs real agents and spends real money: it prints the run matrix and asks
  * first unless --yes. --self-check spends nothing: it proves every task's hidden
  * tests fail on the fixture and pass with the reference solution.
+ * --config is merged over Mandrill's config for every run (e.g. a cheaper model for
+ * one agent); --index makes Mandrill index the repository with Tarsier first.
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +20,6 @@ import { BenchError, loadTasks, renderReport, runBench, selfCheck, summarizeBenc
 import { mandrillSystem, teamSystem } from "./systems.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SYSTEMS: Record<string, () => BenchSystem> = { mandrill: () => mandrillSystem(), team: () => teamSystem() };
 
 async function main(): Promise<number> {
   const { values } = parseArgs({
@@ -30,8 +32,23 @@ async function main(): Promise<number> {
       "work-root": { type: "string" },
       "self-check": { type: "boolean", default: false },
       yes: { type: "boolean", default: false },
+      config: { type: "string" },
+      index: { type: "boolean", default: false },
     },
   });
+  let config: Record<string, unknown> | undefined;
+  if (values.config) {
+    try {
+      config = JSON.parse(values.config) as Record<string, unknown>;
+    } catch (err) {
+      throw new BenchError(`--config is not valid JSON: ${(err as Error).message}`);
+    }
+    if (typeof config !== "object" || config === null || Array.isArray(config)) throw new BenchError("--config must be a JSON object.");
+  }
+  const SYSTEMS: Record<string, () => BenchSystem> = {
+    mandrill: () => mandrillSystem(undefined, { config, index: values.index }),
+    team: () => teamSystem(),
+  };
   const tasks = loadTasks(path.join(here, "tasks"), values.tasks?.split(",").map((s) => s.trim()).filter(Boolean));
   const workRoot = values["work-root"] ?? mkdtempSync(path.join(tmpdir(), "mandrill-bench-"));
 
@@ -74,7 +91,8 @@ async function main(): Promise<number> {
   mkdirSync(values.out, { recursive: true });
   const jsonPath = path.join(values.out, `${stamp}.json`);
   const results: BenchResult[] = [];
-  const meta = { date: new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC", model: values.model, repeat, systems };
+  const variant = [values.config && `config ${values.config}`, values.index && "indexed first"].filter(Boolean).join(", ") || undefined;
+  const meta = { date: new Date().toISOString().slice(0, 16).replace("T", " ") + " UTC", model: values.model, repeat, systems, variant };
   const save = () => writeFileSync(jsonPath, JSON.stringify({ meta: { ...meta, systems: names }, results }, null, 2) + "\n");
 
   await runBench({
@@ -82,6 +100,7 @@ async function main(): Promise<number> {
     systems,
     repeat,
     workRoot,
+    archiveDir: path.join(values.out, "records", stamp),
     model: values.model,
     signal: ac.signal,
     onEvent: (l) => console.error(l),

@@ -1,0 +1,17 @@
+{
+  "id": "replay-inspector-ipv6",
+  "title": "commander.js 6320660: inspector port bump for IPv6 hosts",
+  "goal": "Bug report: my program has executable subcommands. When I start it with the inspector on an IPv6 host in brackets, e.g. `node --inspect=[::1] app.js cache` or `node --inspect=[::1]:9229 app.js cache`, the subcommand's process gets the inspector argument unchanged instead of the next port, so it cannot start its inspector. With IPv4 or name hosts (`--inspect=127.0.0.1:9229`, `--inspect=localhost`) the port is bumped by one as expected. Expected: bracketed IPv6 hosts work the same way, with or without a port, for --inspect, --inspect-brk, --inspect-wait and --inspect-port.",
+  "gates": ["node --test", "npm run check:type", "npx eslint .", "npx prettier --check ."],
+  "accept": "node --test tests/incrementNodeInspectorPort.test.cjs",
+  "tags": ["replay", "debug", "large-file"],
+  "mode": "do",
+  "writes": ["lib/**", "tests/**", "typings/**"],
+  "replay": {
+    "repo": "https://github.com/tj/commander.js",
+    "fix": "6320660",
+    "acceptFrom": ["tests/incrementNodeInspectorPort.test.cjs"],
+    "setup": ["npm ci"],
+    "shareDirs": ["node_modules"]
+  }
+}

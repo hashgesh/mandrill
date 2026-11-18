@@ -1,0 +1,17 @@
+{
+  "id": "replay-help-groups",
+  "title": "commander.js 46c6f6b: help option keeps its group when its flags conflict",
+  "goal": "Bug report: I put the help option in a help group, either with a custom help option (`program.addHelpOption(new Option('-h, --help', 'display help').helpGroup('Information:'))`) or by calling `program.optionsGroup('Information:')` before `program.helpOption(true)`. When one of the help flags conflicts with another option's flag (for example my `-h, --host <host>` option, or an option `--help <topic>`), the help output shows the remaining help flag (`--help` or `-h`) under the default `Options:` heading instead of under `Information:`. Expected: the help option stays in its group even when one of its flags is dropped because of a conflict.",
+  "gates": ["node --test", "npm run check:type", "npx eslint .", "npx prettier --check ."],
+  "accept": "node --test tests/helpGroup.test.js",
+  "tags": ["replay", "debug"],
+  "mode": "do",
+  "writes": ["lib/**", "tests/**", "typings/**"],
+  "replay": {
+    "repo": "https://github.com/tj/commander.js",
+    "fix": "46c6f6b",
+    "acceptFrom": ["tests/helpGroup.test.js"],
+    "setup": ["npm ci"],
+    "shareDirs": ["node_modules"]
+  }
+}

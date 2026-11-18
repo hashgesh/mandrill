@@ -59,3 +59,54 @@ Observations: in trials 1 and 2 every gate passed first time; in trial 3 Macaque
 called once and rightly declined to change code for an environment problem. The tool policy refused one content Grep over
 a directory and Capuchin worked around it with `files_with_matches` and Read, as
 intended. Three replays are anecdotes, not a measurement.
+
+## The three trials as benchmark tasks (2026-11-17)
+
+The trials above now run from `npm run bench` as replay tasks (`bench/tasks/replay-*`,
+see `bench/README.md`), for both systems. Differences from the trials: the bug reports
+were rewritten from the upstream commits (the originals were not kept); each run starts
+from a snapshot without history; `dual-long`'s acceptance test no longer counts
+`'--both, -b'` as required (the mistake noted above), so it has 15 cases.
+
+| task | mode | mandrill | team |
+|---|---|---|---|
+| `replay-help-groups` | do | ✔ $0.36 · 70 s | ✔ $0.87 · 220 s |
+| `replay-inspector-ipv6` | do | ✔ $0.45 · 101 s | ✔ $0.98 · 279 s |
+| `replay-dual-long` | plan | ✔ $1.31 · 273 s (1 node, no repair) | ✔ $2.30 · 533 s |
+
+One run each, so anecdotes again; Mandrill was about half the team's cost and time on all three.
+
+**Cost of the "smallest change" rule (ROADMAP #1).** `help-groups` with `do`, after the
+rule: $0.52 (the earlier trial), $0.48 and $0.40 (bench, 2 repeats), $0.36 (the run
+above) — mean **$0.44**, against **$0.34** for the single run before the rule. Diffs stayed
+small: `lib/help.js` +6/−2 (same as upstream) in one run, +10/−4 in another. Not
+conclusive: one baseline run, and the bug report text differs from the original.
+
+**Hard tasks (ROADMAP #3), first attempt (2026-11-17): cut short by the plan's 5-hour usage
+limit.** Only one run finished: `replay-help-groups-feature` with Mandrill, ✔ passed,
+$4.73, 943 s (Silverback planned 2 nodes, both passed without repair; Capuchin $3.64,
+Howler $0.76). The team's first run stopped at $0.43 when the limit hit; every later run
+failed at the first agent call. These are not results of either system; rerun.
+
+**Hard tasks, rerun (2026-11-18, 1 run each):**
+
+| task | mandrill | team |
+|---|---|---|
+| `replay-help-groups-feature` (c324ea3) | ✘ $4.99 · 923 s | ✔ $4.81 · 1157 s |
+| `replay-option-implies` (d660967) | ✔ $1.51 · 235 s (2 nodes) | ✔ $1.94 · 515 s |
+
+- **The first task where the two differ, and the cause was a Mandrill bug.** Silverback
+  planned two nodes: the implementation (writes `lib/`, `typings/`, tests) and, after it, the
+  Readme. The implementation node's Howler review was given the user's whole request, which
+  it must treat as overriding the node goal, so it blocked the node because the Readme was
+  not documented: the next node's part. Macaque was called twice (the first real repair
+  record, ROADMAP #4): each time it rightly refused to work around the contract and said
+  why, and on the way fixed a second, real problem Howler had raised (`helpOption(true)`
+  after `optionsGroup` moved the parent's shared help option too). The node failed after 2
+  repairs, the Readme node was blocked. The cut-short run of the day before (also 2 nodes)
+  passed; its plan was not kept, so whether it split the work the same way is unknown.
+  Fixed in `nodeGoal` (each node's goal now lists the other nodes and says their parts are
+  not missing here); not yet re-measured.
+- On `option-implies` Mandrill was cheaper (−22%) and faster (−54%); the diffs were of the
+  same size (Mandrill +135/−16, the team +142/−8, both without the hidden test file;
+  upstream +430/−25 including its tests and examples).

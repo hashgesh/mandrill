@@ -20,3 +20,6 @@ export function tempRepo(): string {
 export function run(dir: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd: dir, encoding: "utf8" });
 }
+
+/** A worker prompt's own task line; the prompt also names the plan's other nodes. */
+export const taskOf = (prompt: string): string => prompt.split("<task>\n")[1]?.split("\n")[0] ?? "";

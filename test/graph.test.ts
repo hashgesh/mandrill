@@ -14,7 +14,7 @@ import { validateGraph, waves, writesMayOverlap, type Graph, type GraphState, ty
 import { GraphStoreError, listGraphs, loadGraph, loadState } from "../src/graph/store.js";
 import { freshNodeState, runTroop, summarize, type NodeExecutor } from "../src/graph/troop.js";
 import type { CommandRunner } from "../src/work/gates.js";
-import { run, tempRepo } from "./helpers.js";
+import { run, taskOf, tempRepo } from "./helpers.js";
 
 const node = (id: string, extra: Partial<TaskNode> = {}): TaskNode => ({
   id,
@@ -243,7 +243,7 @@ function graphWorker(files: Record<string, (cwd: string) => void>): WorkerRunner
   const calls: WorkerRequest[] = [];
   const runner: WorkerRunner = async (req) => {
     calls.push(req);
-    const id = Object.keys(files).find((k) => req.prompt.includes(`do ${k}`));
+    const id = Object.keys(files).find((k) => taskOf(req.prompt) === `do ${k}`);
     if (id) files[id]?.(req.cwd);
     return { output: { summary: `did ${id}`, filesChanged: [], notes: null }, denied: [], costUsd: 0.1, turns: 2, durationMs: 1 };
   };
@@ -272,6 +272,16 @@ describe("nodeGoal", () => {
     expect(text).not.toContain("larger plan");
     const same = graphOf([node("a", { goal: "the goal" })]);
     expect(nodeGoal(same, same.nodes[0]!)).toBe("the goal");
+  });
+
+  it("names the other nodes' parts, so they do not count as missing from this one", async () => {
+    const { nodeGoal } = await import("../src/graph/execute.js");
+    const g = graphOf([node("impl", { goal: "implement it" }), node("docs", { goal: "document it in the Readme\nmore", writes: ["Readme.md"], dependsOn: ["impl"] })]);
+    const text = nodeGoal(g, g.nodes[0]!);
+    expect(text).toContain("- docs (writes Readme.md): document it in the Readme\n");
+    expect(text).not.toContain("- impl");
+    expect(text).toContain("A part of the request another node covers is not missing here.");
+    expect(text).toContain("<original_request>\nthe goal\n</original_request>");
   });
 });
 
@@ -306,6 +316,54 @@ describe("runGraph", () => {
     // Every node's goal says which plan it belongs to.
     expect(worker.calls[0]?.prompt).toContain("<original_request>\nthe goal\n</original_request>");
     expect(worker.calls[0]?.prompt).toContain('This is one node ("a") of a larger plan');
+  });
+
+  it("reviews the whole plan branch after every node passes", async () => {
+    const root = tempRepo();
+    const paths = mandrillPaths(root);
+    const g = graphOf([node("a")]);
+    const labels: string[] = [];
+    const goals: string[] = [];
+    const reviewer: ReviewRunner = async (req) => {
+      labels.push(req.diffLabel);
+      goals.push(req.goal ?? "");
+      const final = req.diffLabel.endsWith("...HEAD");
+      return {
+        output: {
+          summary: final ? "a requirement is missing" : "ok",
+          findings: final
+            ? [{ severity: "major" as const, category: "scope", file: "src/a/a.ts", line: 1, title: "missing part", detail: "the goal asks for more", suggestion: null }]
+            : [],
+        },
+        costUsd: 0.02,
+        turns: 1,
+        durationMs: 1,
+      };
+    };
+    const { state } = await runGraph(paths, cfg(), g, { worker: graphWorker({ a: put("src/a/a.ts", "a\n") }), reviewer, command: passCommand });
+
+    expect(state.nodes.a?.status).toBe("passed");
+    expect(state.finalReview).toMatchObject({ passed: false, findings: 1, costUsd: 0.02, error: null });
+    expect(state.finalReview?.reportPath).toMatch(/^\.mandrill\/reviews\//);
+    expect(goals.at(-1)).toBe("the goal");
+    expect(labels.at(-1)).toMatch(/\.\.\.HEAD$/);
+    expect(existsSync(path.join(root, state.finalReview?.reportPath ?? ""))).toBe(true);
+  });
+
+  it("skips the final review when run.finalReview is off", async () => {
+    const root = tempRepo();
+    const paths = mandrillPaths(root);
+    const labels: string[] = [];
+    const reviewer: ReviewRunner = async (req) => {
+      labels.push(req.diffLabel);
+      return { output: { summary: "ok", findings: [] }, costUsd: 0.01, turns: 1, durationMs: 1 };
+    };
+    await runGraph(paths, cfg({ finalReview: false }), graphOf([node("a")]), {
+      worker: graphWorker({ a: put("src/a/a.ts", "a\n") }),
+      reviewer,
+      command: passCommand,
+    });
+    expect(labels).toHaveLength(1);
   });
 
   it("keeps a failed node's worktree, blocks its dependents, and resumes later", async () => {
@@ -513,5 +571,7 @@ describe("render", () => {
     expect(renderState(g, s, false)).toContain("✔ a  passed    $0.1000    12s  abcdef123");
     expect(text).toContain("1/3 passed, 1 failed, 1 blocked");
     expect(text).toContain("mandrill run g1");
+    const reviewed = { ...s, finalReview: { passed: false, reportPath: ".mandrill/reviews/x.json", findings: 2, costUsd: 0.1, error: null } };
+    expect(renderState(g, reviewed, false)).toContain("Final review: failed (2 blocking finding(s))");
   });
 });

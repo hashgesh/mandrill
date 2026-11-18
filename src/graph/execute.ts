@@ -7,6 +7,7 @@ import type { MandrillPaths } from "../core/paths.js";
 import { buildRepoMap } from "../index/map.js";
 import { record, withCtx } from "../obs/ledger.js";
 import { IndexStoreError, loadIndex } from "../index/store.js";
+import { runReview } from "../review/review.js";
 import { dirtyPaths, runWork, type WorkAgents } from "../work/run.js";
 import {
   addWorktree,
@@ -23,7 +24,7 @@ import { applyExpansion, nodeDepth, type ExpansionLimits } from "./expand.js";
 import { describeDefaultGates } from "./plan.js";
 import { validateGraph, type Graph, type GraphState, type TaskNode } from "./schema.js";
 import { graphDir, GraphStoreError, loadState, saveGraph, saveState } from "./store.js";
-import { freshNodeState, runTroop, type NodeExecutor, type NodeOutcome } from "./troop.js";
+import { freshNodeState, runTroop, summarize, type NodeExecutor, type NodeOutcome } from "./troop.js";
 
 /**
  * Runs a plan with Troop. Every node gets its own git worktree, branched from
@@ -95,8 +96,17 @@ function mutex() {
  */
 export function nodeGoal(graph: Graph, node: TaskNode): string {
   if (graph.nodes.length === 1 && node.goal.trim() === graph.goal.trim()) return node.goal;
-  const part =
-    graph.nodes.length > 1 ? `This is one node ("${node.id}") of a larger plan; other nodes handle the rest, so do only this node's part.\n\n` : "";
+  const others = graph.nodes.filter((n) => n.id !== node.id);
+  // Without the list, the original request makes another node's part look missing here (e.g. docs in a later node).
+  const part = others.length
+    ? [
+        `This is one node ("${node.id}") of a larger plan. The other nodes and what they do:`,
+        ...others.map((n) => `- ${n.id} (writes ${n.writes.join(", ") || "nothing"}): ${n.goal.split("\n")[0]}`),
+        "Do only this node's part. A part of the request another node covers is not missing here.",
+        "",
+        "",
+      ].join("\n")
+    : "";
   return [
     node.goal,
     "",
@@ -169,6 +179,11 @@ export async function runGraph(
     saveState(paths, state);
   } else if (!branchExists(root, branch)) {
     throw new GraphStoreError(`The plan's branch ${branch} no longer exists, so its finished nodes are gone. Plan again.`);
+  }
+  // A rerun must not show the previous run's final review as if it covered this one.
+  if (state.finalReview) {
+    state = { ...state, finalReview: null };
+    saveState(paths, state);
   }
 
   const wtRoot = path.join(worktreesRoot(root), graph.id);
@@ -328,6 +343,7 @@ export async function runGraph(
       allowDirty: true, // a fresh worktree; snapshots tell the agent's changes from shared-dir symlinks
       recordPath,
       mapFocus: focusFor(paths, node),
+      contextGlobs: node.reads,
       signal,
       onEvent: nodeLog,
     });
@@ -395,6 +411,35 @@ export async function runGraph(
       onEvent: log,
       now,
     });
+    if (config.run.finalReview && !opts.signal?.aborted && summarize(state).done) {
+      log("final review: Howler is checking the whole plan");
+      try {
+        const outcome = await runReview({ ...paths, root: integration }, config, agents.reviewer, {
+          source: { kind: "base", ref: state.baseCommit },
+          goal: finalGraph.goal,
+          signal: opts.signal,
+        });
+        state = {
+          ...state,
+          finalReview:
+            outcome.kind === "empty"
+              ? { passed: true, reportPath: null, findings: 0, costUsd: 0, error: null }
+              : {
+                  passed: outcome.report.gate.passed,
+                  reportPath: path.relative(root, outcome.savedTo),
+                  findings: outcome.report.gate.blocking.length,
+                  costUsd: outcome.report.costUsd,
+                  error: null,
+                },
+        };
+      } catch (err) {
+        state = {
+          ...state,
+          finalReview: { passed: false, reportPath: null, findings: 0, costUsd: 0, error: (err as Error).message },
+        };
+      }
+      saveState(paths, state);
+    }
   } finally {
     removeWorktree(root, integration);
   }

@@ -40,6 +40,13 @@ failures up to `work.maxRepairs` times. It needs a clean working tree (or
 `.mandrill/graphs/<run>/run.json`. Exit codes: `0` passed, `1` gates failed, `2` error.
 Agents have no shell; a single tool policy, enforced on every call, limits reads
 to the repository (no secrets, no `.git/`) and writes to the `-w` contract.
+With `work.agentGateRuns` above 0, Capuchin and Macaque get one more tool,
+`run_gates`: it runs the node's own command gates (never a command the agent
+chooses), at most that many times per agent session. With `work.contextBytes` above
+0, a plan node's `reads` files go into Capuchin's prompt up front, up to that many
+bytes; `mandrill do -r <glob>` does the same for a single run. Files are packed by
+glob specificity, not alphabetically, and large files and secrets are only named,
+never included.
 
 `mandrill plan` asks Silverback (read-only) for a graph of work nodes, each with
 its own goal, `dependsOn`, `writes` and gates; the graph is checked by code
@@ -50,7 +57,9 @@ the repository, under `~/.cache/mandrill/worktrees/`), branched from the plan br
 independent nodes run in parallel (`run.concurrency`); a passed node is committed
 and merged into `mandrill/<plan>`. Your checkout is never touched. If a node fails,
 the nodes behind it are blocked; fix the cause and `mandrill run <plan>` again to
-continue where it stopped.
+continue where it stopped. After every node passes, Howler reviews the whole plan
+branch against the original goal (`run.finalReview`, on by default); a failing final
+review leaves the branch intact and exits 1.
 
 When part of the work can only be known later (which callers to migrate, which
 functions an earlier node chose to write), Silverback adds an *explore* node.

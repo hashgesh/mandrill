@@ -1,4 +1,6 @@
 import { query, type Options, type SDKResultMessage, type SDKResultSuccess } from "@anthropic-ai/claude-agent-sdk";
+// In-process tools (worker.ts run_gates) are built here too, so the SDK is imported in one place.
+export { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { record, type AgentName, type Usage } from "../obs/ledger.js";
 import { linkedAbortController } from "./abort.js";
 import { AgentError } from "./errors.js";

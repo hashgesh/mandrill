@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync, execSync } from "node:child_process";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { configureLedger, memorySink, type AgentName, type LedgerEntry, type Usage } from "../src/obs/ledger.js";
@@ -15,6 +16,23 @@ import { runCommandGate } from "../src/work/gates.js";
  * is judged only by the hidden tests.
  */
 
+/**
+ * A replay task starts from the parent of a real fix in another repository
+ * (instead of repo/) and is judged by test files taken from the fix itself
+ * (plus accept/, if any); the fix is the reference solution.
+ */
+export const ReplaySchema = z.object({
+  /** Clone URL or local path. */
+  repo: z.string(),
+  fix: z.string(),
+  /** Test files the fix changed, written over the run's copies before judging. */
+  acceptFrom: z.array(z.string()).default([]),
+  /** Run once in the cached clone at the fix's parent, e.g. ["npm ci"]. */
+  setup: z.array(z.string()).default([]),
+  /** Directories the setup installs once, moved to a history-free cache and symlinked into every run, e.g. ["node_modules"]. */
+  shareDirs: z.array(z.string()).default([]),
+});
+
 export const TaskSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -23,6 +41,10 @@ export const TaskSchema = z.object({
   accept: z.string(),
   tags: z.array(z.string()).default([]),
   timeoutSec: z.number().int().positive().default(1800),
+  /** How Mandrill runs it: `plan` + `run`, or a single `do` node with `writes`. */
+  mode: z.enum(["plan", "do"]).default("plan"),
+  writes: z.array(z.string()).min(1).default(["**"]),
+  replay: ReplaySchema.optional(),
 });
 export type BenchTask = z.infer<typeof TaskSchema> & { dir: string };
 
@@ -36,8 +58,12 @@ export function loadTasks(tasksDir: string, ids?: string[]): BenchTask[] {
       const dir = path.join(tasksDir, d);
       const parsed = TaskSchema.safeParse(JSON.parse(readFileSync(path.join(dir, "task.json"), "utf8")));
       if (!parsed.success) throw new BenchError(`${dir}/task.json: ${parsed.error.message}`);
-      for (const sub of ["repo", "accept"]) {
+      const { replay } = parsed.data;
+      for (const sub of replay ? [] : ["repo", "accept"]) {
         if (!existsSync(path.join(dir, sub))) throw new BenchError(`${dir} has no ${sub}/ directory.`);
+      }
+      if (replay && !replay.acceptFrom.length && !existsSync(path.join(dir, "accept"))) {
+        throw new BenchError(`${dir}: a replay task needs replay.acceptFrom or an accept/ directory.`);
       }
       return { ...parsed.data, dir };
     });
@@ -47,18 +73,84 @@ export function loadTasks(tasksDir: string, ids?: string[]): BenchTask[] {
   return all.filter((t) => ids.includes(t.id));
 }
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+
+type Replay = z.infer<typeof ReplaySchema>;
+
+/** Bump when the cache layout changes, so old clones are rebuilt rather than reused. */
+const BENCH_CACHE_VERSION = 2;
+
+function benchCache(): string {
+  return process.env.XDG_CACHE_HOME || path.join(homedir(), ".cache");
+}
+
+/** Dependencies installed by a replay task's setup, kept outside the clone so no run can see its history. */
+function replayDepsDir(task: BenchTask): string {
+  return path.join(benchCache(), "mandrill", "bench-deps", task.id);
+}
+
+/**
+ * The replay task's clone, checked out at the fix's parent and set up once, then reused
+ * by every run. One per task, since tasks from different years need different setups.
+ * Setup output in `shareDirs` is moved to a separate cache: a run that can read the
+ * clone's dependencies must not also be one `git -C` away from the fix.
+ */
+function replayClone(task: BenchTask, replay: Replay): string {
+  const dir = path.join(benchCache(), "mandrill", "bench-repos", task.id);
+  const deps = replayDepsDir(task);
+  const ready = path.join(dir, ".git", "mandrill-bench-ready");
+  const key = JSON.stringify({ version: BENCH_CACHE_VERSION, repo: replay.repo, fix: replay.fix, setup: replay.setup });
+  if (existsSync(ready) && readFileSync(ready, "utf8") === key) return dir;
+  rmSync(dir, { recursive: true, force: true });
+  rmSync(deps, { recursive: true, force: true });
+  mkdirSync(path.dirname(dir), { recursive: true });
+  try {
+    git(path.dirname(dir), "clone", "-q", replay.repo, dir);
+    git(dir, "checkout", "-q", "--detach", `${replay.fix}^`);
+    for (const cmd of replay.setup) execSync(cmd, { cwd: dir, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+    for (const d of replay.shareDirs) {
+      const src = path.join(dir, d);
+      if (!existsSync(src)) throw new Error(`setup did not create shareDirs entry ${d}`);
+      const dest = path.join(deps, d);
+      mkdirSync(path.dirname(dest), { recursive: true });
+      renameSync(src, dest);
+    }
+  } catch (err) {
+    const e = err as { stderr?: Buffer | string; message: string };
+    throw new BenchError(`${task.id}: preparing ${replay.repo} at ${replay.fix}^ failed: ${String(e.stderr ?? "").slice(-2000) || e.message}`);
+  }
+  writeFileSync(ready, key);
+  return dir;
+}
+
+/** Writes the files of `rev` into `dir`, without the history (the fix must not be one `git log` away). */
+function extractRev(clone: string, rev: string, dir: string): void {
+  const tar = execFileSync("git", ["archive", rev], { cwd: clone, maxBuffer: 1024 * 1024 * 1024 });
+  execFileSync("tar", ["-x", "-C", dir], { input: tar });
+}
 
 /** A fresh git repository holding the task's starting point. */
 export function prepareRepo(task: BenchTask, dir: string): void {
   mkdirSync(dir, { recursive: true });
-  cpSync(path.join(task.dir, "repo"), dir, { recursive: true });
+  const clone = task.replay && replayClone(task, task.replay);
+  if (clone) extractRev(clone, `${task.replay!.fix}^`, dir);
+  else cpSync(path.join(task.dir, "repo"), dir, { recursive: true });
   git(dir, "init", "-q", "-b", "main");
   git(dir, "config", "user.email", "bench@mandrill.local");
   git(dir, "config", "user.name", "Mandrill bench");
   git(dir, "config", "commit.gpgsign", "false");
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", "fixture");
+  if (!clone) return;
+  for (const d of task.replay!.shareDirs) {
+    const shared = path.join(replayDepsDir(task), d);
+    if (!existsSync(shared)) throw new BenchError(`${task.id}: shared directory ${d} is missing from the replay cache; remove the cache and rerun.`);
+    symlinkSync(shared, path.join(dir, d));
+    // "node_modules/" in a .gitignore does not match a symlink, so exclude the name itself.
+    mkdirSync(path.join(dir, ".git", "info"), { recursive: true });
+    appendFileSync(path.join(dir, ".git", "info", "exclude"), `/${d}\n`);
+  }
 }
 
 export interface Score {
@@ -68,9 +160,24 @@ export interface Score {
 
 /** Copies the hidden acceptance tests into `dir` and runs them. */
 export async function scoreRepo(task: BenchTask, dir: string): Promise<Score> {
-  cpSync(path.join(task.dir, "accept"), path.join(dir, "accept"), { recursive: true, force: true });
+  if (existsSync(path.join(task.dir, "accept"))) {
+    cpSync(path.join(task.dir, "accept"), path.join(dir, "accept"), { recursive: true, force: true });
+  }
+  if (task.replay) {
+    const clone = replayClone(task, task.replay);
+    for (const file of task.replay.acceptFrom) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), git(clone, "show", `${task.replay.fix}:${file}`));
+    }
+  }
   const res = await runCommandGate(task.accept, dir, 300_000);
   return { passed: res.passed, outputTail: res.outputTail.slice(-2000) };
+}
+
+/** Removes files the fix deleted, so the reference solution is exactly the fix's tree. */
+function removeDeleted(clone: string, from: string, to: string, dir: string): void {
+  const out = git(clone, "diff", "--name-only", "--diff-filter=D", "-z", from, to);
+  for (const rel of out.split("\0").filter(Boolean)) rmSync(path.join(dir, rel), { force: true });
 }
 
 /** Proves a task's acceptance tests: they fail on the fixture and pass with the reference solution. */
@@ -80,10 +187,14 @@ export async function selfCheck(task: BenchTask, workDir: string): Promise<{ fix
   const before = await scoreRepo(task, fixture);
   const solved = path.join(workDir, "solved");
   prepareRepo(task, solved);
-  if (!existsSync(path.join(task.dir, "solution"))) {
+  if (task.replay) {
+    extractRev(replayClone(task, task.replay), task.replay.fix, solved);
+    removeDeleted(replayClone(task, task.replay), `${task.replay.fix}^`, task.replay.fix, solved);
+  } else if (existsSync(path.join(task.dir, "solution"))) {
+    cpSync(path.join(task.dir, "solution"), solved, { recursive: true, force: true });
+  } else {
     return { fixtureFails: !before.passed, solutionPasses: false, detail: "no solution/ directory" };
   }
-  cpSync(path.join(task.dir, "solution"), solved, { recursive: true, force: true });
   const after = await scoreRepo(task, solved);
   return { fixtureFails: !before.passed, solutionPasses: after.passed, detail: after.passed ? "" : after.outputTail };
 }
@@ -148,10 +259,23 @@ export interface BenchOptions {
   repeat: number;
   workRoot: string;
   model: string;
+  /** Copies each run's .mandrill records here, so they outlive a temporary --work-root. */
+  archiveDir?: string;
   signal?: AbortSignal;
   onEvent?: (line: string) => void;
   onResult?: (r: BenchResult) => void;
 }
+
+/** Keeps a run's graph, node records and reviews after a temporary work root is gone. */
+export function archiveRunRecords(dir: string, dest: string): void {
+  for (const sub of ["graphs", "reviews"]) {
+    const src = path.join(dir, ".mandrill", sub);
+    if (existsSync(src)) cpSync(src, path.join(dest, sub), { recursive: true });
+  }
+}
+
+/** How the SDK reports a spent plan or rate limit, e.g. "You've hit your 5-hour limit". */
+export const USAGE_LIMIT = /hit your .*limit|usage limit|rate[ _-]?limit|too many requests|\b429\b[^\n]*(?:too many requests|rate[ _-]?limit)/i;
 
 /** Runs every system on every task, `repeat` times, one run at a time (so ledger costs never mix). */
 export async function runBench(opts: BenchOptions): Promise<BenchResult[]> {
@@ -196,8 +320,14 @@ export async function runBench(opts: BenchOptions): Promise<BenchResult[]> {
           dir,
         };
         results.push(result);
+        if (opts.archiveDir) archiveRunRecords(dir, path.join(opts.archiveDir, task.id, system.name, String(rep)));
         opts.onResult?.(result);
         log(`${result.passed ? "✔" : "✘"} ${task.id} · ${system.name}: $${result.costUsd.toFixed(4)}, ${(wallMs / 1000).toFixed(0)}s${error ? ` — ${error}` : ""}`);
+        // Every later run would fail at its first call and look like a system's failure.
+        if (error && USAGE_LIMIT.test(error)) {
+          log("Stopping: the usage limit was hit. This run is not a result of the system; rerun it after the limit resets.");
+          return results;
+        }
       }
     }
   }
@@ -256,14 +386,17 @@ export interface ReportMeta {
   model: string;
   repeat: number;
   systems: BenchSystem[];
+  /** How Mandrill differed from its defaults (--config, --index). */
+  variant?: string;
 }
 
 export function renderReport(results: BenchResult[], meta: ReportMeta): string {
   const lines = [
     `# Mandrill benchmark — ${meta.date}`,
     "",
-    `Model: \`${meta.model}\` for every agent of every system · ${meta.repeat} run(s) per task and system · judged by hidden acceptance tests only.`,
+    `Model: \`${meta.model}\`${meta.variant ? " by default; the variant below may override it" : " for every agent of every system"} · ${meta.repeat} run(s) per task and system · judged by hidden acceptance tests only.`,
     "",
+    ...(meta.variant ? [`Mandrill variant: ${meta.variant}.`, ""] : []),
     "Systems:",
     ...meta.systems.map((s) => `- **${s.name}**: ${s.description}`),
     "",

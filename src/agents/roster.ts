@@ -37,7 +37,7 @@ export const ROSTER = {
     animal: "Marmoset",
     role: "Bağlam derleyici (LLM değil): düğüme yalnızca gereken dosya ve özetleri toplar.",
     llm: false,
-    status: "partial", // today: the repository map given to Howler
+    status: "partial", // the repository map, and a node's reads files up front (work.contextBytes, off by default)
   },
   capuchin: {
     name: "Capuchin",

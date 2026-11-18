@@ -25,7 +25,7 @@ import { runPlan } from "../src/graph/plan.js";
 import { newRunId } from "../src/work/run.js";
 import type { CommandRunner } from "../src/work/gates.js";
 import { runWork } from "../src/work/run.js";
-import { tempRepo } from "./helpers.js";
+import { taskOf, tempRepo } from "./helpers.js";
 
 afterEach(() => configureLedger(null));
 
@@ -92,7 +92,7 @@ const writeEach = (): WorkerRunner => {
   return async (req) => {
     n++;
     mkdirSync(path.join(req.cwd, "src"), { recursive: true });
-    writeFileSync(path.join(req.cwd, "src", `${req.prompt.includes("do b") ? "b" : "a"}.ts`), `v${n}\n`);
+    writeFileSync(path.join(req.cwd, "src", `${taskOf(req.prompt) === "do b" ? "b" : "a"}.ts`), `v${n}\n`);
     return { output: { summary: "s", filesChanged: [], notes: null }, denied: [], costUsd: 0.1, turns: 2, durationMs: 5 };
   };
 };

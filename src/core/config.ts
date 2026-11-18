@@ -64,11 +64,15 @@ export const ConfigSchema = z.object({
       /** Shell commands that must exit 0, e.g. ["npm test"]. Run in order, before the review gate. */
       gates: z.array(z.string()).default([]),
       gateTimeoutSec: z.number().int().positive().default(900),
+      /** Times Capuchin and Macaque may run the command gates themselves (run_gates tool), per agent session; 0 = no tool. */
+      agentGateRuns: z.number().int().min(0).max(10).default(0),
       /** Run Howler as the last gate. */
       review: z.boolean().default(true),
       /** Files larger than this (bytes) are read in ranges of at most maxRangeLines lines. */
       largeFileBytes: z.number().int().positive().default(32_000),
       maxRangeLines: z.number().int().positive().default(400),
+      /** Bytes of a plan node's `reads` files put into the worker's prompt up front (src/work/context.ts); 0 = none. */
+      contextBytes: z.number().int().min(0).default(0),
     })
     .prefault({}),
   plan: z
@@ -104,6 +108,8 @@ export const ConfigSchema = z.object({
       shareDirs: z.array(z.string()).default([]),
       /** Leave a failed node's worktree in place for inspection (it is replaced on the next run). */
       keepFailedWorktrees: z.boolean().default(true),
+      /** After every node passes, review the whole plan branch against the original goal. */
+      finalReview: z.boolean().default(true),
     })
     .prefault({}),
 });

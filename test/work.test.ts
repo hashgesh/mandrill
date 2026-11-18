@@ -4,12 +4,15 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ReviewRequest, ReviewRunner } from "../src/agents/howler.js";
 import { Command } from "commander";
+import { CAPUCHIN_SYSTEM_PROMPT } from "../src/agents/capuchin.js";
+import { MACAQUE_SYSTEM_PROMPT } from "../src/agents/macaque.js";
 import { decideToolCall, enforcePolicy } from "../src/agents/policy.js";
-import type { WorkerRequest, WorkerRunner } from "../src/agents/worker.js";
+import { gateRunHandler, type WorkerRequest, type WorkerRunner } from "../src/agents/worker.js";
 import { collect, explicitFlag } from "../src/cli-helpers.js";
 import { ConfigSchema, type MandrillConfig } from "../src/core/config.js";
 import { mandrillPaths } from "../src/core/paths.js";
 import type { Finding } from "../src/review/findings.js";
+import { compileContext } from "../src/work/context.js";
 import { WriteGuard } from "../src/work/contract.js";
 import { makeCommandRunner, runCommandGate, type CommandGateResult, type CommandRunner } from "../src/work/gates.js";
 import { renderRun } from "../src/work/render.js";
@@ -30,7 +33,7 @@ describe("WriteGuard", () => {
 
   it("protects git internals, Mandrill state and secrets even under **", () => {
     const guard = new WriteGuard(tempRepo(), ["**"]);
-    for (const p of [".git/config", ".mandrill/config.json", ".env", "deploy/server.pem"]) {
+    for (const p of [".git/config", ".mandrill/config.json", ".env", "deploy/server.pem", "apikey", "conf/api_key.txt"]) {
       expect(guard.check(p)).toMatchObject({ ok: false, reason: expect.stringMatching(/protected/) });
     }
   });
@@ -65,6 +68,7 @@ describe("tool policy", () => {
     expect(d("Read", { file_path: path.join(root, "app.ts") })).toBe(true);
     expect(d("Read", { file_path: "/etc/passwd" })).toBe(false);
     expect(d("Read", { file_path: path.join(root, ".env") })).toBe(false);
+    expect(guard.checkRead("apikey").ok).toBe(false);
     expect(d("Glob", { pattern: "**/*.ts" })).toBe(true);
     expect(d("Glob", { pattern: "/home/user/.ssh/*" })).toBe(false);
     expect(d("Glob", { pattern: "../../**" })).toBe(false);
@@ -137,6 +141,15 @@ describe("tool policy", () => {
     expect(allowed(decideToolCall(guard, "Bash", { command: "ls" }, { allowWrites: true }))).toBe(false);
     // The SDK returns structured output through this tool; refusing it breaks every agent.
     expect(allowed(decideToolCall(guard, "StructuredOutput", { summary: "s" }, { allowWrites: false }))).toBe(true);
+  });
+
+  it("gives run_gates only to writing agents that were given the tool", () => {
+    const guard = new WriteGuard(tempRepo(), ["**"]);
+    const gate = (opts: Parameters<typeof decideToolCall>[3]) => allowed(decideToolCall(guard, "mcp__mandrill__run_gates", {}, opts));
+    expect(gate({ allowWrites: true, gateTool: true })).toBe(true);
+    expect(gate({ allowWrites: true })).toBe(false);
+    expect(gate({ allowWrites: false, gateTool: true })).toBe(false);
+    expect(allowed(decideToolCall(guard, "mcp__other__run_gates", {}, { allowWrites: true, gateTool: true }))).toBe(false);
   });
 
   it("refuses through the PreToolUse hook and records why", async () => {
@@ -222,13 +235,13 @@ describe("dirtyPaths", () => {
 
 // ---- runWork with fake agents ----------------------------------------------
 
-type Step = (req: WorkerRequest) => void;
+type Step = (req: WorkerRequest) => void | Promise<void>;
 
 function fakeWorker(steps: Step[]): WorkerRunner & { calls: WorkerRequest[] } {
   const calls: WorkerRequest[] = [];
   const runner: WorkerRunner = async (req) => {
     calls.push(req);
-    steps[calls.length - 1]?.(req);
+    await steps[calls.length - 1]?.(req);
     return {
       output: { summary: `${req.role} did step ${calls.length}`, filesChanged: [], notes: null },
       denied: [],
@@ -279,7 +292,125 @@ function setup(work: Record<string, unknown> = {}): { root: string; config: Mand
   return { root: tempRepo(), config: ConfigSchema.parse({ work }) };
 }
 
+describe("compileContext", () => {
+  it("includes readable files up front, names large and over-budget ones, and leaves out secrets", () => {
+    const root = tempRepo();
+    mkdirSync(path.join(root, "src"));
+    writeFileSync(path.join(root, "src/a.ts"), "export const a = 1;\n");
+    writeFileSync(path.join(root, "src/b.ts"), "export const b = 2;\n");
+    writeFileSync(path.join(root, "src/big.ts"), "x".repeat(200));
+    writeFileSync(path.join(root, "src/.env"), "TOKEN=x\n");
+    const guard = new WriteGuard(root, ["src/**"]);
+    const out = compileContext(guard, ["src/**", "app.ts"], { maxFileBytes: 100, budgetBytes: 50 });
+    expect(out).toContain('<file path="app.ts">\nexport const answer = 41;\n</file>');
+    expect(out).toContain('<file path="src/a.ts">');
+    expect(out).toContain("not included here (read them as needed): src/b.ts, src/big.ts (0 KB, read in ranges)");
+    expect(out).not.toContain("TOKEN");
+    expect(out).not.toContain(".env");
+    expect(compileContext(guard, ["src/**"], { maxFileBytes: 100, budgetBytes: 0 })).toBeUndefined();
+    expect(compileContext(guard, ["nothing/**"], { maxFileBytes: 100, budgetBytes: 1000 })).toBeUndefined();
+  });
+
+  it("packs the files named by a more specific glob first", () => {
+    const root = tempRepo();
+    mkdirSync(path.join(root, "a"));
+    writeFileSync(path.join(root, "a/b.ts"), "export const b = 2;\n");
+    writeFileSync(path.join(root, "zzz.ts"), "export const z = 3;\n");
+    const guard = new WriteGuard(root, ["a/**", "zzz.ts"]);
+    const out = compileContext(guard, ["a/**", "zzz.ts"], { maxFileBytes: 100, budgetBytes: 20 });
+    expect(out).toContain('<file path="zzz.ts">');
+    expect(out).not.toContain('<file path="a/b.ts">');
+    expect(out).toContain("a/b.ts");
+  });
+
+  it("tells workers how to search a directory without losing a turn", () => {
+    expect(CAPUCHIN_SYSTEM_PROMPT).toContain('output_mode "content"');
+    expect(MACAQUE_SYSTEM_PROMPT).toContain('output_mode "content"');
+  });
+
+  it("goes into the worker's prompt when work.contextBytes is set", async () => {
+    const { root, config } = setup({ contextBytes: 10_000 });
+    const worker = fakeWorker([write("app.ts", "export const answer = 42;\n")]);
+    await runWork(mandrillPaths(root), config, { worker, reviewer: fakeReviewer([[]]), command: fakeCommand([]) }, { goal: "g", contextGlobs: ["*.ts"] });
+    expect(worker.calls[0]?.prompt).toContain('<context_files>\n<file path="app.ts">\nexport const answer = 41;\n</file>\n</context_files>');
+  });
+});
+
+describe("run_gates", () => {
+  it("runs the gates in order up to the first failure, a limited number of times", async () => {
+    const command = fakeCommand([true, false, true, true]);
+    const handler = gateRunHandler({ commands: ["lint", "test", "types"], limit: 2, run: (c) => command(c, ".", 1000) });
+    const first = await handler();
+    expect(command.calls).toEqual(["lint", "test"]);
+    expect(first.isError).toBe(false);
+    expect(first.text).toMatch(/\$ lint\npassed\n\n\$ test\nexited with 1\. Output \(tail\):\nFAIL/);
+    expect(first.text).toContain("(1 run(s) left)");
+    expect((await handler()).text).not.toContain("exited");
+    expect(await handler()).toMatchObject({ isError: true, text: expect.stringMatching(/No gate runs left/) });
+    expect(command.calls).toHaveLength(5);
+  });
+});
+
 describe("runWork", () => {
+  it("lets the worker run the command gates when configured, keeping their output out of its changes", async () => {
+    const { root, config } = setup({ gates: ["npm test"], agentGateRuns: 1 });
+    const command: CommandRunner = async (c, cwd) => {
+      writeFileSync(path.join(cwd, "coverage.txt"), String(Math.random()));
+      return { type: "command", command: c, passed: true, exitCode: 0, timedOut: false, outputTail: "ok", durationMs: 1 };
+    };
+    const worker = fakeWorker([
+      async (req) => {
+        write("app.ts", "export const answer = 42;\n")(req);
+        await req.gateRuns!.run("npm test");
+      },
+    ] as Step[]);
+    const { record } = await runWork(mandrillPaths(root), config, { worker, reviewer: fakeReviewer([[]]), command }, { goal: "g" });
+    expect(worker.calls[0]?.gateRuns).toMatchObject({ commands: ["npm test"], limit: 1 });
+    expect(worker.calls[0]?.prompt).toContain("run_gates tool, at most 1 time(s)");
+    expect(record.files).toEqual(["app.ts"]);
+    expect(record.gateFiles).toEqual(["coverage.txt"]);
+    expect(record.status).toBe("passed");
+
+    const off = setup({ gates: ["npm test"] });
+    const plain = fakeWorker([write("app.ts", "export const answer = 42;\n")]);
+    await runWork(mandrillPaths(off.root), off.config, { worker: plain, reviewer: fakeReviewer([[]]), command: fakeCommand([true]) }, { goal: "g" });
+    expect(plain.calls[0]?.gateRuns).toBeUndefined();
+    expect(plain.calls[0]?.prompt).not.toContain("run_gates");
+  });
+
+  it("keeps a file the agent edited as the agent's when a gate run then rewrites it", async () => {
+    const { root, config } = setup({ gates: ["npm test"], agentGateRuns: 1 });
+    const command: CommandRunner = async (c, cwd) => {
+      writeFileSync(path.join(cwd, "app.ts"), "export const answer = 42; // fixed by the gate\n");
+      return { type: "command", command: c, passed: true, exitCode: 0, timedOut: false, outputTail: "ok", durationMs: 1 };
+    };
+    const worker = fakeWorker([
+      async (req) => {
+        write("app.ts", "export const answer = 42;\n")(req);
+        await req.gateRuns!.run("npm test");
+      },
+    ] as Step[]);
+    const { record } = await runWork(mandrillPaths(root), config, { worker, reviewer: fakeReviewer([[]]), command }, { goal: "g" });
+    expect(record.status).toBe("passed");
+    expect(record.files).toEqual(["app.ts"]);
+  });
+
+  it("counts a file the agent edits after a gate run touched it as the agent's", async () => {
+    const { root, config } = setup({ gates: ["npm test"], agentGateRuns: 1 });
+    const command: CommandRunner = async (c, cwd) => {
+      writeFileSync(path.join(cwd, "app.ts"), "// formatted by the gate\n");
+      return { type: "command", command: c, passed: true, exitCode: 0, timedOut: false, outputTail: "ok", durationMs: 1 };
+    };
+    const worker = fakeWorker([
+      async (req) => {
+        await req.gateRuns!.run("npm test");
+        write("app.ts", "export const answer = 42;\n")(req);
+      },
+    ] as Step[]);
+    const { record } = await runWork(mandrillPaths(root), config, { worker, reviewer: fakeReviewer([[]]), command }, { goal: "g" });
+    expect(record.files).toEqual(["app.ts"]);
+  });
+
   it("passes on the first attempt and saves the run record", async () => {
     const { root, config } = setup({ gates: ["npm test"] });
     const paths = mandrillPaths(root);

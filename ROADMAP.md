@@ -2,68 +2,98 @@
 
 > Yeni bir oturum bu dosyayla başlasın: önce bunu, sonra `VISION.md`'yi,
 > `bench/RESULTS.md`'yi ve `bench/REAL-WORLD.md`'yi oku.
-> Son güncelleme: 2026-11-17, PR #1 merge edildikten sonra.
+> Son güncelleme: 2026-11-18, denetim bulgularının kod tarafı kapatıldı
+> (henüz merge edilmedi, canlı ölçümler açık).
 
 ## Durum
 
-`VISION.md`'deki 6 aşamanın hepsi bitti ve `main`'de (PR #1):
+`VISION.md`'deki 6 aşamanın hepsi `main`'de (PR #1). `roadmap` dalı bunlara ekliyor:
 
-| bileşen | komut | durum |
+| bileşen | komut / ayar | durum |
 |---|---|---|
 | Howler (review kapısı) | `mandrill review [--goal]` | hazır |
 | Tarsier (indeks) | `mandrill index` | hazır |
 | Capuchin + Macaque (iş + onarım) | `mandrill do` | hazır |
 | Silverback + Troop (plan + zamanlayıcı) | `mandrill plan` / `run` / `status` | hazır |
+| Plan sonu review | `run.finalReview` | hazır, varsayılan açık; maliyeti ölçülmedi |
 | Gibbon (keşif düğümleri) | `run` içinde | hazır |
 | Gözlemlenebilirlik | `mandrill stats`, `.mandrill/ledger/` | hazır |
-| Benchmark | `npm run bench`, `bench/` | hazır |
-| Marmoset (bağlam derleyici) | — | kısmen: yalnızca repo haritası |
+| Benchmark | `npm run bench`, `bench/` | hazır; replay görevleri dahil, sonuçlar yeni replay düzeniyle yeniden üretilecek |
+| Ajanın kapı çalıştırması | `work.agentGateRuns` (`run_gates` aracı) | kod hazır, varsayılan kapalı, canlı denenmedi |
+| Marmoset (bağlam derleyici) | `work.contextBytes`, `do -r` | kısmen: repo haritası + `reads` dosyaları, glob özgüllüğüne göre; varsayılan kapalı, ölçülmedi |
+| Paketleme / CI | Apache-2.0, `.github/workflows/ci.yml` | hazır; CI GitHub'da henüz çalışmadı, npm'e yayınlanmadı |
 
 Ölçülenler:
 
-- **Benchmark** (4 görev × 3 tekrar, `bench/RESULTS.md`): Mandrill 12/12, ortalama $0.35,
-  medyan 96 sn; rol tabanlı ekip temeli 12/12, $0.53, 149 sn.
-- **Gerçek proje** (commander.js, `bench/REAL-WORLD.md`): 3 upstream değişikliği yeniden
-  oynatıldı; ikisi `do` ile ilk denemede geçti, biri `plan`/`run` ile bir Mandrill hatası
-  bulup (worktree'ler `.git/` altındaydı, Jest test bulamadı) düzeltildikten sonra geçti.
-- **Son iki iyileştirme**, küçük denemelerle: büyük dosyalar aralıkla okunuyor (108 KB
-  dosyada Capuchin $0.30 → $0.08); işçiler en küçük değişikliği yapıyor (commander.js
-  yardım düzeltmesi +26/−8 → upstream ile aynı +6/−2).
+- **Benchmark** (4 küçük görev × 3 tekrar, `bench/RESULTS.md`): Mandrill 12/12, ort. $0.35,
+  medyan 96 sn; rol tabanlı ekip 12/12, $0.53, 149 sn.
+- **Replay görevleri** (commander.js, `bench/REAL-WORLD.md`, birer koşu): üç eski deneme
+  benchmark'ta; iki sistem de 3/3, Mandrill yaklaşık yarı maliyet ve süre. Bu sonuçlar
+  sızdıran eski düzenle alındı; yeni düzenle yeniden üretilmeli.
+- **Zor görevler** (birer koşu): `option-implies` iki sistem de geçti (Mandrill −%22 maliyet,
+  −%54 süre). `help-groups-feature`'da Mandrill bir hatası yüzünden kaldı (aşağıda, düzeltildi,
+  yeniden ölçülmedi), ekip geçti ($4.81).
+
+## Denetim bulguları (2026-11-18, yeni koşu yok)
+
+Ölçümlerden, diff'lerden ve koddan çıkan açıklar. Dördünün de kod tarafı 18 Kasım'da
+kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
+
+1. **Replay klonunun geçmişi koşu klasörüne sızıyordu (ciddi).** `node_modules` koşuya
+   kopyalanmıyor; `bench/harness.ts` ve `bench/replay.sh` önbellekteki klona symlink
+   veriyordu, o klon da düzeltme commit'i dahil tüm geçmişi taşıyordu. Mandrill'in okuma
+   politikası repo dışına çıkmayı engelliyor, ama shell'i olan ekip `git -C
+   node_modules/..` ile düzeltmeyi görebilirdi. Bu yüzden **eski ekip replay sonuçları
+   şüpheli**; küçük yerel benchmark görevleri etkilenmiyor. *Düzeltildi:* setup'ın kurduğu
+   dizinler (`shareDirs`) artık `~/.cache/mandrill/bench-deps/<görev>/` altında duruyor ve
+   koşuya oradan symlink veriliyor; `bench/replay.sh` her koşuya kopyalıyor; önbellek
+   sürümü 2. *Açık:* replay sonuçlarının yeni düzenle yeniden üretilmesi.
+2. **Node 20 desteği yanlıştı (ciddi).** `package.json` `engines: >=20` diyordu, CI matrisi
+   [20, 22]; ama commander 15 `>=22.12`, vitest 5 `^22.12` istiyor. Node 20 işi ilk koşuda
+   düşerdi. *Düzeltildi:* `engines: >=22.12.0`, matris [22, 24]. *Açık:* CI henüz GitHub'da
+   çalışmadı (iş 8).
+3. **Planın bütünü review edilmiyordu.** Her düğüm ayrı inceleniyordu; bir gereksinim hiçbir
+   düğüme düşmezse kimse fark etmiyordu. *Düzeltildi:* her düğüm geçtikten sonra Howler
+   `baseCommit...HEAD` farkını planın hedefine karşı inceliyor (`run.finalReview`, varsayılan
+   açık); sonuç `state.finalReview` ve `.mandrill/reviews/` altında; kapı düşerse çıkış kodu
+   1, otomatik onarım yok. *Açık:* plan başına ek Howler maliyeti ölçülmedi.
+4. **Koşu klasörleri kayboluyordu.** Varsayılan `--work-root` geçici klasör ve sonuç JSON'u
+   yalnız yolu saklıyordu; dünkü b2/b3 klasörleri silindiği için plan sonradan incelenemedi.
+   *Düzeltildi:* `bench/run.ts` her koşunun `graphs/` ve `reviews/` kayıtlarını
+   `bench/results/records/<zaman>/<görev>/<sistem>/<tekrar>/` altına kopyalıyor (`archiveDir`).
 
 ## Açık işler (öncelik sırasıyla)
 
 Her işin sonunda "bitti" ölçütü var. Canlı denemeler kullanıcının Claude planından düşer;
-maliyeti önce söyle.
+maliyeti önce söyle. Planın 5 saatlik kullanım sınırı uzun koşuları keser; bench artık ilk
+sınır hatasında duruyor.
 
-1. **"En küçük değişiklik" kuralının maliyete etkisini ölç.** Tek ölçümde commander.js
-   `help-groups` yeniden oynatması $0.34 yerine $0.52 tuttu (13 → 21 tur). `bench/replay.sh`
-   ile aynı denemeyi 2 kez daha çalıştır (≈ $1).
-   *Bitti:* üç ölçümün ortalaması önceki $0.34'e yakınsa not et; belirgin pahalıysa
-   Capuchin promptundaki kuralı yumuşat ve tekrar ölç.
-2. **Yeniden oynatmaları benchmark'a bağla.** `bench/replay.sh` şu an elle çalışıyor.
-   `bench/` altında bir "replay" görev türü: depo URL'si, düzeltme commit'i, gizli test yolu,
-   hata tarifi, kapılar. `npm run bench` bunları da iki sisteme çalıştırsın.
-   *Bitti:* REAL-WORLD.md'deki 3 deneme `npm run bench -- --tasks replay-*` ile tekrar
-   üretilebiliyor; rol tabanlı ekip de aynı görevlerde ölçülüyor.
-3. **Daha zor görevler.** Mevcut 4 görevi iki sistem de çözüyor; farkın nerede açıldığını
-   görmek için daha büyük, belirsiz, çok dosyalı görevler ekle (örn. commander.js'ten
-   `c324ea3` yardım grupları, `d660967` `Option.implies()`).
-   *Bitti:* en az bir sistemin kaldığı görevler var ve nedenleri yazılı.
-4. **Macaque'ı gerçek kodda sına.** Gerçek projede Macaque yalnızca bir ortam hatasında
-   çağrıldı (doğru davrandı: değişiklik yapmadı). İlk denemede kapıdan kalan gerçek bir kod
-   hatası gerekiyor.
-   *Bitti:* Macaque'ın gerçek bir kapı hatasını onardığı (ya da onaramadığı) en az bir kayıt.
-5. **Daha ucuz modeller.** İndeks ve review için Haiku dene (`index.model`, `review.model`);
-   benchmark ile kaliteyi karşılaştır. Tarsier büyük repolarda maliyetin büyük kısmı
-   (önbellek oranı ~%4, her paket farklı içerik).
-   *Bitti:* hangi ajan için hangi modelin yettiği ölçülmüş ve config varsayılanları buna göre.
-6. **Ajanlara sınırlı test çalıştırma.** Capuchin kendi kodunu çalıştıramıyor; testleri
-   yalnızca kapılar çalıştırıyor. Kontratlı, yalnızca proje kapılarını çalıştırabilen bir
-   araç onarım turlarını azaltabilir. Güvenlik modelini (shell yok) bozmadan tasarla.
-7. **Marmoset'i tamamla.** Bağlam derleyici şu an sadece repo haritası veriyor; düğümün
-   `reads`'ine göre ilgili dosya aralıklarını önceden derlemek okuma turlarını azaltabilir.
-8. **Paketleme ve CI.** npm yayınına hazırlık (`license` şu an `UNLICENSED`), GitHub Actions:
-   `typecheck`, `test`, `bench --self-check`.
+1. **Plan düğümü review düzeltmesini ölç.** `nodeGoal` artık diğer düğümleri listeliyor
+   (Howler, Readme'yi sonraki düğümün işi olduğu hâlde eksik sayıp düğümü düşürüyordu).
+   `npm run bench -- --tasks replay-help-groups-feature --systems mandrill --repeat 2` (≈ $8–10).
+   *Bitti:* iki koşu da geçiyor ya da yeni bir neden yazılı. Bu koşular plan sonu review'ın
+   maliyetini de gösterir (varsayılan artık açık).
+2. **Replay sonuçlarını yeni düzenle yeniden üret.** Eski sonuçlar geçmişi koşuya sızdıran
+   düzenle alındı; ayrıca `nodeGoal` düzeltmesi ve plan sonu review sonuçları değiştirir.
+   Üç replay görevi × 2 sistem, birer koşu (≈ $6).
+   *Bitti:* `bench/REAL-WORLD.md` yeni düzenin sonuçlarıyla güncel.
+3. **"En küçük değişiklik" kuralının maliyeti: adil karşılaştırma.** Kuraldan sonra 4 ölçüm
+   ort. $0.44, öncesi tek ölçüm $0.34 (farklı hata metniyle). Kuralı geçici olarak çıkarıp
+   `replay-help-groups`'u aynı koşullarda 2 kez çalıştır (≈ $0.8).
+   *Bitti:* aynı koşullarda önce/sonra ortalamaları; belirgin pahalıysa kuralı yumuşat.
+4. **Macaque'ın gerçek bir kod hatasını onarması (#4'ün devamı).** Tek gerçek kayıt yukarıdaki
+   hata: Macaque doğru davrandı (kontratı aşmadı) ama onaracak kod hatası yoktu.
+   *Bitti:* Macaque'ın bir test/lint hatasını onardığı ya da onaramadığı bir kayıt.
+5. **Daha ucuz modeller.** Araç hazır: `--config '{"review":{"model":"claude-haiku-5-5"}}'`,
+   `--index`. 4 küçük + 3 replay görev, Opus tabanı ile Haiku index / Haiku review (≈ $8–12).
+   *Bitti:* hangi ajan için hangi modelin yettiği ölçülmüş, config varsayılanları buna göre.
+6. **`run_gates` ve bağlam dosyalarının etkisi.** İkisi de kapalı. Önce `run_gates`'in gerçek
+   SDK ile çalıştığını tek koşuda doğrula (araç `tools` listesinin dışında, MCP sunucusu olarak
+   veriliyor); sonra aynı görev setinde açık/kapalı (≈ $8–12).
+   *Bitti:* tur/maliyet farkı ölçülmüş, varsayılanlar buna göre.
+7. **Zor görevleri tekrarla.** İki zor görevin her biri sistem başına tek koşu; ≥ 2 tekrar
+   (≈ $25–30). *Bitti:* sonuçlar tekrar sayısıyla RESULTS.md'de.
+8. **Yayın.** `roadmap` dalını PR olarak aç, CI'nin GitHub'da geçtiğini gör; npm yayını ayrı karar.
 
 ## Bilinen sınırlamalar
 
@@ -75,6 +105,10 @@ maliyeti önce söyle.
 - Review diff'i gizli dosya filtresinden geçmiyor: commit edilmemiş bir `.env` değişikliği
   Howler'a gider (sırları okumak ise politika ile engelli).
 - İptal edilen indeks paketlerinin maliyeti `index` çıktısında sayılmıyor (ledger'da sayılıyor).
+- Plan sonu review yalnız raporlar: kapı düşerse dal olduğu gibi kalır, onarım veya yeniden
+  deneme yok. Diff `review.maxDiffBytes`'ı aşarsa plan "failed" görünür (hata metniyle).
+- Kullanım-limiti deseni genişletildi ve test edildi, ama yeni mesaj metinlerini yine
+  kaçırabilir; çıplak `429` yalnız oran-sınırı ifadesiyle birlikte durur (yanlış pozitif olmasın diye).
 
 ## Çalışma yöntemi (bu projede işe yarayanlar)
 
@@ -97,6 +131,11 @@ maliyeti önce söyle.
   testleri onun değil) ve worktree'ler için `XDG_CACHE_HOME`'u geçici bir klasöre yönlendirir.
 - Worktree'ler `~/.cache/mandrill/worktrees/<repo>-<hash>/` altında; `.git/` içine koyma
   (Jest yolunda `/.git/` geçen her şeyi yok sayar).
-- Bulut oturumunda: commander.js klonu ve `bench/results/` kalıcı değil; yeniden klonla,
-  `npm ci` çalıştır. `bench/replays/` altında dual-long kabul testi ve büyük dosya
-  fixture'ının üreticisi (`make_bigfile.py`) duruyor.
+- Replay görevlerinin klonları `~/.cache/mandrill/bench-repos/<görev>/`, setup'ın kurduğu
+  `shareDirs` dizinleri `~/.cache/mandrill/bench-deps/<görev>/` altında; ikisi de ilk
+  kullanımda oluşur (ağ gerekir; CI yalnızca yerel görevleri self-check eder).
+  `bench/replays/` altında büyük dosya fixture'ının üreticisi (`make_bigfile.py`) duruyor.
+- Koşu klasörleri `--work-root` altında; geçici klasörler silinebilir, bir koşunun planını
+  sonra incelemek gerekecekse klasörü kalıcı bir yere ver.
+- Plan düğümleri kullanıcının tüm isteğini görür (kısıtlar kaybolmasın diye); bir düğüme
+  başka düğümün işini yüklememek için `nodeGoal` diğer düğümleri listeler.

@@ -35,7 +35,13 @@ WT=$WORK_ROOT/$NAME
 echo "=== $NAME: replaying $(git -C "$REPO" log -1 --format='%h %s' "$FIX") in $WT"
 git -C "$REPO" worktree add -q -b "trial-$NAME" "$WT" "$FIX^" || exit 2
 cd "$WT"
-[ -d "$REPO/node_modules" ] && ln -s "$REPO/node_modules" node_modules
+# Copy dependencies out of the clone: a symlink to the clone would carry the fix's git history.
+if [ -d "$REPO/node_modules" ]; then
+  mkdir -p "$WORK_ROOT/.deps/$NAME"
+  rm -rf "$WORK_ROOT/.deps/$NAME/node_modules"
+  cp -a "$REPO/node_modules" "$WORK_ROOT/.deps/$NAME/node_modules"
+  ln -s "$WORK_ROOT/.deps/$NAME/node_modules" node_modules
+fi
 $MANDRILL init >/dev/null
 GATES="$GATES" node -e '
 const f=".mandrill/config.json"; const c=JSON.parse(require("fs").readFileSync(f));

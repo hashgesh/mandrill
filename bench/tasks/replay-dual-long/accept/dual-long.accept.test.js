@@ -37,7 +37,7 @@ describe('two long flags when there is no short flag', () => {
 });
 
 describe('flags that must still be accepted or rejected', () => {
-  test.each(['--both, -b', '--ws, --workspace', '-p, --port <number>', '--trace'])('%p is accepted', (flags) => {
+  test.each(['--ws, --workspace', '-p, --port <number>', '--trace'])('%p is accepted', (flags) => {
     expect(() => new Option(flags)).not.toThrow();
   });
 

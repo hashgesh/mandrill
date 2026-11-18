@@ -48,9 +48,38 @@ at the end (`bench/results/` is gitignored).
 
 A task is a directory with `task.json` (`id`, `title`, `goal`, `gates`, `accept`,
 `tags`, `timeoutSec`), the starting repository in `repo/`, hidden tests in `accept/`
-and a reference solution in `solution/`.
+and a reference solution in `solution/`. `mode` picks how Mandrill runs it: `plan`
+(default: `plan` + `run`) or `do` (one node with the task's `writes`).
+
+### Replay tasks
+
+Real fixes from other projects, replayed from the commit before the fix (see
+[REAL-WORLD.md](REAL-WORLD.md)). Instead of `repo/` and `solution/`, `task.json` has
+`replay`: `repo` (URL), `fix` (commit), `acceptFrom` (test files taken from the fix as
+hidden tests), `setup` (run once, e.g. `npm ci`) and `shareDirs` (linked into every
+run, e.g. `node_modules`). The clone is cached per task in
+`~/.cache/mandrill/bench-repos/<id>/`; each run starts from a snapshot without the
+history, so the fix is not one `git log` away. The fix is the reference solution.
+
+| id | mode | upstream |
+|---|---|---|
+| `replay-help-groups` | do | commander.js `46c6f6b`, help option keeps its group |
+| `replay-inspector-ipv6` | do | commander.js `6320660`, inspector port for IPv6 hosts (88 KB file) |
+| `replay-dual-long` | plan | commander.js `8263b7f`, two long flags (7 files) |
+| `replay-help-groups-feature` | plan | commander.js `c324ea3`, help groups (556 lines upstream, hard) |
+| `replay-option-implies` | plan | commander.js `d660967`, `Option.implies()` (430 lines upstream, hard) |
+
+These need the network and a few minutes of `npm ci` on first use. `bench/replay.sh`
+remains for one-off trials of other fixes.
 
 ## Caution
 
 The baseline runs agents with shell access, in temporary directories. Run the
 benchmark in a container or another disposable environment.
+
+## Variants
+
+`--config '<json>'` is merged over Mandrill's config in every run, e.g. a cheaper
+model for one agent: `--config '{"review":{"model":"claude-haiku-5-5"}}'`.
+`--index` makes Mandrill index each repository with Tarsier before planning, so
+its cost and the repository map are part of the run. The report names the variant.

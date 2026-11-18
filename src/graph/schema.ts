@@ -68,6 +68,17 @@ export const GraphStateSchema = z.object({
   baseCommit: z.string(),
   updatedAt: z.string(),
   nodes: z.record(z.string(), NodeStateSchema),
+  /** Howler's review of the whole plan branch, after every node passed. */
+  finalReview: z
+    .object({
+      passed: z.boolean(),
+      reportPath: z.string().nullable(),
+      findings: z.number().int().nonnegative(),
+      costUsd: z.number(),
+      error: z.string().nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 export type GraphState = z.infer<typeof GraphStateSchema>;
 

@@ -196,6 +196,7 @@ program
   .argument("<task...>", "what to do, in plain words")
   .option("-w, --writes <glob>", "file glob the agents may create or modify; repeatable (default: config work.writes)", collect)
   .option("-g, --gate <command>", "shell command that must exit 0, e.g. \"npm test\"; repeatable (default: config work.gates)", collect)
+  .option("-r, --reads <glob>", "file glob to put into the worker's prompt up front; repeatable (work.contextBytes must be above 0)", collect)
   .option("--no-review", "skip the Howler review gate")
   .addOption(
     new Option("--max-repairs <n>", "Macaque attempts after a failed gate run").argParser((v) => {
@@ -209,7 +210,7 @@ program
   .action(
     async (
       task: string[],
-      flags: { writes?: string[]; gate?: string[]; review: boolean; maxRepairs?: number; allowDirty?: boolean; json?: boolean },
+      flags: { writes?: string[]; gate?: string[]; reads?: string[]; review: boolean; maxRepairs?: number; allowDirty?: boolean; json?: boolean },
       cmd: Command,
     ) => {
       const paths = repoPaths("do");
@@ -228,6 +229,7 @@ program
           goal: task.join(" "),
           writes: flags.writes,
           commands: flags.gate,
+          contextGlobs: flags.reads,
           // Only an explicit --no-review overrides config work.review.
           review: explicitFlag(cmd, "review", flags.review),
           maxRepairs: flags.maxRepairs,
@@ -322,7 +324,8 @@ program
     if (flags.json) console.log(JSON.stringify(state, null, 2));
     else console.log(`\n${renderState(result.graph, state)}`);
     const sum = summarize(state);
-    if (!sum.done) process.exitCode = sum.cancelled > 0 || sum.pending > 0 ? EXIT_ERROR : EXIT_GATE_FAILED;
+    if (state.finalReview?.passed === false) process.exitCode = EXIT_GATE_FAILED;
+    else if (!sum.done) process.exitCode = sum.cancelled > 0 || sum.pending > 0 ? EXIT_ERROR : EXIT_GATE_FAILED;
   });
 
 program

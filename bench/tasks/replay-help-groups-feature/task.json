@@ -1,0 +1,17 @@
+{
+  "id": "replay-help-groups-feature",
+  "title": "commander.js c324ea3: groups of options and commands in the help",
+  "goal": "Feature request: let the help list options and commands under headings of my choice, not only `Options:` and `Commands:`.\n- `Option.helpGroup(heading)` and `Command.helpGroup(heading)` set the heading an option, or a subcommand, is listed under in the help.\n- `Command.optionsGroup(heading)` and `Command.commandsGroup(heading)` set the heading for the options, or subcommands, added after the call; a `.helpGroup()` set on the option or command itself wins.\n- The built-in help option and help command keep their default heading, unless they are configured with `.helpOption(...)` or `.helpCommand(...)` (including `.helpOption(true)` and `.helpCommand(true)`) after an `optionsGroup`/`commandsGroup` call: then they go in that group. The same for `.version()`.\n- A heading with no visible entries does not appear.\n- With `sortOptions` or `sortCommands`, entries are sorted within each group; the groups stay in the order they were first used.\n- Every new method is chainable (returns `this`). Document the feature in the Readme.",
+  "gates": ["npx jest", "npm run check:type", "npx eslint .", "npx prettier --check ."],
+  "accept": "npx jest tests/helpGroup.test.js tests/command.chain.test.js tests/option.chain.test.js",
+  "tags": ["replay", "feature", "multi-file", "hard"],
+  "timeoutSec": 3600,
+  "mode": "plan",
+  "replay": {
+    "repo": "https://github.com/tj/commander.js",
+    "fix": "c324ea3",
+    "acceptFrom": ["tests/helpGroup.test.js", "tests/command.chain.test.js", "tests/option.chain.test.js"],
+    "setup": ["npm ci"],
+    "shareDirs": ["node_modules"]
+  }
+}

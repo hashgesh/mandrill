@@ -4,15 +4,18 @@ import { gibbon, type ExploreRunner } from "../src/agents/gibbon.js";
 import { howler, type ReviewRunner } from "../src/agents/howler.js";
 import { runQuery } from "../src/agents/sdk.js";
 import { silverback, type PlanRunner } from "../src/agents/silverback.js";
+import { tarsier, type SummarizeRunner } from "../src/agents/tarsier.js";
 import { runWorker, type WorkerRunner } from "../src/agents/worker.js";
 import { ConfigSchema } from "../src/core/config.js";
 import { initProject } from "../src/core/init.js";
 import { mandrillPaths } from "../src/core/paths.js";
 import { runGraph } from "../src/graph/execute.js";
 import { runPlan } from "../src/graph/plan.js";
+import { runIndex } from "../src/index/indexer.js";
 import { summarize } from "../src/graph/troop.js";
 import { withCtx } from "../src/obs/ledger.js";
 import { runCommandGate, type CommandRunner } from "../src/work/gates.js";
+import { runWork } from "../src/work/run.js";
 import type { BenchSystem } from "./harness.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
@@ -23,16 +26,34 @@ export interface MandrillAgents {
   reviewer: ReviewRunner;
   explorer: ExploreRunner;
   command: CommandRunner;
+  /** Only used with `index: true`. */
+  summarizer?: SummarizeRunner;
 }
 
-const realAgents: MandrillAgents = { planner: silverback, worker: runWorker, reviewer: howler, explorer: gibbon, command: runCommandGate };
+const realAgents: MandrillAgents = { planner: silverback, worker: runWorker, reviewer: howler, explorer: gibbon, command: runCommandGate, summarizer: tarsier };
+
+export interface MandrillSystemOptions {
+  /** Merged over the bench's config (model, the task's gates), e.g. {"review": {"model": "…"}}. */
+  config?: Record<string, unknown>;
+  /** Index the repository with Tarsier before planning, as `mandrill index` would. */
+  index?: boolean;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** `over` wins: nested objects merge, everything else (arrays included) replaces. */
+export function mergeConfig(base: Record<string, unknown>, over: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = isObject(v) && isObject(out[k]) ? mergeConfig(out[k], v) : v;
+  return out;
+}
 
 /**
  * Mandrill as a user would run it: `mandrill init`, then `plan` and `run`, with
  * the task's gates as the project's default gates. The plan branch is checked
  * out at the end so the hidden tests judge it.
  */
-export function mandrillSystem(agents: MandrillAgents = realAgents): BenchSystem {
+export function mandrillSystem(agents: MandrillAgents = realAgents, opts: MandrillSystemOptions = {}): BenchSystem {
   return {
     name: "mandrill",
     description:
@@ -40,10 +61,28 @@ export function mandrillSystem(agents: MandrillAgents = realAgents): BenchSystem
     async run({ task, dir, model, signal, log }) {
       const paths = mandrillPaths(dir);
       initProject(paths);
-      const config = ConfigSchema.parse({ model, work: { gates: task.gates } });
+      const config = ConfigSchema.parse(
+        mergeConfig({ model, work: { gates: task.gates }, run: { shareDirs: task.replay?.shareDirs ?? [] } }, opts.config ?? {}),
+      );
       writeFileSync(paths.config, JSON.stringify(config, null, 2) + "\n");
       git(dir, "add", "-A");
       git(dir, "commit", "-q", "-m", "mandrill init");
+
+      let indexed = "";
+      if (opts.index) {
+        const summarizer = agents.summarizer;
+        if (!summarizer) throw new Error("index: true needs a summarizer");
+        const r = await withCtx({ command: "index" }, () => runIndex(paths, config, summarizer, { cancelSignal: signal }));
+        indexed = `indexed ${r.summarized.length} file(s)${r.failed.length ? `, ${r.failed.length} failed` : ""}; `;
+        log(indexed);
+      }
+
+      if (task.mode === "do") {
+        const { record } = await withCtx({ command: "do" }, () =>
+          runWork(paths, config, { worker: agents.worker, reviewer: agents.reviewer, command: agents.command }, { goal: task.goal, writes: task.writes, signal, onEvent: log }),
+        );
+        return { notes: `${indexed}do ${record.status}, ${record.attempts.length} attempt(s)` };
+      }
 
       const graph = await withCtx({ command: "plan" }, () => runPlan(paths, config, agents.planner, { goal: task.goal, signal, onEvent: log }));
       log(`plan ${graph.id}: ${graph.nodes.length} node(s)`);
@@ -52,7 +91,8 @@ export function mandrillSystem(agents: MandrillAgents = realAgents): BenchSystem
       );
       git(dir, "checkout", "-q", branch);
       const sum = summarize(state);
-      return { notes: `${sum.passed}/${final.nodes.length} nodes passed` };
+      const review = state.finalReview ? `, final review ${state.finalReview.passed ? "passed" : "failed"}` : "";
+      return { notes: `${indexed}${sum.passed}/${final.nodes.length} nodes passed${review}` };
     },
   };
 }

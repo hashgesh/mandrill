@@ -66,6 +66,10 @@ export const SECRET_EXCLUDE = [
   "**/*.tfvars",
   "**/credentials",
   "**/credentials.json",
+  "**/apikey*",
+  "**/api_key*",
+  "**/*.secret",
+  "**/secrets.*",
 ];
 
 export function scanFiles(root: string, opts: { exclude: string[]; maxFileBytes: number }): FileScan {

@@ -14,7 +14,7 @@ import { validateGraph, type Graph, type GraphState, type TaskNode } from "../sr
 import { loadGraph, saveGraph } from "../src/graph/store.js";
 import { freshNodeState, runTroop, summarize, type NodeExecutor } from "../src/graph/troop.js";
 import type { CommandRunner } from "../src/work/gates.js";
-import { run, tempRepo } from "./helpers.js";
+import { run, taskOf, tempRepo } from "./helpers.js";
 
 const work = (id: string, extra: Partial<TaskNode> = {}): TaskNode => ({
   id,
@@ -187,12 +187,12 @@ const worker: WorkerRunner = async (req) => {
     mkdirSync(path.dirname(path.join(req.cwd, rel)), { recursive: true });
     writeFileSync(path.join(req.cwd, rel), c);
   };
-  if (req.prompt.includes("do make-files")) {
+  if (taskOf(req.prompt) === "do make-files") {
     put("src/items/one.txt", "1\n");
     put("src/items/two.txt", "2\n");
   }
-  if (req.prompt.includes("do summary") && !existsSync(path.join(req.cwd, "SUMMARY.md"))) put("SUMMARY.md", "summary\n");
-  const m = /handle item (\w+)/.exec(req.prompt);
+  if (taskOf(req.prompt) === "do summary" && !existsSync(path.join(req.cwd, "SUMMARY.md"))) put("SUMMARY.md", "summary\n");
+  const m = /handle item (\w+)/.exec(taskOf(req.prompt));
   if (m) put(`out/${m[1]}.done`, "done\n");
   return { output: { summary: "s", filesChanged: [], notes: null }, denied: [], costUsd: 0.1, turns: 1, durationMs: 1 };
 };
@@ -228,7 +228,7 @@ describe("runGraph with explore nodes", () => {
     const explorer = itemExplorer();
     let summarySawItems = false;
     const w: WorkerRunner = async (req) => {
-      if (req.prompt.includes("do summary")) {
+      if (taskOf(req.prompt) === "do summary") {
         summarySawItems = existsSync(path.join(req.cwd, "out/one.done")) && existsSync(path.join(req.cwd, "out/two.done"));
         writeFileSync(path.join(req.cwd, "SUMMARY.md"), "all done\n");
       }
@@ -271,7 +271,7 @@ describe("runGraph with explore nodes", () => {
     const explorer = itemExplorer();
     // First run: the summary node writes outside its contract and fails.
     const bad: WorkerRunner = async (req) => {
-      if (req.prompt.includes("do summary")) writeFileSync(path.join(req.cwd, "elsewhere.md"), "x\n");
+      if (taskOf(req.prompt) === "do summary") writeFileSync(path.join(req.cwd, "elsewhere.md"), "x\n");
       return worker(req);
     };
     const first = await runGraph(paths, cfg, g, { worker: bad, reviewer: passReview, command: passCommand, explorer });
@@ -279,7 +279,7 @@ describe("runGraph with explore nodes", () => {
     expect(explorer.calls).toHaveLength(1);
 
     const good: WorkerRunner = async (req) => {
-      if (req.prompt.includes("do summary")) writeFileSync(path.join(req.cwd, "SUMMARY.md"), "ok\n");
+      if (taskOf(req.prompt) === "do summary") writeFileSync(path.join(req.cwd, "SUMMARY.md"), "ok\n");
       return worker(req);
     };
     const second = await runGraph(paths, cfg, loadGraph(paths, "g1"), { worker: good, reviewer: passReview, command: passCommand, explorer });
@@ -336,7 +336,7 @@ describe("runGraph with explore nodes", () => {
       return { output: { findings: "f", nodes: [work(id, { writes: ["docs/b.md"] })] }, costUsd: 0.1, turns: 1 };
     };
     const w: WorkerRunner = async (req) => {
-      const m = /do (update-docs(?:-2)?)/.exec(req.prompt);
+      const m = /do (update-docs(?:-2)?)/.exec(taskOf(req.prompt));
       if (m) {
         mkdirSync(path.join(req.cwd, "docs"), { recursive: true });
         writeFileSync(path.join(req.cwd, "docs", m[1] === "update-docs" ? "a.md" : "b.md"), "x\n");

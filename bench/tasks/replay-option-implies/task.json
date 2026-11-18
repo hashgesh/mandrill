@@ -1,0 +1,17 @@
+{
+  "id": "replay-option-implies",
+  "title": "commander.js d660967: Option.implies()",
+  "goal": "Feature request: add `Option.implies(values)`, so that using an option sets other option values, e.g. `new Option('--free-drink').implies({ drink: 'small' })`.\n- The implied values apply only when the option was given on the command line or from its environment variable (`.env()`), not when it just has its default value.\n- An implied value replaces the implied option's default value, but not a value given on the command line or from the environment.\n- The implied key does not have to be a declared option. One call may imply several values, and `.implies()` may be called more than once; the values add up.\n- A negated option (`--no-foo`) may have its own implies, applied when it is used.\n- Implications are not chained: an implied value does not trigger that option's own implies, so they cannot loop.\n- An implied value counts for `.conflicts()` (a conflict is reported as usual) and satisfies a required option.\n- `.implies()` is chainable (returns `this`), has TypeScript typings, and is documented in the Readme with an example.",
+  "gates": ["npx jest", "npx tsd", "npm run lint", "npm run typescript-checkJS"],
+  "accept": "npx jest tests/options.implies.test.js",
+  "tags": ["replay", "feature", "multi-file", "hard"],
+  "timeoutSec": 3600,
+  "mode": "plan",
+  "replay": {
+    "repo": "https://github.com/tj/commander.js",
+    "fix": "d660967",
+    "acceptFrom": ["tests/options.implies.test.js"],
+    "setup": ["npm ci"],
+    "shareDirs": ["node_modules"]
+  }
+}
