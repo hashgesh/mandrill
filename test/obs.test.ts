@@ -123,8 +123,10 @@ describe("events from runPlan", () => {
     configureLedger(sink);
     const planner: PlanRunner = async () => ({
       output: {
+        name: "s",
         summary: "s",
-        nodes: [{ id: "a", kind: "work", goal: "g", dependsOn: [], writes: ["a.ts"], reads: [], gates: { commands: null, review: null } }],
+        scope: [], mustNot: [], decisions: [], risks: [], successCriteria: [], 
+        nodes: [{ id: "a", kind: "work", goal: "g", dependsOn: [], writes: ["a.ts"], reads: [], acceptance: [], gates: { commands: null, review: null } }],
       },
       costUsd: 0.25,
       turns: 2,

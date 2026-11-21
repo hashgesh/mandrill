@@ -14,7 +14,7 @@
 | Howler (review kapısı) | `mandrill review [--goal]` | hazır |
 | Tarsier (indeks) | `mandrill index` | hazır |
 | Capuchin + Macaque (iş + onarım) | `mandrill do` | hazır |
-| Silverback + Troop (plan + zamanlayıcı) | `mandrill plan` / `run` / `status` | hazır |
+| Silverback + Troop (plan + zamanlayıcı) | `mandrill plan` / `run` / `status` | hazır; Troop'ta önbellek (`.mandrill/cache/` oluşturuluyor ama kullanılmıyor) ve düğüm bütçesi yok |
 | Plan sonu review | `run.finalReview` | hazır, varsayılan açık; maliyeti ölçülmedi |
 | Gibbon (keşif düğümleri) | `run` içinde | hazır |
 | Gözlemlenebilirlik | `mandrill stats`, `.mandrill/ledger/` | hazır |

@@ -11,7 +11,8 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
     })(),
 }));
 
-const { runQuery } = await import("../src/agents/sdk.js");
+const sdk = await import("../src/agents/sdk.js");
+const { runQuery } = sdk;
 const { AgentError } = await import("../src/agents/errors.js");
 const { configureLedger, memorySink, withCtx } = await import("../src/obs/ledger.js");
 
@@ -75,5 +76,27 @@ describe("runQuery", () => {
       ["gibbon", false, "connection reset"],
       ["tarsier", false, "no result"],
     ]);
+  });
+});
+
+describe("tool trace", () => {
+  const { toolLine, traceTools } = sdk;
+  afterEach(() => traceTools(null));
+
+  it("names each tool call with its agent as it happens", async () => {
+    const lines: string[] = [];
+    traceTools((l) => lines.push(l));
+    messages = [
+      { type: "assistant", message: { content: [{ type: "text", text: "hi" }, { type: "tool_use", name: "Edit", input: { file_path: "/repo/src/a.ts" } }] } },
+      { type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__mandrill__run_gates", input: {} }] } },
+      result(),
+    ];
+    await runQuery("capuchin", "p", { model: "m", cwd: "/repo" });
+    expect(lines).toEqual(["Capuchin › Edit src/a.ts", "Capuchin › run_gates"]);
+  });
+
+  it("keeps a tool line to its first line, cut short", () => {
+    expect(toolLine("Bash", { command: "npm test\necho done" })).toBe("Bash npm test");
+    expect(toolLine("Grep", { pattern: "x".repeat(150) })).toHaveLength(105);
   });
 });

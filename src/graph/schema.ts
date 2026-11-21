@@ -15,6 +15,10 @@ export const TaskNodeSchema = z.object({
     .array(z.string())
     .describe("Repository-relative globs of files this node may create or modify; empty for explore nodes"),
   reads: z.array(z.string()).describe("Globs of files most relevant to this node; used to focus its context"),
+  acceptance: z
+    .array(z.string())
+    .optional()
+    .describe("Checks an agent can run that prove the node is done: a command and its expected result, or a behavior and exactly how to observe it"),
   gates: z
     .object({
       commands: z.array(z.string()).nullable().describe("Shell commands that must exit 0, or null for the project defaults"),
@@ -23,6 +27,30 @@ export const TaskNodeSchema = z.object({
     .describe("Overrides of the project's default gates"),
 });
 export type TaskNode = z.infer<typeof TaskNodeSchema>;
+
+/** What a plan says beside its nodes, for the person who approves it. */
+export const PlanBriefSchema = z.object({
+  scope: z.array(z.string()).describe("What the plan delivers, one item per line"),
+  mustNot: z.array(z.string()).describe("What the plan must not do or add: guardrails against unrequested changes"),
+  decisions: z.array(z.string()).describe("Each decision taken for the user (from their answers, or a default adopted), with its reason"),
+  risks: z.array(z.string()).describe("What could go wrong and how the plan guards against it"),
+  successCriteria: z.array(z.string()).describe("How the finished result as a whole is shown to meet the goal"),
+});
+
+export const PlanVerdictSchema = z.object({
+  agent: z.enum(["orangutan", "baboon"]),
+  okay: z.boolean(),
+  summary: z.string(),
+  issues: z.array(z.object({ node: z.string(), problem: z.string(), fix: z.string() })),
+});
+export type PlanVerdict = z.infer<typeof PlanVerdictSchema>;
+
+export const PlanReviewSchema = z.object({
+  rounds: z.number().int().nonnegative(),
+  approved: z.boolean(),
+  verdicts: z.array(PlanVerdictSchema),
+});
+export type PlanReview = z.infer<typeof PlanReviewSchema>;
 
 export const ExpansionSchema = z.object({
   by: z.string(), // the explore node
@@ -38,6 +66,10 @@ export const GraphSchema = z.object({
   id: z.string(),
   goal: z.string(),
   summary: z.string(),
+  // Optional: plans made before Silverback wrote a brief have none.
+  ...PlanBriefSchema.partial().shape,
+  /** Orangutan's and Baboon's verdicts on the plan, after the last review round; absent when it was not reviewed. */
+  review: PlanReviewSchema.optional(),
   createdAt: z.string(),
   model: z.string(),
   costUsd: z.number(),

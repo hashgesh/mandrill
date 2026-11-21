@@ -463,6 +463,24 @@ describe("runWork", () => {
     expect(worker.calls[1]?.prompt).toContain("Suggested fix: use 42");
   });
 
+  it("does not block on a finding in a file outside the task's writes, which no repair could touch", async () => {
+    const { root, config } = setup();
+    const worker = fakeWorker([write("app.ts", "export const answer = 42;\n")]);
+    const elsewhere: Finding = { ...major, file: "README.md", title: "README still describes the old behavior" };
+    const events: string[] = [];
+    const { record } = await runWork(mandrillPaths(root), config, { worker, reviewer: fakeReviewer([[elsewhere]]), command: fakeCommand([]) }, {
+      goal: "g",
+      writes: ["app.ts"],
+      onEvent: (e) => events.push(e),
+    });
+    expect(record.status).toBe("passed");
+    expect(worker.calls).toHaveLength(1); // no Macaque
+    expect(events).toContain("Howler: 1 finding(s) in files outside this task's writes, left to the rest of the plan");
+    const review = record.attempts[0]!.gates.find((g) => g.type === "review");
+    expect(review).toMatchObject({ passed: true, blocking: [] });
+    expect((review as { reportPath: string }).reportPath).toMatch(/^\.mandrill\/reviews\//);
+  });
+
   it("stops after maxRepairs", async () => {
     const { root, config } = setup({ gates: ["npm test"], maxRepairs: 1 });
     const worker = fakeWorker([write("app.ts", "a\n"), write("app.ts", "b\n")]);

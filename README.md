@@ -21,6 +21,8 @@ npx mandrill do "add input validation to parseConfig" -w "src/**" -w "test/**" -
 npx mandrill plan "add rate limiting to the API"   # Silverback plans a graph of nodes
 npx mandrill run --yes            # Troop runs the newest plan; result on branch mandrill/<plan>
 npx mandrill status [plan]        # plans, or one plan's node states
+npx mandrill                      # the TUI: live plan graph, a prompt with modes (shift+tab), /commands (/model picks the model), fast-do and !shell
+npx mandrill -c                   # the TUI, continuing the last conversation here (/resume picks any)
 npx mandrill stats [--since 7d] [--plan <id>]      # cost, tokens, gate and repair rates
 npx mandrill agents               # the agent roster
 ```
@@ -48,18 +50,32 @@ bytes; `mandrill do -r <glob>` does the same for a single run. Files are packed 
 glob specificity, not alphabetically, and large files and secrets are only named,
 never included.
 
-`mandrill plan` asks Silverback (read-only) for a graph of work nodes, each with
-its own goal, `dependsOn`, `writes` and gates; the graph is checked by code
-(no cycles, no parallel nodes writing the same files) and saved under
-`.mandrill/graphs/<plan>/`. `mandrill run` hands it to Troop, a deterministic
+`mandrill plan` asks Silverback (read-only) for a decision-complete plan: a brief
+(TL;DR, scope, what it must not do, the decisions taken, risks, success criteria)
+and a graph of work nodes, each with its own goal, `dependsOn`, `writes`,
+acceptance checks and gates. The graph is checked by code (no cycles, no parallel
+nodes writing the same files), then two read-only reviewers check the plan:
+Orangutan against the goal (gaps, contradictions, unasked-for work) and Baboon
+against the repository (the files it names exist, each node can be started from
+its goal, the checks can run). Silverback fixes what they reject, for up to
+`plan.reviewRounds` rounds (default 3). The plan is written only when you say so,
+under the name Silverback gave it: `.mandrill/graphs/<name>/graph.json` and
+`plan.md` (`--yes` writes without asking; `--save <name>` writes a kept draft).
+In the TUI, Silverback first interviews you in up to three rounds of questions,
+then shows a brief to approve before it plans. `mandrill run` hands it to Troop, a deterministic
 scheduler: each node runs as a `mandrill do` in its own git worktree (kept outside
 the repository, under `~/.cache/mandrill/worktrees/`), branched from the plan branch so it sees its dependencies' work;
 independent nodes run in parallel (`run.concurrency`); a passed node is committed
 and merged into `mandrill/<plan>`. Your checkout is never touched. If a node fails,
 the nodes behind it are blocked; fix the cause and `mandrill run <plan>` again to
 continue where it stopped. After every node passes, Howler reviews the whole plan
-branch against the original goal (`run.finalReview`, on by default); a failing final
-review leaves the branch intact and exits 1.
+branch against the original goal (`run.finalReview`, on by default). If it fails,
+Troop adds a `final-review-fixes` node whose goal is the blocking findings and whose
+writes are the files they name, runs it like any node (Capuchin, its gates, Macaque),
+and reviews again, `run.finalRepairs` times (default 1). If the review still fails,
+the branch is left intact, the run exits 1, and `mandrill run <plan>` tries again.
+A node's own review never blocks it on a finding in a file outside its writes: no
+repair there could reach it, and the final review sees the whole change.
 
 When part of the work can only be known later (which callers to migrate, which
 functions an earlier node chose to write), Silverback adds an *explore* node.

@@ -1,0 +1,86 @@
+# AGENTS.md
+
+Mandrill is a TypeScript CLI that runs a deterministic pipeline of single-use Claude
+agents over git: review, index, one work node (`do`), and planned graphs (`plan`/`run`).
+The project is `wip`; `ROADMAP.md` is the handoff document.
+
+## Commands
+
+Node >= 22.12 (`engines`; commander and vitest require it). No linter or formatter is
+configured; verification is the three CI steps, in order:
+
+```bash
+npm run typecheck   # tsc --noEmit over src, test, bench/*.ts
+npm test            # vitest run: test/**/*.test.ts only; no model or network calls
+npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin target)
+```
+
+- One file or one case: `npx vitest run test/work.test.ts -t "WriteGuard"`.
+- Run from source without a build: `npm run dev -- status` (`tsx src/cli.ts`).
+- CI also runs the free benchmark check:
+  `npm run bench -- --self-check --tasks add-slugify,fix-csv,rename-api,three-modules`.
+- `npm run bench` without `--self-check` makes real, paid agent calls and asks on a TTY.
+  Don't run it unsolicited; only `--self-check` is free. Replay tasks need network and
+  `npm ci` for their fixtures.
+- Agent commands need Claude credentials (`ANTHROPIC_API_KEY` or a Claude Code login);
+  tests and self-check need none. `MANDRILL_MODEL` overrides the config's default model
+  for one process (the TUI's `/model` sets it); per-agent config models still win.
+
+## Layout
+
+- `src/cli.ts` — commander entry and all commands. Exit codes are contractual: `0`
+  ok/gate passed, `1` gate failed, `2` usage or runtime error.
+- `src/agents/` — monkey-named roles (Howler review, Tarsier index, Silverback plan,
+  Orangutan + Baboon plan review, Capuchin work, Macaque repair, Gibbon explore; see `roster.ts`). `sdk.ts` is the only
+  code that calls the Agent SDK; `policy.ts` is the only tool-access decision.
+- `src/review/`, `src/index/`, `src/work/`, `src/graph/` — one stage each; `src/graph/`
+  also holds plan validation, the deterministic Troop scheduler, and git worktree/merge.
+- `src/tui/` — Ink app; `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
+  (zod), paths, init. Build output and `bench/results/` are gitignored.
+- Defaults live in the zod schema in `src/core/config.ts`; `.mandrill/config.json` is
+  this repo's own snapshot, not the definition. `mandrill init` writes schema defaults.
+- `.mandrill/` mixes tracked files (`config.json`, `review-rules.md`, `.gitignore`) with
+  generated state (`reviews/ index/ graphs/ ledger/ cache/`) ignored by
+  `.mandrill/.gitignore`. Don't move that to the root ignore file or commit state.
+- Runtime files stay outside the repo: worktrees and bench caches under
+  `$XDG_CACHE_HOME/mandrill`, TUI sessions/history under `$XDG_STATE_HOME/mandrill`.
+
+## Invariants
+
+- Every model call goes through `runQuery` (`src/agents/sdk.ts`): it links cancellation,
+  normalizes failures, and is the only ledger recorder. Orchestrators take injectable
+  `*Runner` types so tests can fake them; don't call the SDK directly.
+- Tool access is enforced in code, not prompts: `decideToolCall` allows Read/Grep/Glob,
+  contract-bounded Edit/Write, and the optional in-process `run_gates`; everything else
+  is refused. Add a new tool there and to that agent's `tools` list, or it cannot be used.
+- `WriteGuard` (`src/work/contract.ts`) owns the writes contract. Agents have no shell;
+  gates are fixed commands Mandrill runs, and changed files are measured from git, not
+  self-reported.
+- Control flow is deterministic (`src/work/run.ts`, `src/graph/troop.ts`), not agents
+  chatting. Plan graphs are validated by code (`src/graph/schema.ts`): no cycles,
+  disjoint writes for nodes that can run in parallel.
+- Index summaries are versioned by `SUMMARY_VERSION` (`src/index/store.ts`); bump it when
+  Tarsier's prompt or summary shape changes. Secret-looking files, `.mandrill/` and
+  symlinks are never sent to a model — keep it that way.
+
+## Tests
+
+- Never call a model or the network from a test. Fake the runner interfaces
+  (`fakeTarsier` in `test/index.test.ts`, `fakeExecutor` in `test/graph.test.ts`), or mock
+  the SDK module as `test/sdk.test.ts` does.
+- `tempRepo()` in `test/helpers.ts` is a throwaway git repository with one commit; most
+  tests build `.mandrill/` state inside it. `git` must be available.
+- Vitest only includes `test/**/*.test.ts`. `bench/tasks/**` are fixture projects with
+  their own `node:test` files — not part of `npm test`; don't add them or rewrite their
+  tests. A new bench task needs `accept/` tests that fail on `repo/` and pass on
+  `solution/`, as `--self-check` verifies.
+- Vitest redirects `XDG_CACHE_HOME` to a temp dir; tests must not touch real caches.
+
+## Docs and language
+
+- `ROADMAP.md` asks a new session to read it first, then `VISION.md`,
+  `bench/RESULTS.md`, `bench/REAL-WORLD.md`.
+- Language is mixed by file: README, code comments, CLI output and tests are English;
+  `VISION.md`, `ROADMAP.md` and roster role text are Turkish. Match the file being edited.
+- `mandrill review` reads `.mandrill/review-rules.md` on every run; treat its rules
+  (validation at boundaries, tests for changed behavior, no secrets) as repo policy.

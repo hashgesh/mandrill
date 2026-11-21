@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import picomatch from "picomatch";
 import { buildWorkPrompt, CAPUCHIN_SYSTEM_PROMPT, type WorkBrief } from "../agents/capuchin.js";
 import type { ReviewRunner } from "../agents/howler.js";
 import { buildRepairPrompt, MACAQUE_SYSTEM_PROMPT } from "../agents/macaque.js";
@@ -189,6 +190,7 @@ async function runWorkInner(
   const maxRepairs = opts.maxRepairs ?? config.work.maxRepairs;
   const model = config.work.model ?? config.model;
   const guard = new WriteGuard(paths.root, writes);
+  const inContract = picomatch(writes, { dot: true });
 
   const id = opts.runId ?? newRunId(created);
   const recordPath = opts.recordPath ?? path.join(paths.graphs, id, "run.json");
@@ -299,12 +301,19 @@ async function runWorkInner(
       } else {
         const r = outcome.report;
         record.costUsd += r.costUsd;
+        // A finding in a file this task may not write is another plan node's part: no repair here can
+        // touch it, so it does not block this task. The plan's final review still sees the whole change.
+        const blocking = r.gate.blocking.filter((f) => !f.file || inContract(f.file));
+        if (blocking.length < r.gate.blocking.length) {
+          opts.onEvent?.(`Howler: ${r.gate.blocking.length - blocking.length} finding(s) in files outside this task's writes, left to the rest of the plan`);
+        }
         gates.push({
           type: "review",
-          passed: r.gate.passed,
+          passed: blocking.length === 0,
           summary: r.summary,
-          blocking: r.gate.blocking,
-          reportPath: path.relative(paths.root, outcome.savedTo),
+          blocking,
+          // Relative to the repository whose .mandrill/ holds it (a plan node's root is its worktree).
+          reportPath: path.relative(path.dirname(paths.dir), outcome.savedTo),
           costUsd: r.costUsd,
         });
       }

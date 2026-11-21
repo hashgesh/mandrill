@@ -171,8 +171,10 @@ describe("mandrillSystem", () => {
     const system = mandrillSystem({
       planner: async () => ({
         output: {
+          name: "add-slugify",
           summary: "one node",
-          nodes: [{ id: "add-slugify", kind: "work", goal: task.goal, dependsOn: [], writes: ["src/strings.js", "test/strings.test.js"], reads: [], gates: { commands: null, review: null } }],
+          scope: [], mustNot: [], decisions: [], risks: [], successCriteria: [], 
+          nodes: [{ id: "add-slugify", kind: "work", goal: task.goal, dependsOn: [], writes: ["src/strings.js", "test/strings.test.js"], reads: [], acceptance: [], gates: { commands: null, review: null } }],
         },
         costUsd: 0.1,
         turns: 1,

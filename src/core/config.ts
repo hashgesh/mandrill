@@ -83,6 +83,8 @@ export const ConfigSchema = z.object({
       maxNodes: z.number().int().positive().max(50).default(8),
       /** Size cap for the repository map Silverback gets. */
       mapBytes: z.number().int().positive().default(60_000),
+      /** Orangutan + Baboon review rounds before a plan is offered; 0 offers it unreviewed. */
+      reviewRounds: z.number().int().min(0).max(5).default(3),
     })
     .prefault({}),
   explore: z
@@ -110,6 +112,8 @@ export const ConfigSchema = z.object({
       keepFailedWorktrees: z.boolean().default(true),
       /** After every node passes, review the whole plan branch against the original goal. */
       finalReview: z.boolean().default(true),
+      /** When that review fails: repair nodes added to fix its findings, each followed by the review again; 0 = none. */
+      finalRepairs: z.number().int().min(0).max(3).default(1),
     })
     .prefault({}),
 });
@@ -129,8 +133,12 @@ function crossFieldProblems(c: MandrillConfig): string[] {
 
 export class ConfigError extends Error {}
 
+/** Set by the TUI's /model: replaces the default model for this process; per-agent models in the config still win. */
+export const MODEL_ENV = "MANDRILL_MODEL";
+const withEnvModel = (c: MandrillConfig): MandrillConfig => (process.env[MODEL_ENV] ? { ...c, model: process.env[MODEL_ENV] } : c);
+
 export function loadConfig(file: string): MandrillConfig {
-  if (!existsSync(file)) return ConfigSchema.parse({});
+  if (!existsSync(file)) return withEnvModel(ConfigSchema.parse({}));
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(file, "utf8"));
@@ -143,5 +151,5 @@ export function loadConfig(file: string): MandrillConfig {
   }
   const problems = crossFieldProblems(parsed.data);
   if (problems.length) throw new ConfigError(`${file} is invalid:\n${problems.map((p) => `  ✖ ${p}`).join("\n")}`);
-  return parsed.data;
+  return withEnvModel(parsed.data);
 }

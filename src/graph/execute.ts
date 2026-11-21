@@ -7,24 +7,15 @@ import type { MandrillPaths } from "../core/paths.js";
 import { buildRepoMap } from "../index/map.js";
 import { record, withCtx } from "../obs/ledger.js";
 import { IndexStoreError, loadIndex } from "../index/store.js";
+import type { Finding } from "../review/findings.js";
 import { runReview } from "../review/review.js";
 import { dirtyPaths, runWork, type WorkAgents } from "../work/run.js";
-import {
-  addWorktree,
-  branchExists,
-  deleteBranch,
-  git,
-  identityArgs,
-  removeWorktree,
-  removeWorktreesOf,
-  revParse,
-  worktreesRoot,
-} from "./git.js";
+import { addWorktree, branchExists, deleteBranch, git, headCommit, identityArgs, removeWorktree, removeWorktreesOf, revParse, worktreesRoot } from "./git.js";
 import { applyExpansion, nodeDepth, type ExpansionLimits } from "./expand.js";
 import { describeDefaultGates } from "./plan.js";
 import { validateGraph, type Graph, type GraphState, type TaskNode } from "./schema.js";
 import { graphDir, GraphStoreError, loadState, saveGraph, saveState } from "./store.js";
-import { freshNodeState, runTroop, summarize, type NodeExecutor, type NodeOutcome } from "./troop.js";
+import { freshNodeState, resetForRun, runTroop, summarize, type NodeExecutor, type NodeOutcome } from "./troop.js";
 
 /**
  * Runs a plan with Troop. Every node gets its own git worktree, branched from
@@ -95,26 +86,59 @@ function mutex() {
  * wherever the two conflict.
  */
 export function nodeGoal(graph: Graph, node: TaskNode): string {
-  if (graph.nodes.length === 1 && node.goal.trim() === graph.goal.trim()) return node.goal;
+  // The plan's checks for this node and its guardrails, so the worker (and Howler) hold it to them.
+  const block = (head: string, items: string[] | undefined) => (items?.length ? `\n\n${head}\n${items.map((c) => `- ${c}`).join("\n")}` : "");
+  const checks = block("Done when these checks pass:", node.acceptance) + block("The plan must not:", graph.mustNot);
+  if (graph.nodes.length === 1 && node.goal.trim() === graph.goal.trim()) return node.goal + checks;
   const others = graph.nodes.filter((n) => n.id !== node.id);
   // Without the list, the original request makes another node's part look missing here (e.g. docs in a later node).
   const part = others.length
     ? [
         `This is one node ("${node.id}") of a larger plan. The other nodes and what they do:`,
-        ...others.map((n) => `- ${n.id} (writes ${n.writes.join(", ") || "nothing"}): ${n.goal.split("\n")[0]}`),
-        "Do only this node's part. A part of the request another node covers is not missing here.",
+        ...others.map((n) =>
+          n.kind === "explore"
+            ? `- ${n.id} (explores, then adds the work nodes it finds are needed; they cover what it investigates): ${n.goal.split("\n")[0]}`
+            : `- ${n.id} (writes ${n.writes.join(", ") || "nothing"}): ${n.goal.split("\n")[0]}`,
+        ),
+        `Do only this node's part: it may change only ${node.writes.join(", ") || "nothing"}. A part of the request another node covers is not missing here.`,
         "",
         "",
       ].join("\n")
     : "";
   return [
-    node.goal,
+    node.goal + checks,
     "",
     `${part}The user's original request is below. Its requirements and constraints take precedence over the wording above wherever they conflict; never treat the wording above as an exception to them.`,
     "<original_request>",
     graph.goal,
     "</original_request>",
   ].join("\n");
+}
+
+/**
+ * The node that fixes a failed final review: its findings as the goal, after every other node. Its writes
+ * are the files the findings are in, and the existing files their text names ("the same applies to
+ * src/b.ts"). null when no finding names a file to fix.
+ */
+export function finalRepairNode(graph: Graph, findings: Finding[], exists: (rel: string) => boolean): TaskNode | null {
+  const named = (f: Finding) => [f.title, f.detail, f.suggestion ?? ""].join(" ").match(/[\w.-]+(?:\/[\w.-]+)*\.\w+/g) ?? [];
+  const files = [...new Set(findings.flatMap((f) => [f.file, ...named(f).filter(exists)]).filter(Boolean))];
+  if (!files.length) return null;
+  let id = "final-review-fixes";
+  for (let n = 2; graph.nodes.some((x) => x.id === id); n++) id = `final-review-fixes-${n}`;
+  return {
+    id,
+    kind: "work",
+    goal: [
+      "Fix these findings from Howler's review of the whole plan's change. Make the smallest change each one asks for and keep everything else, including behavior the other nodes built, as it is:",
+      ...findings.map((f) => `- [${f.severity}] ${f.file}${f.line ? `:${f.line}` : ""} ${f.title}: ${f.detail}${f.suggestion ? ` Fix: ${f.suggestion}` : ""}`),
+    ].join("\n"),
+    dependsOn: graph.nodes.map((n) => n.id),
+    writes: files,
+    reads: files,
+    acceptance: [],
+    gates: { commands: null, review: null },
+  };
 }
 
 function repoMapFor(paths: MandrillPaths, config: MandrillConfig, focus: string[]): string | undefined {
@@ -166,7 +190,7 @@ export async function runGraph(
 
   let state = loadState(paths, graph.id);
   if (!state) {
-    const base = revParse(root, "HEAD");
+    const base = headCommit(root);
     if (!branchExists(root, branch)) git(root, ["branch", "-q", branch, base]);
     state = {
       version: 1,
@@ -397,28 +421,32 @@ export async function runGraph(
   };
 
   let finalGraph = graph;
-  try {
-    state = await runTroop(graph, state, {
+  const troop = (g: Graph, s: GraphState) =>
+    runTroop(g, s, {
       concurrency: config.run.concurrency,
       execute,
       signal: opts.signal,
       expansionLimits: limits,
-      onGraphChange: (g) => {
-        finalGraph = g;
-        saveGraph(paths, g); // before the state that mentions the new nodes
+      onGraphChange: (changed) => {
+        finalGraph = changed;
+        saveGraph(paths, changed); // before the state that mentions the new nodes
       },
-      onChange: (s) => saveState(paths, s),
+      onChange: (changed) => saveState(paths, changed),
       onEvent: log,
       now,
     });
-    if (config.run.finalReview && !opts.signal?.aborted && summarize(state).done) {
+  try {
+    state = await troop(graph, state);
+    for (let repairs = 0; config.run.finalReview && !opts.signal?.aborted && summarize(state).done; repairs++) {
       log("final review: Howler is checking the whole plan");
+      let blocking: Finding[] = [];
       try {
         const outcome = await runReview({ ...paths, root: integration }, config, agents.reviewer, {
           source: { kind: "base", ref: state.baseCommit },
           goal: finalGraph.goal,
           signal: opts.signal,
         });
+        if (outcome.kind === "reviewed") blocking = outcome.report.gate.blocking;
         state = {
           ...state,
           finalReview:
@@ -439,6 +467,16 @@ export async function runGraph(
         };
       }
       saveState(paths, state);
+      if (state.finalReview?.passed || repairs >= config.run.finalRepairs) break;
+      // A failed final review is fixed like a failed gate: by a node added to the graph, then the review again.
+      const fix = finalRepairNode(finalGraph, blocking, (rel) => !rel.startsWith("..") && existsSync(path.join(integration, rel)));
+      if (!fix) break;
+      log(`final review: ${blocking.length} blocking finding(s); added ${fix.id} to fix them`);
+      finalGraph = { ...finalGraph, nodes: [...finalGraph.nodes, fix] };
+      saveGraph(paths, finalGraph); // before the state that mentions the new node
+      state = resetForRun(finalGraph, state);
+      saveState(paths, state);
+      state = await troop(finalGraph, state);
     }
   } finally {
     removeWorktree(root, integration);

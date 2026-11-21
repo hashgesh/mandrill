@@ -14,7 +14,7 @@ import path from "node:path";
  */
 
 /** Mandrill's agents, plus "team": the role-based baseline the benchmark compares against. */
-export type AgentName = "howler" | "tarsier" | "silverback" | "gibbon" | "capuchin" | "macaque" | "team";
+export type AgentName = "howler" | "tarsier" | "silverback" | "orangutan" | "baboon" | "gibbon" | "capuchin" | "macaque" | "team";
 
 export interface Ctx {
   command?: "review" | "index" | "do" | "plan" | "run";

@@ -21,16 +21,30 @@ export const ROSTER = {
   silverback: {
     name: "Silverback",
     animal: "Gümüş sırtlı goril",
-    role: "Planlayıcı: hedefi kontratlı düğümlerden oluşan bir görev grafına çevirir.",
+    role: "Planlayıcı: önce netleştirici sorular sorar, hedefi kontratlı düğümlerden oluşan bir görev grafına çevirir, geri bildirimle revize eder.",
+    llm: true,
+    status: "available",
+  },
+  orangutan: {
+    name: "Orangutan",
+    animal: "Orangutan",
+    role: "Plan reviewer (boşluk analizi): planı hedefe ve cevaplara karşı denetler; eksik gereksinim, çelişki, istenmemiş iş, doğrulanamayan kriter arar.",
+    llm: true,
+    status: "available",
+  },
+  baboon: {
+    name: "Baboon",
+    animal: "Babun",
+    role: "Plan reviewer (uygulanabilirlik): planın andığı dosya ve kodların gerçekten var olduğunu, her düğümün tek başına başlatılabildiğini ve kabul kriterlerinin çalıştırılabildiğini denetler.",
     llm: true,
     status: "available",
   },
   troop: {
     name: "Troop",
     animal: "Maymun sürüsü",
-    role: "Zamanlayıcı (LLM değil): bağımlılıkları çözer, paralel çalıştırır, önbelleği yönetir.",
+    role: "Zamanlayıcı (LLM değil): bağımlılıkları çözer, paralel çalıştırır, kaldığı yerden devam eder.",
     llm: false,
-    status: "available",
+    status: "partial", // no result cache (.mandrill/cache/ is created but unused) and no per-node budget yet
   },
   marmoset: {
     name: "Marmoset",

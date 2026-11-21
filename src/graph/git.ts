@@ -17,6 +17,15 @@ export function git(cwd: string, args: string[], opts: { ok?: number[] } = {}): 
 
 export const revParse = (cwd: string, ref: string) => git(cwd, ["rev-parse", "--verify", `${ref}^{commit}`]).stdout.trim();
 
+/** HEAD's commit; a plain error in a repository with no commits yet (right after git init). */
+export function headCommit(cwd: string): string {
+  const r = git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { ok: [0, 1] });
+  if (r.status !== 0) {
+    throw new GitError('The repository has no commits yet, and Mandrill works from the last commit. Commit first, e.g. git add -A && git commit -m "initial".');
+  }
+  return r.stdout.trim();
+}
+
 export function branchExists(cwd: string, branch: string): boolean {
   return git(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { ok: [0, 1] }).status === 0;
 }

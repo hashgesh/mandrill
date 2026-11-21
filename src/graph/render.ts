@@ -5,7 +5,7 @@ import { summarize } from "./troop.js";
 type Paint = (style: Parameters<typeof styleText>[0], text: string) => string;
 const painter = (color: boolean): Paint => (style, text) => (color ? styleText(style, text, { validateStream: false }) : text);
 
-const MARK: Record<NodeStatus, string> = {
+export const MARK: Record<NodeStatus, string> = {
   pending: "·",
   running: "▶",
   passed: "✔",
@@ -14,7 +14,7 @@ const MARK: Record<NodeStatus, string> = {
   cancelled: "■",
 };
 
-const STYLE: Record<NodeStatus, Parameters<typeof styleText>[0]> = {
+export const STYLE: Record<NodeStatus, "gray" | "cyan" | "green" | "red" | "yellow"> = {
   pending: "gray",
   running: "cyan",
   passed: "green",
@@ -47,6 +47,42 @@ export function renderPlan(graph: Graph, color = process.stdout.isTTY ?? false):
     lines.push("");
   });
   lines.push(paint("gray", `${graph.nodes.length} node(s) · planned with ${graph.model} · $${graph.costUsd.toFixed(4)}`));
+  return lines.join("\n");
+}
+
+/** The plan as Markdown, for the person who approves it and for the plan file beside graph.json. */
+export function renderPlanMarkdown(graph: Graph): string {
+  const list = (items: string[] | undefined) => (items?.length ? items.map((i) => `- ${i}`) : ["- (none)"]);
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const lines = [`# ${graph.id}`, "", `> ${graph.goal.split("\n").join("\n> ")}`, "", "## TL;DR", "", graph.summary, ""];
+  if (graph.decisions?.length) lines.push("**Decisions made for you**", "", ...list(graph.decisions), "");
+  lines.push("## Scope", "", "### Delivers", "", ...list(graph.scope), "", "### Must not", "", ...list(graph.mustNot), "");
+  lines.push("## Tasks", "");
+  let n = 0;
+  waves(graph.nodes).forEach((wave, w) => {
+    lines.push(`### Wave ${w + 1}${wave.length > 1 ? ` (${wave.length} in parallel)` : ""}`, "");
+    for (const id of wave) {
+      const node = byId.get(id);
+      if (!node) continue;
+      lines.push(`- [ ] ${++n}. **${node.id}**${node.kind === "explore" ? " (explore)" : ""}`, "", `  ${node.goal.split("\n").join("\n  ")}`, "");
+      if (node.dependsOn.length) lines.push(`  - Depends on: ${node.dependsOn.join(", ")}`);
+      if (node.writes.length) lines.push(`  - Writes: ${node.writes.map((g) => `\`${g}\``).join(", ")}`);
+      if (node.reads.length) lines.push(`  - References: ${node.reads.map((g) => `\`${g}\``).join(", ")}`);
+      if (node.acceptance?.length) lines.push("  - Acceptance:", ...node.acceptance.map((a) => `    - ${a}`));
+      const gates = [node.gates.commands === null ? "default commands" : node.gates.commands.join("; ") || "no commands", node.gates.review === false ? "no review" : "review"];
+      lines.push(`  - Gates: ${gates.join(", ")}`, "");
+    }
+  });
+  lines.push("## Success criteria", "", ...list(graph.successCriteria), "", "## Risks", "", ...list(graph.risks), "");
+  if (graph.review) {
+    lines.push("## Plan review", "", `${graph.review.approved ? "Approved" : "Not approved"} after ${graph.review.rounds} round(s).`, "");
+    for (const v of graph.review.verdicts) {
+      lines.push(`- **${v.agent === "orangutan" ? "Orangutan" : "Baboon"}**: ${v.okay ? "okay" : "reject"}. ${v.summary}`);
+      for (const i of v.issues) lines.push(`  - ${i.node ? `[${i.node}] ` : ""}${i.problem} Fix: ${i.fix}`);
+    }
+    lines.push("");
+  }
+  lines.push(`_${graph.nodes.length} node(s) · planned with ${graph.model} · $${graph.costUsd.toFixed(4)}_`, "");
   return lines.join("\n");
 }
 
@@ -86,7 +122,9 @@ export function renderState(graph: Graph, state: GraphState, color = process.std
   lines.push(
     sum.done && state.finalReview?.passed !== false
       ? paint("green", `Done. Review and merge: git log ${state.baseCommit.slice(0, 9)}..${state.branch} && git merge ${state.branch}`)
-      : paint("yellow", `Not finished. Fix what failed (see each node's run record), then: mandrill run ${graph.id}`),
+      : sum.done
+        ? paint("yellow", `The final review failed. mandrill run ${graph.id} reviews it again and adds a node to fix the findings (run.finalRepairs).`)
+        : paint("yellow", `Not finished. Fix what failed (see each node's run record), then: mandrill run ${graph.id}`),
   );
   return lines.join("\n");
 }

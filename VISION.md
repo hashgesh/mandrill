@@ -133,11 +133,13 @@ ise hiç LLM kullanmaz. Güncel liste: `mandrill agents`.
 |---|---|---|---|---|
 | **Howler** | Uluyan maymun | Review kapısı: diff'i inceler, yapılandırılmış bulgular üretir | evet | hazır |
 | **Tarsier** | Tarsier (iri gözlü) | Kod tabanı indeksi: dosya başına kalıcı özetler | evet | hazır |
-| **Silverback** | Gümüş sırtlı goril | Planlayıcı: hedefi görev grafına çevirir | evet | hazır (`mandrill plan`) |
-| **Troop** | Maymun sürüsü | Zamanlayıcı: bağımlılık, paralellik, önbellek | hayır | hazır (`mandrill run`) |
-| **Marmoset** | Marmoset | Bağlam derleyici: düğüme gereken bağlamı toplar | hayır | kısmen (Howler'a repo haritası) |
+| **Silverback** | Gümüş sırtlı goril | Planlayıcı: soru sorar, hedefi görev grafına çevirir, revize eder | evet | hazır (`mandrill plan`, `--questions`, `--revise`) |
+| **Troop** | Maymun sürüsü | Zamanlayıcı: bağımlılık, paralellik, önbellek | hayır | kısmen (`mandrill run`: bağımlılık, paralellik, devam; önbellek ve düğüm bütçesi yok) |
+| **Marmoset** | Marmoset | Bağlam derleyici: düğüme gereken bağlamı toplar | hayır | kısmen (repo haritası, `reads` dosyaları varsayılan kapalı; bağımlılık çıktıları yok) |
 | **Capuchin** | Kapuçin (alet kullanır) | İşçi: work düğümlerini uygular | evet | hazır (`mandrill do`) |
 | **Gibbon** | Jibon (ağaçlar arası gezer) | Kaşif: explore düğümleri, grafı genişletir | evet | hazır (`mandrill run`) |
+| **Orangutan** | Orangutan | Plan reviewer: planı hedefe ve cevaplara karşı denetler (eksik, çelişki, istenmemiş iş) | evet | hazır (`mandrill plan`) |
+| **Baboon** | Babun | Plan reviewer: planın andığı dosyaları ve uygulanabilirliğini denetler | evet | hazır (`mandrill plan`) |
 | **Macaque** | Makak | Onarıcı: kapıdan geçemeyen çıktıyı düzeltir | evet | hazır (`mandrill do`) |
 
 ## Düğüm kontratı (taslak)

@@ -1,17 +1,19 @@
-import { existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ReviewRunner } from "../src/agents/howler.js";
-import type { PlanRequest, PlanRunner } from "../src/agents/silverback.js";
+import { buildPlanPrompt, questionsPrompt, type PlanRequest, type PlanRunner } from "../src/agents/silverback.js";
 import type { WorkerRequest, WorkerRunner } from "../src/agents/worker.js";
 import { ConfigSchema, type MandrillConfig } from "../src/core/config.js";
 import { mandrillPaths } from "../src/core/paths.js";
 import { runGraph } from "../src/graph/execute.js";
-import { worktreesRoot } from "../src/graph/git.js";
-import { PlanError, runPlan } from "../src/graph/plan.js";
-import { renderPlan, renderState } from "../src/graph/render.js";
-import { validateGraph, waves, writesMayOverlap, type Graph, type GraphState, type TaskNode } from "../src/graph/schema.js";
-import { GraphStoreError, listGraphs, loadGraph, loadState } from "../src/graph/store.js";
+import { headCommit, worktreesRoot } from "../src/graph/git.js";
+import { PlanError, planQuestions, runPlan } from "../src/graph/plan.js";
+import type { PlanReviewer } from "../src/agents/plan-reviewers.js";
+import { renderPlan, renderPlanMarkdown, renderState } from "../src/graph/render.js";
+import { validateGraph, waves, writesMayOverlap, type Graph, type GraphState, type PlanVerdict, type TaskNode } from "../src/graph/schema.js";
+import { GraphStoreError, graphDir, listGraphs, loadAnyPlan, loadGraph, loadState, savePlan } from "../src/graph/store.js";
 import { freshNodeState, runTroop, summarize, type NodeExecutor } from "../src/graph/troop.js";
 import type { CommandRunner } from "../src/work/gates.js";
 import { run, taskOf, tempRepo } from "./helpers.js";
@@ -203,7 +205,8 @@ function fakePlanner(outputs: TaskNode[][]): PlanRunner & { calls: PlanRequest[]
   const calls: PlanRequest[] = [];
   const runner: PlanRunner = async (req) => {
     calls.push(req);
-    return { output: { summary: "split", nodes: outputs[calls.length - 1] ?? [] }, costUsd: 0.2, turns: 4 };
+    const nodes = (outputs[calls.length - 1] ?? []).map((n) => ({ ...n, acceptance: n.acceptance ?? [] }));
+    return { output: { name: "split", summary: "split", scope: [], mustNot: [], decisions: [], risks: [], successCriteria: [], nodes }, costUsd: 0.2, turns: 4 };
   };
   return Object.assign(runner, { calls });
 }
@@ -224,7 +227,7 @@ describe("runPlan", () => {
     const planner = fakePlanner([bad, [node("a"), node("b", { dependsOn: ["a"] })]]);
     const graph = await runPlan(paths, ConfigSchema.parse({}), planner, { goal: "g" });
     expect(planner.calls[1]?.previousErrors).toEqual(["Dependency cycle among: a, b."]);
-    expect(planner.calls[1]?.previousNodes).toEqual(bad);
+    expect(planner.calls[1]?.previous?.nodes.map((n) => n.id)).toEqual(["a", "b"]);
     expect(graph.costUsd).toBeCloseTo(0.4);
   });
 
@@ -233,6 +236,144 @@ describe("runPlan", () => {
     const planner = fakePlanner([[], []]);
     await expect(runPlan(paths, ConfigSchema.parse({}), planner, { goal: "g" })).rejects.toThrow(PlanError);
     expect(listGraphs(paths)).toEqual([]);
+  });
+
+  it("revises a plan as the user says, as a new plan, keeping the feedback through a retry", async () => {
+    const paths = mandrillPaths(tempRepo());
+    const first = await runPlan(paths, ConfigSchema.parse({}), fakePlanner([[node("a")]]), { goal: "the goal" });
+    const bad = [node("a", { dependsOn: ["b"] }), node("b", { dependsOn: ["a"] })];
+    const planner = fakePlanner([bad, [node("a"), node("b", { dependsOn: ["a"] })]]);
+    const revised = await runPlan(paths, ConfigSchema.parse({}), planner, { goal: "", revise: { graph: first, feedback: "split out b" } });
+    expect(planner.calls[0]).toMatchObject({ goal: "the goal", feedback: "split out b" });
+    expect(planner.calls[0]?.previous?.nodes.map((n) => n.id)).toEqual(["a"]);
+    expect(planner.calls[1]?.feedback).toMatch(/^split out b\n\nAlso fix these problems.*Dependency cycle/);
+    expect(revised.id).not.toBe(first.id);
+    expect(revised.goal).toBe("the goal");
+    expect(listGraphs(paths).sort()).toEqual([first.id, revised.id].sort());
+    await expect(runPlan(paths, ConfigSchema.parse({}), planner, { goal: "", revise: { graph: first, feedback: " " } })).rejects.toThrow(/what to change/);
+  });
+});
+
+/** A plan reviewer that answers with these verdicts in turn (okay once they run out). */
+function fakeReviewer(agent: PlanVerdict["agent"], verdicts: Omit<PlanVerdict, "agent">[]): PlanReviewer & { seen: string[][] } {
+  const seen: string[][] = [];
+  const reviewer: PlanReviewer = async (req) => {
+    seen.push(req.plan.nodes.map((n) => n.id));
+    return { verdict: { agent, ...(verdicts[seen.length - 1] ?? { okay: true, summary: "fine", issues: [] }) }, costUsd: 0.05 };
+  };
+  return Object.assign(reviewer, { seen });
+}
+
+describe("plan review", () => {
+  const reject = { okay: false, summary: "a gap", issues: [{ node: "a", problem: "the docs are not covered.", fix: "add a docs node." }] };
+
+  it("has Silverback fix what a reviewer rejects, until both approve", async () => {
+    const paths = mandrillPaths(tempRepo());
+    const planner = fakePlanner([[node("a")], [node("a"), node("docs", { dependsOn: ["a"] })]]);
+    const gaps = fakeReviewer("orangutan", [reject]);
+    const exec = fakeReviewer("baboon", []);
+    const graph = await runPlan(paths, ConfigSchema.parse({}), planner, { goal: "g", reviewers: [gaps, exec] });
+    expect(planner.calls[1]?.feedback).toBe("Orangutan: a gap\n- [a] the docs are not covered. Fix: add a docs node.");
+    expect(planner.calls[1]?.previous?.nodes.map((n) => n.id)).toEqual(["a"]);
+    expect(exec.seen).toEqual([["a"], ["a", "docs"]]); // both review every round
+    expect(graph.review).toMatchObject({ rounds: 2, approved: true });
+    expect(graph.costUsd).toBeCloseTo(0.2 * 2 + 0.05 * 4);
+  });
+
+  it("stops after plan.reviewRounds and keeps the last verdicts", async () => {
+    const paths = mandrillPaths(tempRepo());
+    const planner = fakePlanner([[node("a")], [node("a")]]);
+    const graph = await runPlan(paths, ConfigSchema.parse({ plan: { reviewRounds: 2 } }), planner, {
+      goal: "g",
+      reviewers: [fakeReviewer("orangutan", [reject, reject, reject]), fakeReviewer("baboon", [])],
+    });
+    expect(planner.calls).toHaveLength(2); // no fix after the last round
+    expect(graph.review).toMatchObject({ rounds: 2, approved: false });
+    expect(graph.review?.verdicts.find((v) => v.agent === "orangutan")?.okay).toBe(false);
+  });
+
+  it("is skipped with reviewRounds 0", async () => {
+    const paths = mandrillPaths(tempRepo());
+    const gaps = fakeReviewer("orangutan", [reject]);
+    const graph = await runPlan(paths, ConfigSchema.parse({ plan: { reviewRounds: 0 } }), fakePlanner([[node("a")]]), { goal: "g", reviewers: [gaps] });
+    expect(gaps.seen).toEqual([]);
+    expect(graph.review).toBeUndefined();
+  });
+});
+
+describe("plan drafts and names", () => {
+  it("names a plan as Silverback did, numbered when the name is taken", async () => {
+    const paths = mandrillPaths(tempRepo());
+    const first = await runPlan(paths, ConfigSchema.parse({}), fakePlanner([[node("a")]]), { goal: "g" });
+    const second = await runPlan(paths, ConfigSchema.parse({}), fakePlanner([[node("a")]]), { goal: "g" });
+    expect([first.id, second.id]).toEqual(["split", "split-2"]);
+  });
+
+  it("keeps a draft out of the plans until it is saved, with its plan.md", async () => {
+    const paths = mandrillPaths(tempRepo());
+    const draft = await runPlan(paths, ConfigSchema.parse({}), fakePlanner([[node("a")]]), { goal: "g", draft: true });
+    expect(listGraphs(paths)).toEqual([]);
+    expect(loadAnyPlan(paths, draft.id).draft).toBe(true);
+    // Revising a draft keeps its name; it is still the same unwritten plan.
+    const revised = await runPlan(paths, ConfigSchema.parse({}), fakePlanner([[node("a"), node("b")]]), {
+      goal: "",
+      revise: { ...loadAnyPlan(paths, draft.id), feedback: "add b" },
+      draft: true,
+    });
+    expect(revised.id).toBe(draft.id);
+    savePlan(paths, revised);
+    expect(listGraphs(paths)).toEqual([draft.id]);
+    expect(loadAnyPlan(paths, draft.id)).toMatchObject({ draft: false, graph: { nodes: [{ id: "a" }, { id: "b" }] } });
+    expect(existsSync(path.join(graphDir(paths, draft.id), "draft.json"))).toBe(false);
+    expect(existsSync(path.join(graphDir(paths, draft.id), "plan.md"))).toBe(true);
+  });
+
+  it("writes the plan file with the brief, the tasks and their checks, and the review", () => {
+    const md = renderPlanMarkdown({
+      version: 1,
+      id: "add-slugify",
+      goal: "add slugify",
+      summary: "One node adds slugify with tests.",
+      scope: ["slugify(s) in src/strings.js"],
+      mustNot: ["add a dependency"],
+      decisions: ["Lower-case the result: the user said so."],
+      risks: [],
+      successCriteria: ["npm test passes with the new cases"],
+      review: { rounds: 1, approved: true, verdicts: [{ agent: "baboon", okay: true, summary: "Executable.", issues: [] }] },
+      createdAt: "2026-11-21T00:00:00.000Z",
+      model: "m",
+      costUsd: 0.5,
+      nodes: [node("slugify", { acceptance: ["npm test -- strings passes"] }), node("docs", { dependsOn: ["slugify"] })],
+      expansions: [],
+    });
+    for (const part of [
+      "# add-slugify",
+      "## TL;DR\n\nOne node adds slugify with tests.",
+      "**Decisions made for you**\n\n- Lower-case the result: the user said so.",
+      "### Must not\n\n- add a dependency",
+      "### Wave 1\n\n- [ ] 1. **slugify**",
+      "  - Acceptance:\n    - npm test -- strings passes",
+      "### Wave 2\n\n- [ ] 2. **docs**",
+      "  - Depends on: slugify",
+      "## Risks\n\n- (none)",
+      "Approved after 1 round(s).\n\n- **Baboon**: okay. Executable.",
+    ])
+      expect(md).toContain(part);
+  });
+});
+
+describe("planQuestions", () => {
+  it("asks Silverback what it needs to know, with the plan settings", async () => {
+    const paths = mandrillPaths(tempRepo());
+    const calls: unknown[] = [];
+    const asked = [{ question: "Which store?", options: ["redis", "in memory"] }];
+    const asker = async (req: unknown) => (calls.push(req), { questions: asked, brief: "", costUsd: 0.01 });
+    const interview = await planQuestions(paths, ConfigSchema.parse({ plan: { model: "m-plan" } }), asker, { goal: " add a cache " });
+    expect(interview).toEqual({ questions: asked, brief: "" });
+    expect(calls[0]).toMatchObject({ goal: "add a cache", model: "m-plan", cwd: paths.root, purpose: "plan" });
+    await planQuestions(paths, ConfigSchema.parse({}), asker, { goal: "fix the typo", purpose: "do" });
+    expect(calls[1]).toMatchObject({ purpose: "do" });
+    await expect(planQuestions(paths, ConfigSchema.parse({}), asker, { goal: "  " })).rejects.toThrow(PlanError);
   });
 });
 
@@ -280,8 +421,20 @@ describe("nodeGoal", () => {
     const text = nodeGoal(g, g.nodes[0]!);
     expect(text).toContain("- docs (writes Readme.md): document it in the Readme\n");
     expect(text).not.toContain("- impl");
-    expect(text).toContain("A part of the request another node covers is not missing here.");
+    expect(text).toContain("it may change only src/impl/**. A part of the request another node covers is not missing here.");
     expect(text).toContain("<original_request>\nthe goal\n</original_request>");
+  });
+
+  it("says an explore node will add the work it investigates, so that work does not look missing", async () => {
+    const { nodeGoal } = await import("../src/graph/execute.js");
+    const g = graphOf([node("impl", { goal: "implement it" }), node("audit", { kind: "explore", writes: [], goal: "find the docs that need updating\nmore" })]);
+    expect(nodeGoal(g, g.nodes[0]!)).toContain("- audit (explores, then adds the work nodes it finds are needed; they cover what it investigates): find the docs that need updating\n");
+  });
+
+  it("hands the worker the node's acceptance checks and the plan's guardrails", async () => {
+    const { nodeGoal } = await import("../src/graph/execute.js");
+    const g = { ...graphOf([node("a", { goal: "the goal", acceptance: ["npm test passes"] })]), mustNot: ["add a dependency"] };
+    expect(nodeGoal(g, g.nodes[0]!)).toBe("the goal\n\nDone when these checks pass:\n- npm test passes\n\nThe plan must not:\n- add a dependency");
   });
 });
 
@@ -340,7 +493,7 @@ describe("runGraph", () => {
         durationMs: 1,
       };
     };
-    const { state } = await runGraph(paths, cfg(), g, { worker: graphWorker({ a: put("src/a/a.ts", "a\n") }), reviewer, command: passCommand });
+    const { state } = await runGraph(paths, cfg({ finalRepairs: 0 }), g, { worker: graphWorker({ a: put("src/a/a.ts", "a\n") }), reviewer, command: passCommand });
 
     expect(state.nodes.a?.status).toBe("passed");
     expect(state.finalReview).toMatchObject({ passed: false, findings: 1, costUsd: 0.02, error: null });
@@ -348,6 +501,39 @@ describe("runGraph", () => {
     expect(goals.at(-1)).toBe("the goal");
     expect(labels.at(-1)).toMatch(/\.\.\.HEAD$/);
     expect(existsSync(path.join(root, state.finalReview?.reportPath ?? ""))).toBe(true);
+  });
+
+  it("fixes a failed final review with a node added for its findings, then reviews again", async () => {
+    const root = tempRepo();
+    const paths = mandrillPaths(root);
+    const g = graphOf([node("a"), node("b")]);
+    let finals = 0;
+    const reviewer: ReviewRunner = async (req) => {
+      const final = req.diffLabel.endsWith("...HEAD");
+      if (final) finals++;
+      const findings =
+        final && finals === 1
+          ? [{ severity: "major" as const, category: "tests", file: "src/a/a.ts", line: 1, title: "untested", detail: "no test; the same applies to src/b/b.ts (not to src/gone.ts)", suggestion: "add one" }]
+          : [];
+      return { output: { summary: "s", findings }, costUsd: 0.01, turns: 1, durationMs: 1 };
+    };
+    const worker = graphWorker({ a: put("src/a/a.ts", "a\n"), b: put("src/b/b.ts", "b\n") });
+    const fixing: WorkerRunner = async (req) => {
+      if (req.prompt.includes("Fix these findings from Howler's review")) put("src/a/a.ts", "a, tested\n")(req.cwd);
+      return worker(req);
+    };
+    const events: string[] = [];
+    const { state, graph } = await runGraph(paths, cfg(), g, { worker: fixing, reviewer, command: passCommand }, { onEvent: (e) => events.push(e) });
+
+    const fix = graph.nodes.find((n) => n.id === "final-review-fixes");
+    // The finding's file, and the existing file its text names too; never a path that does not exist.
+    expect(fix).toMatchObject({ kind: "work", writes: ["src/a/a.ts", "src/b/b.ts"], dependsOn: ["a", "b"] });
+    expect(fix?.goal).toContain("- [major] src/a/a.ts:1 untested: no test; the same applies to src/b/b.ts (not to src/gone.ts) Fix: add one");
+    expect(loadGraph(paths, g.id).nodes.map((n) => n.id)).toEqual(["a", "b", "final-review-fixes"]);
+    expect(state.nodes["final-review-fixes"]?.status).toBe("passed");
+    expect(state.finalReview).toMatchObject({ passed: true, findings: 0 });
+    expect(finals).toBe(2);
+    expect(events).toContain("final review: 1 blocking finding(s); added final-review-fixes to fix them");
   });
 
   it("skips the final review when run.finalReview is off", async () => {
@@ -573,5 +759,35 @@ describe("render", () => {
     expect(text).toContain("mandrill run g1");
     const reviewed = { ...s, finalReview: { passed: false, reportPath: ".mandrill/reviews/x.json", findings: 2, costUsd: 0.1, error: null } };
     expect(renderState(g, reviewed, false)).toContain("Final review: failed (2 blocking finding(s))");
+    // Every node passed but the final review failed: running again is what fixes it.
+    const allPassed = { ...reviewed, nodes: Object.fromEntries(Object.entries(s.nodes).map(([id, n]) => [id, { ...n, status: "passed" as const }])) };
+    expect(renderState(g, allPassed, false)).toContain("The final review failed. mandrill run g1 reviews it again and adds a node to fix the findings");
+  });
+});
+
+describe("headCommit", () => {
+  it("returns HEAD, and says plainly when there are no commits yet", () => {
+    const dir = tempRepo();
+    expect(headCommit(dir)).toBe(run(dir, "rev-parse", "HEAD").trim());
+    const empty = mkdtempSync(path.join(tmpdir(), "mandrill-empty-"));
+    run(empty, "init", "-q");
+    expect(() => headCommit(empty)).toThrow(/no commits yet.*git commit/);
+  });
+});
+
+describe("questionsPrompt", () => {
+  it("frames the interview for a plan or for one direct change, and asks for options", () => {
+    expect(questionsPrompt("plan")).toContain("Before planning a goal");
+    expect(questionsPrompt("do")).toContain("Before a worker makes one direct change");
+    expect(questionsPrompt("do")).toContain("2 to 4 short options");
+  });
+});
+
+describe("buildPlanPrompt", () => {
+  it("hands Silverback the user's changes with the plan they apply to", () => {
+    const prompt = buildPlanPrompt({ cwd: ".", goal: "g", defaultGates: [], maxNodes: 4, model: "m", effort: "high", maxTurns: 3, feedback: "merge a and b", previous: { name: "p", summary: "s", scope: [], mustNot: [], decisions: [], risks: [], successCriteria: [], nodes: [{ ...node("a"), acceptance: [] }] } });
+    expect(prompt).toContain("<feedback>\nmerge a and b\n</feedback>");
+    expect(prompt).toContain('"id": "a"');
+    expect(prompt).not.toContain("rejected by Mandrill's checks");
   });
 });

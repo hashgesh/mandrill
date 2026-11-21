@@ -6,18 +6,21 @@ import { Command, CommanderError, InvalidArgumentError, Option } from "commander
 import { AgentError, howler } from "./agents/howler.js";
 import { collect, explicitFlag } from "./cli-helpers.js";
 import { ROSTER } from "./agents/roster.js";
+import { supportedModels, traceTools } from "./agents/sdk.js";
 import { gibbon } from "./agents/gibbon.js";
-import { silverback } from "./agents/silverback.js";
+import { baboon, orangutan } from "./agents/plan-reviewers.js";
+import { silverback, silverbackQuestions, type Interview } from "./agents/silverback.js";
 import { tarsier } from "./agents/tarsier.js";
 import { runWorker } from "./agents/worker.js";
 import { ConfigError, loadConfig } from "./core/config.js";
 import { initProject } from "./core/init.js";
 import { ScanError } from "./index/files.js";
 import { runGraph } from "./graph/execute.js";
-import { GitError } from "./graph/git.js";
-import { PlanError, runPlan } from "./graph/plan.js";
+import { GitError, headCommit } from "./graph/git.js";
+import { mergePlan } from "./graph/merge.js";
+import { PlanError, planQuestions, reviewFeedback, runPlan } from "./graph/plan.js";
 import { renderPlan, renderState } from "./graph/render.js";
-import { GraphStoreError, listGraphs, loadGraph, loadState } from "./graph/store.js";
+import { GraphStoreError, graphDir, listGraphs, loadAnyPlan, loadDraft, loadGraph, loadState, savePlan } from "./graph/store.js";
 import { summarize } from "./graph/troop.js";
 import { runIndex } from "./index/indexer.js";
 import { configureLedger, enterCtx, fileSink, type Ctx } from "./obs/ledger.js";
@@ -43,6 +46,8 @@ function repoPaths(command?: Ctx["command"]): MandrillPaths {
   const root = findRepoRoot(process.cwd());
   if (!root) throw new UsageError("Not inside a git repository.");
   const paths = mandrillPaths(root);
+  // These compare against the last commit; fail before any agent runs, not after.
+  if (command === "do" || command === "run" || command === "review") headCommit(root);
   if (command) {
     configureLedger(fileSink(paths.ledger));
     enterCtx({ command });
@@ -72,6 +77,9 @@ function diffSourceFrom(flags: ReviewFlags): DiffSource {
   if (flags.patch) return { kind: "patch", file: flags.patch };
   return { kind: "worktree", includeUntracked: flags.untracked };
 }
+
+// Progress goes to stderr, so --json output on stdout stays clean.
+traceTools((line) => console.error(`  ${line}`));
 
 const program = new Command()
   .name("mandrill")
@@ -206,11 +214,12 @@ program
     }),
   )
   .option("--allow-dirty", "run even with uncommitted changes (gates also see them)")
-  .option("--json", "print the run record as JSON")
+  .option("--questions", "only ask what needs settling before the change; changes nothing")
+  .option("--json", "print the run record (or the questions) as JSON")
   .action(
     async (
       task: string[],
-      flags: { writes?: string[]; gate?: string[]; reads?: string[]; review: boolean; maxRepairs?: number; allowDirty?: boolean; json?: boolean },
+      flags: { writes?: string[]; gate?: string[]; reads?: string[]; review: boolean; maxRepairs?: number; allowDirty?: boolean; questions?: boolean; json?: boolean },
       cmd: Command,
     ) => {
       const paths = repoPaths("do");
@@ -221,6 +230,13 @@ program
         if (!flags.json) console.error(line);
       };
 
+      if (flags.questions) {
+        printQuestions(
+          await planQuestions(paths, config, silverbackQuestions, { goal: task.join(" "), purpose: "do", signal: ac.signal, onEvent: (e) => console.error(e) }),
+          flags.json,
+        );
+        return;
+      }
       const { record, recordPath } = await runWork(
         paths,
         config,
@@ -247,30 +263,74 @@ program
 
 program
   .command("plan")
-  .description("Silverback plans a goal as a graph of work nodes; nothing runs yet.")
-  .argument("<goal...>", "what to achieve, in plain words")
-  .option("--json", "print the plan as JSON")
-  .action(async (goal: string[], flags: { json?: boolean }) => {
+  .description("Silverback plans a goal as a graph of work nodes, Orangutan and Baboon review it; nothing runs yet.")
+  .argument("[goal...]", "what to achieve, in plain words (with --revise: what to change)")
+  .option("--questions", "only ask what Silverback needs to know first; plans nothing")
+  .option("--revise <plan>", "change this plan (or draft) as the words say")
+  .option("--save <draft>", "write a reviewed draft as a plan (graph.json and plan.md)")
+  .option("--no-review", "skip the Orangutan and Baboon plan review")
+  .option("-y, --yes", "write the plan without asking")
+  .option("--json", "print the plan (or the questions) as JSON; the plan stays a draft until --save")
+  .action(async (words: string[], flags: { json?: boolean; questions?: boolean; revise?: string; save?: string; review: boolean; yes?: boolean }) => {
     const paths = repoPaths("plan");
     const config = loadConfig(paths.config);
+    if (flags.save) {
+      const graph = loadDraft(paths, flags.save);
+      savePlan(paths, graph);
+      if (flags.json) console.log(JSON.stringify(graph, null, 2));
+      else console.log(`Wrote plan ${graph.id}: ${path.relative(paths.root, path.join(graphDir(paths, graph.id), "plan.md"))}\nRun it with: mandrill run ${graph.id}`);
+      return;
+    }
+    const goal = words.join(" ");
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
     const dirty = dirtyPaths(paths.root).length;
     if (dirty > 0 && !flags.json) {
       console.error(`warning: ${dirty} uncommitted change(s). Silverback sees them, but the run starts from the last commit; commit before mandrill run.`);
     }
-    const graph = await runPlan(paths, config, silverback, {
-      goal: goal.join(" "),
-      signal: ac.signal,
-      onEvent: (e) => {
-        if (!flags.json) console.error(e);
-      },
-    });
-    if (flags.json) console.log(JSON.stringify(graph, null, 2));
-    else {
-      console.log(renderPlan(graph));
-      console.log(`\nRun it with: mandrill run ${graph.id}`);
+    if (flags.questions) {
+      const interview = await planQuestions(paths, config, silverbackQuestions, {
+        goal,
+        signal: ac.signal,
+        // Progress goes to stderr even with --json (stdout stays the JSON), so the TUI can show Silverback at work.
+        onEvent: (e) => console.error(e),
+      });
+      printQuestions(interview, flags.json);
+      return;
     }
+    const revising = flags.revise ? loadAnyPlan(paths, flags.revise) : undefined;
+    const graph = await runPlan(paths, config, silverback, {
+      goal,
+      ...(revising ? { revise: { ...revising, feedback: goal } } : {}),
+      reviewers: flags.review ? [orangutan, baboon] : [],
+      draft: true,
+      signal: ac.signal,
+      onEvent: (e) => console.error(e),
+    });
+    if (flags.json) return void console.log(JSON.stringify(graph, null, 2));
+    console.log(renderPlan(graph));
+    if (graph.review) console.log(`\n${graph.review.approved ? "Orangutan and Baboon approved the plan." : `Not approved after ${graph.review.rounds} review round(s):\n${reviewFeedback(graph.review.verdicts)}`}`);
+    let write = flags.yes === true;
+    if (!write && process.stdin.isTTY) {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      write = /^y(es)?$/i.test((await rl.question(`\nWrite plan ${graph.id}? [y/N] `)).trim());
+      rl.close();
+    }
+    if (!write) return void console.log(`\nKept as a draft. Write it with: mandrill plan --save ${graph.id}`);
+    savePlan(paths, graph);
+    console.log(`\nWrote ${path.relative(paths.root, path.join(graphDir(paths, graph.id), "plan.md"))}. Run it with: mandrill run ${graph.id}`);
+  });
+
+program
+  .command("merge")
+  .description("Merge a finished plan's branch mandrill/<plan> into the branch checked out, then delete it.")
+  .argument("[plan]", "plan id (default: the newest plan)")
+  .action((planId: string | undefined) => {
+    const paths = repoPaths(); // no agents, so nothing for the ledger
+    const id = planId ?? listGraphs(paths)[0];
+    if (!id) throw new UsageError('No plans yet. Create one with mandrill plan "<goal>".');
+    const r = mergePlan(paths, id);
+    console.log(`Merged ${r.branch} into ${r.into} (${r.commit.slice(0, 9)}); the plan branch is deleted.`);
   });
 
 program
@@ -361,6 +421,52 @@ program
     }
   });
 
+function printQuestions({ questions, brief }: Interview, json?: boolean): void {
+  if (json) return void console.log(JSON.stringify({ questions, brief }));
+  if (!questions.length) return void console.log(brief || "No questions; the task is clear enough.");
+  questions.forEach((q, i) => {
+    console.log(`${i + 1}. ${q.question}`);
+    for (const o of q.options) console.log(`   - ${o}`);
+  });
+}
+
+/**
+ * The TUI on a terminal; elsewhere (a pipe, CI) what mandrill status would print.
+ * Like Claude Code it opens in any folder; outside a repository it says so and
+ * the commands that need git refuse, until !git init.
+ */
+async function openTui(planId: string | undefined, continueLast = false): Promise<void> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    const paths = repoPaths();
+    const id = planId ?? listGraphs(paths)[0];
+    if (!id) throw new UsageError('No plans yet. Create one with mandrill plan "<goal>".');
+    const state = loadState(paths, id);
+    console.log(state ? renderState(loadGraph(paths, id), state) : renderPlan(loadGraph(paths, id)));
+    return;
+  }
+  const paths = mandrillPaths(findRepoRoot(process.cwd()) ?? process.cwd());
+  if (planId) loadGraph(paths, planId); // fail here, with the usual message, on an unknown id
+  // Loaded only here, so other commands don't pay for React.
+  const { runTui } = await import("./tui/app.js");
+  await runTui({ paths, version, model: loadConfig(paths.config).model, initialPlan: planId, continueLast });
+}
+
+program
+  .command("tui")
+  .description("Watch plans live: node states, gates and agent events. Also what plain `mandrill` opens.")
+  .argument("[plan]", "plan id (default: the newest plan)")
+  .action((planId: string | undefined) => openTui(planId));
+
+// Plain `mandrill`: the TUI in a terminal, help anywhere else (a pipe, CI).
+program
+  .option("-c, --continue", "TUI: continue the last conversation in this folder")
+  .allowExcessArguments()
+  .action(async (flags: { continue?: boolean }) => {
+    if (program.args.length) throw new UsageError(`unknown command "${program.args[0]}". See mandrill --help.`);
+    if (process.stdin.isTTY && process.stdout.isTTY) await openTui(undefined, flags.continue);
+    else program.outputHelp();
+  });
+
 program
   .command("stats")
   .description("What agents, gates and runs cost and how they ended, from the ledger.")
@@ -371,6 +477,16 @@ program
     const out = statsCommand(repoPaths().ledger, flags);
     console.log(out.stdout);
     if (out.stderr) console.error(out.stderr);
+  });
+
+program
+  .command("models")
+  .description("The models the agents can use with this account, as Claude Code offers them.")
+  .option("--json", "print them as JSON")
+  .action(async (flags: { json?: boolean }) => {
+    const models = await supportedModels(process.cwd());
+    if (flags.json) console.log(JSON.stringify(models, null, 2));
+    else for (const m of models) console.log(`${m.value.padEnd(22)} ${m.displayName.padEnd(22)} ${m.description}`);
   });
 
 program
