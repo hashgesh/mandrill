@@ -7,6 +7,8 @@ import { AgentError, howler } from "./agents/howler.js";
 import { collect, explicitFlag } from "./cli-helpers.js";
 import { ROSTER } from "./agents/roster.js";
 import { supportedModels, traceTools } from "./agents/sdk.js";
+import { chimp } from "./agents/chimp.js";
+import { mandrill, mandrillKeep, mandrillRescue } from "./agents/mandrill.js";
 import { gibbon } from "./agents/gibbon.js";
 import { baboon, orangutan } from "./agents/plan-reviewers.js";
 import { silverback, silverbackQuestions, type Interview } from "./agents/silverback.js";
@@ -14,11 +16,15 @@ import { tarsier } from "./agents/tarsier.js";
 import { runWorker } from "./agents/worker.js";
 import { ConfigError, loadConfig } from "./core/config.js";
 import { initProject } from "./core/init.js";
+import { memoryAccess } from "./memory/access.js";
+import { finishedDo, finishedRun, remember } from "./memory/remember.js";
 import { ScanError } from "./index/files.js";
 import { runGraph } from "./graph/execute.js";
 import { GitError, headCommit } from "./graph/git.js";
 import { mergePlan } from "./graph/merge.js";
 import { PlanError, planQuestions, reviewFeedback, runPlan } from "./graph/plan.js";
+import { describeResult, loadKept, updateKept } from "./graph/kept.js";
+import { openPoints } from "./graph/open.js";
 import { renderPlan, renderState } from "./graph/render.js";
 import { GraphStoreError, graphDir, listGraphs, loadAnyPlan, loadDraft, loadGraph, loadState, savePlan } from "./graph/store.js";
 import { summarize } from "./graph/troop.js";
@@ -258,12 +264,13 @@ program
       if (flags.json) console.log(JSON.stringify(record, null, 2));
       else console.log(renderRun(record, path.relative(paths.root, recordPath)));
       if (record.status !== "passed") process.exitCode = record.status === "failed" ? EXIT_GATE_FAILED : EXIT_ERROR;
+      await remember(paths, config, chimp, () => finishedDo(paths, record), { signal: ac.signal, onEvent: log });
     },
   );
 
 program
   .command("plan")
-  .description("Silverback plans a goal as a graph of work nodes, Orangutan and Baboon review it; nothing runs yet.")
+  .description("Silverback plans a goal as a graph of work nodes, Orangutan and Baboon review it, Mandrill gives each node its agent; nothing runs yet.")
   .argument("[goal...]", "what to achieve, in plain words (with --revise: what to change)")
   .option("--questions", "only ask what Silverback needs to know first; plans nothing")
   .option("--revise <plan>", "change this plan (or draft) as the words say")
@@ -303,6 +310,7 @@ program
       goal,
       ...(revising ? { revise: { ...revising, feedback: goal } } : {}),
       reviewers: flags.review ? [orangutan, baboon] : [],
+      staffer: mandrill,
       draft: true,
       signal: ac.signal,
       onEvent: (e) => console.error(e),
@@ -373,7 +381,7 @@ program
       ac.abort();
     });
     const runConfig = flags.concurrency ? { ...config, run: { ...config.run, concurrency: flags.concurrency } } : config;
-    const result = await runGraph(paths, runConfig, graph, { worker: runWorker, reviewer: howler, command: runCommandGate, explorer: gibbon }, {
+    const result = await runGraph(paths, runConfig, graph, { worker: runWorker, reviewer: howler, command: runCommandGate, explorer: gibbon, staffer: mandrill, rescuer: mandrillRescue }, {
       allowDirty: flags.allowDirty,
       signal: ac.signal,
       onEvent: (e) => {
@@ -382,10 +390,29 @@ program
     });
     const { state } = result;
     if (flags.json) console.log(JSON.stringify(state, null, 2));
-    else console.log(`\n${renderState(result.graph, state)}`);
+    else console.log(`\n${renderState(result.graph, state, undefined, openPoints(paths, result.graph, state))}`);
     const sum = summarize(state);
     if (state.finalReview?.passed === false) process.exitCode = EXIT_GATE_FAILED;
     else if (!sum.done) process.exitCode = sum.cancelled > 0 || sum.pending > 0 ? EXIT_ERROR : EXIT_GATE_FAILED;
+    const after = {
+      signal: ac.signal,
+      onEvent: (e: string) => {
+        if (!flags.json) console.error(e);
+      },
+    };
+    await remember(paths, config, chimp, () => finishedRun(paths, result.graph, state), after);
+    await updateKept(paths, config, mandrillKeep, result.graph, state, after);
+  });
+
+program
+  .command("memory")
+  .description("What the project remembers: where it stands, or the notes that match some words. Asks no model.")
+  .argument("[words...]", "what to look for (default: the project page, open plans, newer commits and the latest notes)")
+  .action((words: string[]) => {
+    const paths = repoPaths();
+    const memory = memoryAccess(paths, loadConfig(paths.config));
+    if (!memory) console.log("Nothing remembered yet. Chimp writes the project memory after mandrill do and mandrill run.");
+    else console.log(words.length ? memory.recall(words.join(" ")) : memory.brief(""));
   });
 
 program
@@ -400,7 +427,7 @@ program
       const state = loadState(paths, planId);
       if (flags.json) console.log(JSON.stringify({ graph, state }, null, 2));
       else if (!state) console.log(`${renderPlan(graph)}\n\nNot run yet: mandrill run ${planId}`);
-      else console.log(renderState(graph, state));
+      else console.log(renderState(graph, state, undefined, openPoints(paths, graph, state)));
       return;
     }
     const ids = listGraphs(paths);
@@ -491,11 +518,18 @@ program
 
 program
   .command("agents")
-  .description("List Mandrill's agent roster.")
+  .description("List Mandrill's agent roster, and the agents this project keeps.")
   .action(() => {
     for (const a of Object.values(ROSTER)) {
       const kind = a.llm ? "agent" : "deterministic";
       console.log(`${a.name.padEnd(11)} ${a.status.padEnd(10)} ${kind.padEnd(14)} ${a.role}`);
+    }
+    const root = findRepoRoot(process.cwd());
+    const kept = root ? loadKept(mandrillPaths(root)) : [];
+    if (kept.length) console.log("\nKept by this project:");
+    for (const k of kept) {
+      console.log(`${k.agent.name}${k.retired === null ? "" : ` (retired: ${k.retired})`}\n  ${k.agent.specialty}`);
+      for (const r of k.results) console.log(`  ${describeResult(r)}`);
     }
   });
 

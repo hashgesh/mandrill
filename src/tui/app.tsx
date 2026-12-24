@@ -29,7 +29,7 @@ import {
 import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, usd, type PlanRow, type Snapshot } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
 import { Banner, bannerRows, gradient } from "./banner.js";
-import { activeAgents, AGENT_STOPS, AGENTS, agentsIn, doSnapshot, FAST_DO_ID, graphLines, SPINNER, type DoStep, type Segment } from "./graph.js";
+import { activeAgents, AGENTS, agentsIn, doSnapshot, FAST_DO_ID, graphLines, SPINNER, stopsOf, type DoStep, type Segment } from "./graph.js";
 import {
   appendEntry,
   appendHistory,
@@ -468,13 +468,13 @@ function CrewBar({ active, frame, width }: { active: string[]; frame: number; wi
   return (
     <Box width={width} paddingX={1} height={1} overflow="hidden">
       <Text wrap="truncate-end" bold>
-        {AGENTS.filter((a) => active.includes(a)).map((a, i) => (
+        {[...AGENTS.filter((a) => active.includes(a)), ...new Set(active.filter((a) => !AGENTS.includes(a)))].map((a, i) => (
           <Text key={a}>
             {i > 0 ? "   " : ""}
-            <Text color={gradient(0, AGENT_STOPS[a])}>{SPINNER[frame % SPINNER.length]} </Text>
+            <Text color={gradient(0, stopsOf(a))}>{SPINNER[frame % SPINNER.length]} </Text>
             {/* The name in its own gradient, letter by letter. */}
             {[...a].map((ch, j) => (
-              <Text key={j} color={gradient(j / Math.max(1, a.length - 1), AGENT_STOPS[a])}>
+              <Text key={j} color={gradient(j / Math.max(1, a.length - 1), stopsOf(a))}>
                 {ch}
               </Text>
             ))}

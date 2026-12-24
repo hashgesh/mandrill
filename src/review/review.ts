@@ -38,6 +38,9 @@ export interface ReviewOptions {
   useIndex?: boolean;
   /** The task the change was made for; Howler checks its stated requirements and constraints. */
   goal?: string;
+  /** Commands that already passed, and the agents' notes on the change, for Howler to look where those did not. */
+  checks?: string[];
+  notes?: string[];
   signal?: AbortSignal;
   now?: () => Date;
 }
@@ -88,6 +91,8 @@ export async function runReview(
     rules,
     repoMap,
     goal: opts.goal,
+    checks: opts.checks,
+    notes: opts.notes,
     model,
     effort: config.review.effort,
     maxTurns: config.review.maxTurns,

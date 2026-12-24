@@ -18,11 +18,15 @@ import type { WriteGuard } from "../work/contract.js";
  * - Edit/Write: only for agents that write, and only within the writes contract.
  * - StructuredOutput: the SDK's own tool for returning the final report; always allowed.
  * - run_gates: only for workers given the tool; it runs the node's own gate commands, never the agent's.
+ * - recall: only for agents given the project memory; it searches Mandrill's own notes, never files.
  * - Anything else: refused.
  */
 
 /** The in-process tool worker.ts gives Capuchin and Macaque (server "mandrill", tool "run_gates"). */
 export const GATE_TOOL = "mcp__mandrill__run_gates";
+
+/** The in-process tool that searches the project memory (src/agents/recall.ts). */
+export const RECALL_TOOL = "mcp__mandrill__recall";
 
 /** How the Agent SDK delivers `outputFormat` results; refusing it makes every run fail. */
 export const STRUCTURED_OUTPUT_TOOL = "StructuredOutput";
@@ -36,6 +40,8 @@ export interface PolicyOptions {
   maxRangeLines?: number;
   /** The worker has the run_gates tool (src/agents/worker.ts). */
   gateTool?: boolean;
+  /** The agent has the recall tool. */
+  recallTool?: boolean;
 }
 
 export const DEFAULT_LARGE_FILE_BYTES = 32_000;
@@ -72,6 +78,8 @@ export function decideToolCall(guard: WriteGuard, toolName: string, input: Recor
       return { allow: true };
     case GATE_TOOL:
       return opts.allowWrites && opts.gateTool ? { allow: true } : refuse(`${toolName} is not available to this agent`);
+    case RECALL_TOOL:
+      return opts.recallTool ? { allow: true } : refuse(`${toolName} is not available to this agent`);
     case "Read": {
       const file = str(input.file_path) ?? "";
       const allowed = read(file);

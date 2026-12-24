@@ -62,6 +62,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "index", description: "summarize the repository for the agents" },
   { name: "status", description: "the shown plan's node states" },
   { name: "stats", description: "cost, tokens and gate results" },
+  { name: "memory", args: "[words]", description: "what the project remembers: where it stands, or notes on some words" },
   { name: "plans", description: "list plans" },
   { name: "open", args: "<n|id>", description: "show another plan (n from /plans)" },
   { name: "follow", description: "show the newest plan again" },
@@ -240,6 +241,8 @@ export function parseInput(text: string, mode: Mode, shownPlan: string | null): 
     }
     case "status":
       return { kind: "cli", args: shownPlan ? ["status", shownPlan] : ["status"] };
+    case "memory":
+      return { kind: "cli", args: arg ? ["memory", arg] : ["memory"] };
     case "stats":
     case "index":
       return { kind: "cli", args: [name.toLowerCase()] };

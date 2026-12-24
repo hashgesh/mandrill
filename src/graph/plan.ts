@@ -1,11 +1,15 @@
 import { existsSync } from "node:fs";
+import type { StaffRunner } from "../agents/mandrill.js";
 import type { PlanReviewer } from "../agents/plan-reviewers.js";
 import type { Interview, PlanOutput, PlanRunner, QuestionsRunner } from "../agents/silverback.js";
 import type { MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { buildRepoMap } from "../index/map.js";
 import { IndexStoreError, loadIndex } from "../index/store.js";
+import { memoryAccess } from "../memory/access.js";
 import { record, withCtx } from "../obs/ledger.js";
+import { staffNodes } from "./crew.js";
+import { keptForStaffing } from "./kept.js";
 import { validateGraph, type Graph, type PlanReview, type PlanVerdict } from "./schema.js";
 import { graphDir, saveDraft, savePlan } from "./store.js";
 
@@ -43,12 +47,15 @@ export async function planQuestions(
 ): Promise<Interview> {
   const goal = opts.goal.trim();
   if (!goal) throw new PlanError('Give the goal as text, e.g. mandrill plan --questions "add rate limiting to the API".', []);
+  const memory = memoryAccess(paths, config);
   opts.onEvent?.("Silverback is reading the code to see what it needs to ask…");
   const { questions, brief } = await asker({
     cwd: paths.root,
     goal,
     purpose: opts.purpose ?? "plan",
     repoMap: planningMap(paths, config, opts.onEvent),
+    memory: memory?.brief(goal),
+    recall: memory?.recall,
     model: config.plan.model ?? config.model,
     effort: config.plan.effort,
     maxTurns: config.plan.maxTurns,
@@ -88,6 +95,7 @@ function planId(paths: MandrillPaths, name: string): string {
 /**
  * Asks Silverback for a plan; if code-level checks reject it, asks once more with the problems.
  * With `reviewers`, they check it and Silverback fixes what they find, up to plan.reviewRounds rounds.
+ * With `staffer`, Mandrill then gives each work node an agent.
  * With `revise`, the new plan is that one changed as `feedback` asks: a draft keeps its id, a saved plan gets a new one.
  * With `draft`, the plan is kept as a draft until savePlan; otherwise it is saved now.
  */
@@ -99,6 +107,8 @@ export async function runPlan(
     goal: string;
     revise?: { graph: Graph; feedback: string; draft?: boolean };
     reviewers?: PlanReviewer[];
+    /** Mandrill: gives the finished plan's work nodes their agents. */
+    staffer?: StaffRunner;
     draft?: boolean;
     signal?: AbortSignal;
     now?: () => Date;
@@ -112,6 +122,8 @@ export async function runPlan(
   const now = opts.now ?? (() => new Date());
   const model = config.plan.model ?? config.model;
   const repoMap = planningMap(paths, config, opts.onEvent);
+  const access = memoryAccess(paths, config);
+  const memory = { memory: access?.brief(goal), recall: access?.recall };
   const defaultGates = describeDefaultGates(config);
   let costUsd = 0;
 
@@ -124,6 +136,7 @@ export async function runPlan(
         cwd: paths.root,
         goal,
         repoMap,
+        ...memory,
         defaultGates,
         maxNodes: config.plan.maxNodes,
         previousErrors,
@@ -150,7 +163,7 @@ export async function runPlan(
   for (let round = 1; round <= rounds; round++) {
     opts.onEvent?.(`Orangutan and Baboon are reviewing the plan (round ${round} of at most ${rounds})…`);
     const results = await Promise.all(
-      opts.reviewers!.map((r) => r({ cwd: paths.root, goal, plan: output, repoMap, model, effort: config.plan.effort, maxTurns: config.plan.maxTurns, signal: opts.signal })),
+      opts.reviewers!.map((r) => r({ cwd: paths.root, goal, plan: output, repoMap, defaultGates, model, effort: config.plan.effort, maxTurns: config.plan.maxTurns, signal: opts.signal })),
     );
     costUsd += results.reduce((sum, r) => sum + r.costUsd, 0);
     const verdicts = results.map((r) => r.verdict);
@@ -160,6 +173,21 @@ export async function runPlan(
     output = await draft(reviewFeedback(verdicts), output, "Silverback is fixing what the reviewers found…");
   }
 
+  const staffed = await staffNodes(config, opts.staffer, {
+    cwd: paths.root,
+    goal,
+    nodes: output.nodes,
+    known: opts.revise?.graph.crew,
+    kept: keptForStaffing(paths),
+    feedback: userFeedback,
+    repoMap,
+    ...memory,
+    event: "Mandrill is assembling the crew…",
+    signal: opts.signal,
+    onEvent: opts.onEvent,
+  });
+  costUsd += staffed.costUsd;
+
   const created = now();
   const { name, ...rest } = output;
   const graph: Graph = {
@@ -168,6 +196,7 @@ export async function runPlan(
     goal,
     ...rest,
     ...(review ? { review } : {}),
+    ...(staffed.crew ? { crew: staffed.crew } : {}),
     createdAt: created.toISOString(),
     model,
     costUsd,

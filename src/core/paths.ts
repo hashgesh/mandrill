@@ -12,6 +12,10 @@ export interface MandrillPaths {
   graphs: string;
   cache: string;
   ledger: string;
+  /** The project memory; committed, unlike the other generated directories. */
+  memory: string;
+  /** The agents the project keeps; committed too. */
+  agents: string;
   gitignore: string;
 }
 
@@ -27,6 +31,8 @@ export function mandrillPaths(root: string): MandrillPaths {
     graphs: path.join(dir, "graphs"),
     cache: path.join(dir, "cache"),
     ledger: path.join(dir, "ledger"),
+    memory: path.join(dir, "memory"),
+    agents: path.join(dir, "agents"),
     gitignore: path.join(dir, ".gitignore"),
   };
 }
@@ -45,7 +51,7 @@ export function findRepoRoot(cwd: string): string | null {
 }
 
 /** Mandrill's own generated state. Never part of a reviewed or worked-on change. */
-export const STATE_DIRS = [".mandrill/reviews/", ".mandrill/graphs/", ".mandrill/cache/", ".mandrill/index/", ".mandrill/ledger/"];
+export const STATE_DIRS = [".mandrill/reviews/", ".mandrill/graphs/", ".mandrill/cache/", ".mandrill/index/", ".mandrill/ledger/", ".mandrill/memory/", ".mandrill/agents/"];
 
 export function isStatePath(rel: string): boolean {
   return STATE_DIRS.some((d) => rel.startsWith(d));

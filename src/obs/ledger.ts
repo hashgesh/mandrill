@@ -14,7 +14,7 @@ import path from "node:path";
  */
 
 /** Mandrill's agents, plus "team": the role-based baseline the benchmark compares against. */
-export type AgentName = "howler" | "tarsier" | "silverback" | "orangutan" | "baboon" | "gibbon" | "capuchin" | "macaque" | "team";
+export type AgentName = "howler" | "tarsier" | "chimp" | "mandrill" | "silverback" | "orangutan" | "baboon" | "gibbon" | "capuchin" | "macaque" | "team";
 
 export interface Ctx {
   command?: "review" | "index" | "do" | "plan" | "run";
@@ -34,6 +34,8 @@ export type LedgerEvent =
   | {
       type: "agent";
       agent: AgentName;
+      /** The crew agent this call ran as (graph.json crew), when it was one. */
+      as?: string;
       model: string;
       ok: boolean;
       error?: string;

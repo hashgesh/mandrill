@@ -134,6 +134,8 @@ ise hiç LLM kullanmaz. Güncel liste: `mandrill agents`.
 | **Howler** | Uluyan maymun | Review kapısı: diff'i inceler, yapılandırılmış bulgular üretir | evet | hazır |
 | **Tarsier** | Tarsier (iri gözlü) | Kod tabanı indeksi: dosya başına kalıcı özetler | evet | hazır |
 | **Silverback** | Gümüş sırtlı goril | Planlayıcı: soru sorar, hedefi görev grafına çevirir, revize eder | evet | hazır (`mandrill plan`, `--questions`, `--revise`) |
+| **Mandrill** | Mandril | Danışman: her work düğümü için uzman ajan üretir ve atar, takılan düğüme yeni ajan önerir, iyi çalışanları projede saklar | evet | hazır (`mandrill plan`, `mandrill run`) |
+| **Chimp** | Şempanze | Proje hafızası: biten işin notu ve projenin son durumu; ajanlar okur | evet | hazır (`mandrill do`, `mandrill run`, `mandrill memory`) |
 | **Troop** | Maymun sürüsü | Zamanlayıcı: bağımlılık, paralellik, önbellek | hayır | kısmen (`mandrill run`: bağımlılık, paralellik, devam; önbellek ve düğüm bütçesi yok) |
 | **Marmoset** | Marmoset | Bağlam derleyici: düğüme gereken bağlamı toplar | hayır | kısmen (repo haritası, `reads` dosyaları varsayılan kapalı; bağımlılık çıktıları yok) |
 | **Capuchin** | Kapuçin (alet kullanır) | İşçi: work düğümlerini uygular | evet | hazır (`mandrill do`) |

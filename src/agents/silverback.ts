@@ -4,7 +4,8 @@ import { NODE_ID, PlanBriefSchema, TaskNodeSchema } from "../graph/schema.js";
 import { WriteGuard } from "../work/contract.js";
 import { runQuery } from "./sdk.js";
 import { AgentError } from "./errors.js";
-import { enforcePolicy } from "./policy.js";
+import { enforcePolicy, RECALL_TOOL } from "./policy.js";
+import { memorySection, recallServer, type Recall } from "./recall.js";
 
 /**
  * Silverback — the planner. A single-use, read-only agent: it reads the goal,
@@ -17,6 +18,9 @@ export interface PlanRequest {
   cwd: string;
   goal: string;
   repoMap?: string;
+  /** What the project's memory says about this goal, and the recall tool to look up more. */
+  memory?: string;
+  recall?: Recall;
   defaultGates: string[];
   maxNodes: number;
   /** Problems found in the previous attempt, when this is a retry. */
@@ -56,7 +60,8 @@ export const NODE_RULES = `- Each work node is one coherent change that can be v
 - goal: the agent that implements a node sees only its goal, its files and the repository, never this conversation. Write each goal so that agent makes no judgment calls: name the exact files, functions and behavior; the interfaces it must provide to or use from other nodes; the existing code to follow ("validate like parseArgs in src/cli.ts"); and what it must leave alone.
 - acceptance: two to five checks per work node that an agent can run without a person: a command with its expected result ("npm test -- slug passes", "node dist/cli.js greet --upper Ann prints HELLO, ANN"), or a behavior and exactly how to observe it. Cover the main case and at least one failure or edge case. Never "verify it works" or "check manually".
 - Carry every requirement and constraint of the goal into the node goals unchanged. Never relax one, add an exception to it, or add work the goal rules out (for example, a test that uses something the goal says nothing may use).
-- gates: leave commands and review null to use the project defaults; set them only when a node needs something else.`;
+- gates: leave commands and review null to use the project defaults; set them only when a node needs something else.
+- Work out from their configuration (a tsconfig's include, a test pattern, a linted folder) which files a node writes its gate commands never look at. When the repository has a command that checks those files and works in a fresh checkout as it is, set the node's commands to the defaults plus that one (commands replaces the defaults). When there is none, do not invent one: name the unchecked files in risks, or, when you return only nodes, in the node's goal.`;
 
 export const SILVERBACK_SYSTEM_PROMPT = `You are Silverback, the planner of Mandrill, a code-change pipeline.
 
@@ -84,6 +89,7 @@ export function buildPlanPrompt(req: PlanRequest): string {
     "",
   ];
   if (req.repoMap) parts.push("<repository_map>", req.repoMap, "</repository_map>", "");
+  parts.push(...memorySection(req.memory));
   if (req.feedback) {
     parts.push(
       "Your previous plan is below, with changes to make to it. Apply them and return the complete revised plan; keep what they do not ask to change:",
@@ -142,7 +148,7 @@ export function questionsPrompt(purpose: "plan" | "do"): string {
       : " Leave the brief empty.";
   return `You are Silverback, the planner of Mandrill, a code-change pipeline. ${before}, you interview the user.
 
-Explore first: read as much of the repository as you need to understand where the work lands. Never ask what the code can tell you (where something is, how it is done today); find it. Ask only the questions whose answers would change ${changes} and that only the user can answer: scope (what is in and out), behavior in cases the task leaves open, interfaces and names other code will depend on, constraints (compatibility, dependencies allowed, performance, cost), and how the result should be checked. Always ask about choices that are hard to undo: deleting data, a public interface or config others will use, a new dependency. Each question is one short sentence. When the likely answers are a few, give them as 2 to 4 short options the user can pick, e.g. "Should --upper apply to the name or the whole greeting?" with options "the name only" and "the whole greeting"; give no options when the answer must be written freely. Ask at most five, the most important first.
+Explore first: read as much of the repository as you need to understand where the work lands. Never ask what the code or the project memory can tell you (where something is, how it is done today, what was decided before); find it. Ask only the questions whose answers would change ${changes} and that only the user can answer: scope (what is in and out), behavior in cases the task leaves open, interfaces and names other code will depend on, constraints (compatibility, dependencies allowed, performance, cost), and how the result should be checked. Always ask about choices that are hard to undo: deleting data, a public interface or config others will use, a new dependency. Each question is one short sentence. When the likely answers are a few, give them as 2 to 4 short options the user can pick, e.g. "Should --upper apply to the name or the whole greeting?" with options "the name only" and "the whole greeting"; give no options when the answer must be written freely. Ask at most five, the most important first.
 
 The task may already carry the user's answers to earlier questions. Then ask only follow-ups the answers opened, never a question again. If the task and the code settle everything that matters, ask nothing.${brief}
 
@@ -159,11 +165,11 @@ export type QuestionsRunner = (req: Omit<PlanRequest, "maxNodes" | "defaultGates
 
 /** Silverback's interview: what it needs to know before it plans. */
 export const silverbackQuestions: QuestionsRunner = async (req) => {
-  const policy = enforcePolicy(new WriteGuard(req.cwd, []), { allowWrites: false }, []);
+  const policy = enforcePolicy(new WriteGuard(req.cwd, []), { allowWrites: false, recallTool: !!req.recall }, []);
   const { $schema: _ignored, ...schema } = z.toJSONSchema(QuestionsOutputSchema) as Record<string, unknown>;
   const result = await runQuery(
     "silverback",
-    ["<goal>", req.goal, "</goal>", "", ...(req.repoMap ? ["<repository_map>", req.repoMap, "</repository_map>", ""] : []), "Ask your questions."].join("\n"),
+    ["<goal>", req.goal, "</goal>", "", ...(req.repoMap ? ["<repository_map>", req.repoMap, "</repository_map>", ""] : []), ...memorySection(req.memory), "Ask your questions."].join("\n"),
     {
       cwd: req.cwd,
       model: req.model,
@@ -171,7 +177,8 @@ export const silverbackQuestions: QuestionsRunner = async (req) => {
       maxTurns: req.maxTurns,
       systemPrompt: questionsPrompt(req.purpose ?? "plan"),
       tools: ["Read", "Grep", "Glob"],
-      allowedTools: ["Read", "Grep", "Glob"],
+      allowedTools: ["Read", "Grep", "Glob", ...(req.recall ? [RECALL_TOOL] : [])],
+      ...(req.recall ? { mcpServers: recallServer(req.recall) } : {}),
       permissionMode: "dontAsk",
       hooks: policy.hooks,
       settingSources: [],
@@ -185,7 +192,7 @@ export const silverbackQuestions: QuestionsRunner = async (req) => {
 };
 
 export const silverback: PlanRunner = async (req) => {
-  const policy = enforcePolicy(new WriteGuard(req.cwd, []), { allowWrites: false }, []);
+  const policy = enforcePolicy(new WriteGuard(req.cwd, []), { allowWrites: false, recallTool: !!req.recall }, []);
   const result = await runQuery(
     "silverback",
     buildPlanPrompt(req),
@@ -196,7 +203,8 @@ export const silverback: PlanRunner = async (req) => {
       maxTurns: req.maxTurns,
       systemPrompt: SILVERBACK_SYSTEM_PROMPT,
       tools: ["Read", "Grep", "Glob"],
-      allowedTools: ["Read", "Grep", "Glob"],
+      allowedTools: ["Read", "Grep", "Glob", ...(req.recall ? [RECALL_TOOL] : [])],
+      ...(req.recall ? { mcpServers: recallServer(req.recall) } : {}),
       permissionMode: "dontAsk",
       hooks: policy.hooks,
       settingSources: [],

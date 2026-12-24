@@ -15,6 +15,9 @@ export interface CollectedDiff {
   files: string[];
 }
 
+/** Chimp's notes and the kept agents are committed with the project but are no part of a change under review. */
+const NOT_MEMORY = ["--", ".", ":(exclude).mandrill/memory", ":(exclude).mandrill/agents"];
+
 export class DiffError extends Error {}
 
 function git(cwd: string, args: string[], okCodes: number[] = [0]): string {
@@ -76,7 +79,7 @@ export function collectDiff(cwd: string, source: DiffSource): CollectedDiff {
         break;
       }
       const only = source.paths ? new Set(source.paths) : null;
-      const pathspec = source.paths ? ["--", ...source.paths.map((p) => `:(literal)${p}`)] : [];
+      const pathspec = source.paths ? ["--", ...source.paths.map((p) => `:(literal)${p}`)] : NOT_MEMORY;
       text = git(cwd, ["diff", "HEAD", "--no-color", "--no-ext-diff", ...pathspec]);
       if (source.includeUntracked) {
         const untracked = git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"])
@@ -91,11 +94,11 @@ export function collectDiff(cwd: string, source: DiffSource): CollectedDiff {
       break;
     }
     case "staged":
-      text = git(cwd, ["diff", "--cached", "--no-color", "--no-ext-diff"]);
+      text = git(cwd, ["diff", "--cached", "--no-color", "--no-ext-diff", ...NOT_MEMORY]);
       label = "staged changes";
       break;
     case "base":
-      text = git(cwd, ["diff", `${source.ref}...HEAD`, "--no-color", "--no-ext-diff"]);
+      text = git(cwd, ["diff", `${source.ref}...HEAD`, "--no-color", "--no-ext-diff", ...NOT_MEMORY]);
       label = `${source.ref}...HEAD`;
       break;
     case "patch":

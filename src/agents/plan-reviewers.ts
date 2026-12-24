@@ -20,6 +20,8 @@ export interface PlanReviewRequest {
   goal: string;
   plan: PlanOutput;
   repoMap?: string;
+  /** The gates of a node that sets none of its own. */
+  defaultGates: string[];
   model: string;
   effort: (typeof EFFORT_LEVELS)[number];
   maxTurns: number;
@@ -66,7 +68,8 @@ Hold the plan against the repository; read the files to check, never assume:
 - References: the files, functions and patterns named in node goals and reads exist and contain what the plan says. A path or function that does not exist (and is not created by a node) is blocking.
 - Each node can be started from its goal alone, by an agent that never saw the conversation: it says which files to change and what behavior to produce. A node so vague the agent would not know where to begin is blocking.
 - writes cover every file the node's goal changes, including its tests; parallel nodes do not write the same files; dependsOn holds every node whose result is used.
-- acceptance checks can actually be run here: the commands exist in this repository (package scripts, binaries) and the expected results are concrete.`;
+- acceptance checks can actually be run here: the commands exist in this repository (package scripts, binaries) and the expected results are concrete.
+- Gates see what is written: for each file a node writes, one of the node's gate commands (the project default gates when its commands are null) looks at it, by that command's own configuration (a tsconfig's include, a test pattern, a linted folder). Code no command looks at is blocking, unless risks names those files as unchecked. The fix is a command of this repository that checks them in a fresh checkout as it is, or, when there is none, that risk.`;
 
 async function review(agent: PlanVerdict["agent"], systemPrompt: string, req: PlanReviewRequest): Promise<{ verdict: PlanVerdict; costUsd: number }> {
   const policy = enforcePolicy(new WriteGuard(req.cwd, []), { allowWrites: false }, []);
@@ -79,6 +82,10 @@ async function review(agent: PlanVerdict["agent"], systemPrompt: string, req: Pl
       "</goal>",
       "",
       ...(req.repoMap ? ["<repository_map>", req.repoMap, "</repository_map>", ""] : []),
+      "<project_default_gates>",
+      ...(req.defaultGates.length ? req.defaultGates : ["(none)"]),
+      "</project_default_gates>",
+      "",
       "<plan>",
       JSON.stringify(req.plan, null, 2),
       "</plan>",

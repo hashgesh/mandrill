@@ -3,9 +3,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // runQuery is the only code that talks to the Agent SDK; fake the SDK's stream.
 let messages: unknown[] = [];
 let throwAfter: Error | null = null;
+let lastOptions: Record<string, unknown> = {};
+/** What each call in turn does; when used up, `messages` and `throwAfter` apply. */
+let script: { messages?: unknown[]; error?: string }[] = [];
+const waits: number[] = [];
+let onWait: () => void = () => {};
+vi.mock("node:timers/promises", () => ({
+  setTimeout: async (ms: number, _v: unknown, o: { signal?: AbortSignal }) => {
+    waits.push(ms);
+    onWait();
+    o.signal?.throwIfAborted();
+  },
+}));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
-  query: () =>
+  createSdkMcpServer: (o: unknown) => o,
+  query: (q: { options: Record<string, unknown> }) =>
     (async function* () {
+      lastOptions = q.options;
+      const step = script.shift();
+      if (step) {
+        for (const m of step.messages ?? []) yield m;
+        if (step.error) throw new Error(step.error);
+        return;
+      }
       for (const m of messages) yield m;
       if (throwAfter) throw throwAfter;
     })(),
@@ -31,6 +51,9 @@ const result = (extra: Record<string, unknown> = {}) => ({
 afterEach(() => {
   messages = [];
   throwAfter = null;
+  script = [];
+  waits.length = 0;
+  onWait = () => {};
   configureLedger(null);
 });
 
@@ -56,6 +79,19 @@ describe("runQuery", () => {
     ]);
   });
 
+  it("keeps the account's MCP connectors out of agents, and records which crew agent ran", async () => {
+    const sink = memorySink();
+    configureLedger(sink);
+    messages = [result()];
+    await runQuery("capuchin", "p", { model: "m" }, undefined, "colobus-css");
+    expect(lastOptions.strictMcpConfig).toBe(true);
+    expect(sink.entries[0]).toMatchObject({ agent: "capuchin", as: "colobus-css" });
+  });
+
+  it("always loads Mandrill's own tools, since agents have no tool search to find them with", () => {
+    expect(sdk.mandrillServer([])).toEqual({ mandrill: { name: "mandrill", tools: [], alwaysLoad: true } });
+  });
+
   it("records and throws when the run does not succeed", async () => {
     const sink = memorySink();
     configureLedger(sink);
@@ -67,15 +103,53 @@ describe("runQuery", () => {
   it("records a stream that breaks or ends without a result", async () => {
     const sink = memorySink();
     configureLedger(sink);
-    throwAfter = new Error("connection reset");
-    await expect(runQuery("gibbon", "p", { model: "m" })).rejects.toThrow("Gibbon failed: connection reset");
+    throwAfter = new Error("stream broke");
+    await expect(runQuery("gibbon", "p", { model: "m" })).rejects.toThrow("Gibbon failed: stream broke");
     throwAfter = null;
     messages = [];
     await expect(runQuery("tarsier", "p", { model: "m" })).rejects.toThrow("Tarsier finished without a result.");
     expect(sink.entries.map((e) => e.type === "agent" && [e.agent, e.ok, e.error])).toEqual([
-      ["gibbon", false, "connection reset"],
+      ["gibbon", false, "stream broke"],
       ["tarsier", false, "no result"],
     ]);
+  });
+});
+
+describe("a broken connection", () => {
+  // As seen live: Howler's call failed this way and took a finished node with it.
+  const ssl = "Claude Code returned an error result: API Error: Unable to connect to API: SSL certificate verification failed (UNABLE_TO_VERIFY_LEAF_SIGNATURE).";
+  const toolUse = (name: string) => ({ type: "assistant", message: { content: [{ type: "tool_use", name, input: {} }] } });
+
+  it("is tried again; every try is in the ledger and the lost one is in the cost", async () => {
+    const sink = memorySink();
+    configureLedger(sink);
+    script = [{ messages: [toolUse("Read"), result({ is_error: true, total_cost_usd: 0.3 })], error: ssl }, { messages: [result()] }];
+    const r = await runQuery("howler", "p", { model: "m" });
+    expect(r.total_cost_usd).toBeCloseTo(0.42);
+    expect(waits).toEqual([5_000]);
+    expect(sink.entries.map((e) => e.type === "agent" && e.ok)).toEqual([false, true]);
+  });
+
+  it("is given up on after two more tries", async () => {
+    throwAfter = new Error(ssl);
+    await expect(runQuery("howler", "p", { model: "m" })).rejects.toThrow("Howler failed: Claude Code returned");
+    expect(waits).toEqual([5_000, 20_000]);
+  });
+
+  it("is not tried again once the agent has edited files, nor are other failures", async () => {
+    script = [{ messages: [toolUse("Edit")], error: ssl }, { messages: [result()] }];
+    await expect(runQuery("capuchin", "p", { model: "m" })).rejects.toThrow("Unable to connect");
+    script = [{ error: "You've hit your usage limit" }, { messages: [result()] }];
+    await expect(runQuery("howler", "p", { model: "m" })).rejects.toThrow("usage limit");
+    expect(waits).toEqual([]);
+  });
+
+  it("stops waiting when the run is cancelled", async () => {
+    const stop = new AbortController();
+    onWait = () => stop.abort();
+    script = [{ error: ssl }, { messages: [result()] }];
+    await expect(runQuery("howler", "p", { model: "m" }, stop.signal)).rejects.toThrow("Unable to connect");
+    expect(script).toHaveLength(1);
   });
 });
 

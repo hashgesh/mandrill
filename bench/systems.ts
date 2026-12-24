@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { gibbon, type ExploreRunner } from "../src/agents/gibbon.js";
+import { mandrill, mandrillRescue, type RescueRunner, type StaffRunner } from "../src/agents/mandrill.js";
 import { howler, type ReviewRunner } from "../src/agents/howler.js";
 import { runQuery } from "../src/agents/sdk.js";
 import { silverback, type PlanRunner } from "../src/agents/silverback.js";
@@ -26,11 +27,14 @@ export interface MandrillAgents {
   reviewer: ReviewRunner;
   explorer: ExploreRunner;
   command: CommandRunner;
+  /** Mandrill's staffing; `--config '{"crew":{"enabled":false}}'` measures without it. */
+  staffer?: StaffRunner;
+  rescuer?: RescueRunner;
   /** Only used with `index: true`. */
   summarizer?: SummarizeRunner;
 }
 
-const realAgents: MandrillAgents = { planner: silverback, worker: runWorker, reviewer: howler, explorer: gibbon, command: runCommandGate, summarizer: tarsier };
+const realAgents: MandrillAgents = { planner: silverback, worker: runWorker, reviewer: howler, explorer: gibbon, command: runCommandGate, staffer: mandrill, rescuer: mandrillRescue, summarizer: tarsier };
 
 export interface MandrillSystemOptions {
   /** Merged over the bench's config (model, the task's gates), e.g. {"review": {"model": "…"}}. */
@@ -57,7 +61,7 @@ export function mandrillSystem(agents: MandrillAgents = realAgents, opts: Mandri
   return {
     name: "mandrill",
     description:
-      "Mandrill plan + run: Silverback plans a graph, Troop schedules it deterministically, Capuchin works each node in its own worktree under a writes contract, gates (the task's commands, then Howler) check it, Macaque repairs; no agent has a shell.",
+      "Mandrill plan + run: Silverback plans a graph, Mandrill writes an agent for each work node, Troop schedules it deterministically, the agents work each node in its own worktree under a writes contract, gates (the task's commands, then Howler) check it, Macaque repairs; no agent has a shell.",
     async run({ task, dir, model, signal, log }) {
       const paths = mandrillPaths(dir);
       initProject(paths);
@@ -84,10 +88,10 @@ export function mandrillSystem(agents: MandrillAgents = realAgents, opts: Mandri
         return { notes: `${indexed}do ${record.status}, ${record.attempts.length} attempt(s)` };
       }
 
-      const graph = await withCtx({ command: "plan" }, () => runPlan(paths, config, agents.planner, { goal: task.goal, signal, onEvent: log }));
+      const graph = await withCtx({ command: "plan" }, () => runPlan(paths, config, agents.planner, { goal: task.goal, staffer: agents.staffer, signal, onEvent: log }));
       log(`plan ${graph.id}: ${graph.nodes.length} node(s)`);
       const { state, branch, graph: final } = await withCtx({ command: "run" }, () =>
-        runGraph(paths, config, graph, { worker: agents.worker, reviewer: agents.reviewer, explorer: agents.explorer, command: agents.command }, { signal, onEvent: log }),
+        runGraph(paths, config, graph, { worker: agents.worker, reviewer: agents.reviewer, explorer: agents.explorer, staffer: agents.staffer, rescuer: agents.rescuer, command: agents.command }, { signal, onEvent: log }),
       );
       git(dir, "checkout", "-q", branch);
       const sum = summarize(state);

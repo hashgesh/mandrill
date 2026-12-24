@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { ReviewRunner } from "../src/agents/howler.js";
+import { buildReviewPrompt, type ReviewRequest, type ReviewRunner } from "../src/agents/howler.js";
 import { buildPlanPrompt, questionsPrompt, type PlanRequest, type PlanRunner } from "../src/agents/silverback.js";
 import type { WorkerRequest, WorkerRunner } from "../src/agents/worker.js";
 import { ConfigSchema, type MandrillConfig } from "../src/core/config.js";
@@ -11,6 +11,7 @@ import { runGraph } from "../src/graph/execute.js";
 import { headCommit, worktreesRoot } from "../src/graph/git.js";
 import { PlanError, planQuestions, runPlan } from "../src/graph/plan.js";
 import type { PlanReviewer } from "../src/agents/plan-reviewers.js";
+import { openPoints } from "../src/graph/open.js";
 import { renderPlan, renderPlanMarkdown, renderState } from "../src/graph/render.js";
 import { validateGraph, waves, writesMayOverlap, type Graph, type GraphState, type PlanVerdict, type TaskNode } from "../src/graph/schema.js";
 import { GraphStoreError, graphDir, listGraphs, loadAnyPlan, loadGraph, loadState, savePlan } from "../src/graph/store.js";
@@ -503,6 +504,30 @@ describe("runGraph", () => {
     expect(existsSync(path.join(root, state.finalReview?.reportPath ?? ""))).toBe(true);
   });
 
+  it("gives the final review the passed commands and the agents' notes, and shows what did not block", async () => {
+    // As seen live: an agent noted that no check covered its file, the file was broken, and the run just said "Done".
+    const root = tempRepo();
+    const paths = mandrillPaths(root);
+    const g = graphOf([node("a", { gates: { commands: ["extra check"], review: null } })]);
+    const asked: ReviewRequest[] = [];
+    const worker = graphWorker({ a: put("src/a/a.ts", "a\n") });
+    const { graph, state } = await runGraph(paths, cfg(), g, {
+      worker: async (req) => {
+        const r = await worker(req);
+        return { ...r, output: { ...r.output, notes: "The type check does not cover\n\nthis file." } };
+      },
+      reviewer: async (req) => (asked.push(req), { output: { summary: "ok", findings: [{ severity: "minor" as const, category: "types", file: "src/a/a.ts", line: 1, title: "odd type", detail: "d", suggestion: null }] }, costUsd: 0, turns: 1, durationMs: 1 }),
+      command: passCommand,
+    });
+    expect(asked).toHaveLength(2);
+    for (const r of asked) expect(r.checks).toEqual(["extra check"]);
+    expect(asked[1]?.notes).toEqual(["a: The type check does not cover\n\nthis file."]);
+    expect(buildReviewPrompt(asked[1]!)).toMatch(/<passed_commands>\nextra check\n[^]*<agent_notes>\n- a: The type check/);
+    const text = renderState(graph, state, false, openPoints(paths, graph, state));
+    expect(text).toContain("Not blocking, worth a look:\n  - [Howler, minor] src/a/a.ts:1 odd type\n  - [a] The type check does not cover\n    this file.\n");
+    expect(renderState(graph, state, false)).not.toContain("worth a look");
+  });
+
   it("fixes a failed final review with a node added for its findings, then reviews again", async () => {
     const root = tempRepo();
     const paths = mandrillPaths(root);
@@ -747,6 +772,7 @@ describe("render", () => {
     const plan = renderPlan(g, false);
     expect(plan).toContain("Wave 1 (2 in parallel)");
     expect(plan).toContain("c ← a, b");
+    expect(renderPlan({ ...g, risks: ["nothing checks x.ts"] }, false)).toContain("Risks\n  - nothing checks x.ts");
     const s = stateOf(g);
     s.nodes.a = { ...freshNodeState(), status: "passed", commit: "abcdef1234567", costUsd: 0.1 };
     s.nodes.b = { ...freshNodeState(), status: "failed", reason: "gates failed", costUsd: 0.2 };

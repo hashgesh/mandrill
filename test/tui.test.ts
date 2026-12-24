@@ -362,6 +362,18 @@ describe("shortPhase and activeAgents", () => {
     expect(activeAgents({})).toEqual([]);
   });
 
+  it("names crew agents too, at work, repairing or running a gate, each with colours", async () => {
+    const { stopsOf } = await import("../src/tui/graph.js");
+    expect(shortPhase("colobus-css is repairing (attempt 1 of 2)")).toBe("colobus-css repairing 1/2");
+    expect(activeAgents({ a: "colobus-css is working", b: "tamarin-db-2 runs gate: npm test", c: "Mandrill is staffing its nodes", d: "setup: npm-check working" })).toEqual([
+      "Mandrill",
+      "colobus-css",
+      "tamarin-db-2",
+    ]);
+    for (const c of stopsOf("colobus-css").flat()) expect(c >= 0 && c <= 255).toBe(true);
+    expect(stopsOf("colobus-css")).not.toEqual(stopsOf("tamarin-db-2"));
+  });
+
   it("gives every agent a gradient of its own", async () => {
     const { AGENT_STOPS, AGENTS } = await import("../src/tui/graph.js");
     const { gradient } = await import("../src/tui/banner.js");
@@ -379,6 +391,13 @@ describe("shortPhase and activeAgents", () => {
     expect(agentsIn("Silverback is fixing what the reviewers found…")).toEqual(["Silverback"]);
     expect(agentsIn("Orangutan: okay: covers the goal")).toBeNull();
     expect(agentsIn("This is a plain output line")).toBeNull();
+  });
+});
+
+describe("/memory", () => {
+  it("shows the project memory, or searches it", () => {
+    expect(parseInput("/memory", "plan", null)).toEqual({ kind: "cli", args: ["memory"] });
+    expect(parseInput("/memory rate limit", "plan", null)).toEqual({ kind: "cli", args: ["memory", "rate limit"] });
   });
 });
 

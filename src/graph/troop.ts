@@ -1,5 +1,6 @@
 import { applyExpansion, type ExpansionLimits } from "./expand.js";
-import { writesMayOverlap, type Graph, type GraphState, type NodeState, type TaskNode } from "./schema.js";
+import { mergeCrew, reassign } from "./crew.js";
+import { writesMayOverlap, type AgentSpec, type Crew, type Graph, type GraphState, type NodeState, type TaskNode } from "./schema.js";
 
 /**
  * Troop — the scheduler. Deterministic, no LLM: it starts every node whose
@@ -20,7 +21,9 @@ export interface NodeOutcome {
   commit: string | null;
   costUsd: number;
   /** From explore nodes: the work they found is needed. */
-  expansion?: { nodes: TaskNode[]; findings: string };
+  expansion?: { nodes: TaskNode[]; findings: string; crew?: Crew };
+  /** The agent Mandrill gave the node after it got stuck, in place of the one assigned. */
+  agent?: AgentSpec;
 }
 
 /** `graph()` returns the graph as it is right now; it grows as explore nodes finish. */
@@ -119,6 +122,10 @@ export async function runTroop(graph: Graph, initial: GraphState, opts: TroopOpt
           costUsd: 0,
         };
       }
+      if (outcome.agent) {
+        current = { ...current, crew: reassign(current.crew, n.id, outcome.agent).crew };
+        opts.onGraphChange?.(current);
+      }
       if (outcome.status === "passed" && outcome.expansion) {
         const res = applyExpansion(
           current,
@@ -130,7 +137,8 @@ export async function runTroop(graph: Graph, initial: GraphState, opts: TroopOpt
         if (res.problems.length) {
           outcome = { ...outcome, status: "failed", reason: `Rejected the explored work: ${res.problems.join(" ")}` };
         } else {
-          current = res.graph;
+          const { crew } = outcome.expansion;
+          current = crew ? { ...res.graph, crew: mergeCrew(res.graph.crew, crew) } : res.graph;
           byId = new Map(current.nodes.map((m) => [m.id, m]));
           for (const id of outcome.expansion.nodes.map((m) => m.id)) state.nodes[id] = freshNodeState();
           opts.onGraphChange?.(current);

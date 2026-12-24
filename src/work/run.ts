@@ -3,20 +3,22 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import picomatch from "picomatch";
-import { buildWorkPrompt, CAPUCHIN_SYSTEM_PROMPT, type WorkBrief } from "../agents/capuchin.js";
+import { buildWorkPrompt, CAPUCHIN_SYSTEM_PROMPT, withExpertise, type WorkBrief } from "../agents/capuchin.js";
 import type { ReviewRunner } from "../agents/howler.js";
 import { buildRepairPrompt, MACAQUE_SYSTEM_PROMPT } from "../agents/macaque.js";
 import type { WorkerRole, WorkerRunner } from "../agents/worker.js";
 import type { MandrillConfig } from "../core/config.js";
 import { isStatePath, type MandrillPaths } from "../core/paths.js";
+import type { AgentSpec } from "../graph/schema.js";
 import { record as recordEvent, withCtx } from "../obs/ledger.js";
 import { buildRepoMap } from "../index/map.js";
 import { IndexStoreError, loadIndex } from "../index/store.js";
+import { memoryAccess } from "../memory/access.js";
 import { collectDiff } from "../review/diff.js";
 import { ReviewInputError, runReview } from "../review/review.js";
 import { compileContext } from "./context.js";
 import { WriteGuard } from "./contract.js";
-import { describeFailures, type CommandRunner, type GateResult } from "./gates.js";
+import { describeFailures, formatCommand, type CommandRunner, type GateResult } from "./gates.js";
 
 /**
  * `mandrill do`: one work node, run deterministically. No LLM decides what
@@ -53,6 +55,8 @@ export interface RunRecord {
   reason: string | null;
   node: { kind: "work"; goal: string; writes: string[]; commands: string[]; review: boolean; maxRepairs: number };
   model: string;
+  /** The crew agent that did the work and its repairs; absent = Capuchin and Macaque. */
+  crewAgent?: string;
   attempts: Attempt[];
   /** Files the agents changed (not counting changes present before the run). */
   files: string[];
@@ -74,6 +78,8 @@ export interface WorkAgents {
 
 export interface WorkOptions {
   goal: string;
+  /** The specialist Mandrill assigned: its expertise, model and effort for the work and its repairs. */
+  agent?: AgentSpec;
   writes?: string[];
   commands?: string[];
   review?: boolean;
@@ -188,7 +194,8 @@ async function runWorkInner(
   const commands = opts.commands ?? config.work.gates;
   const review = opts.review ?? config.work.review;
   const maxRepairs = opts.maxRepairs ?? config.work.maxRepairs;
-  const model = config.work.model ?? config.model;
+  const model = opts.agent?.model ?? config.work.model ?? config.model;
+  const nameOf = (role: WorkerRole) => opts.agent?.name ?? (role === "capuchin" ? "Capuchin" : "Macaque");
   const guard = new WriteGuard(paths.root, writes);
   const inContract = picomatch(writes, { dot: true });
 
@@ -203,6 +210,7 @@ async function runWorkInner(
     reason: null,
     node: { kind: "work", goal, writes, commands, review, maxRepairs },
     model,
+    ...(opts.agent ? { crewAgent: opts.agent.name } : {}),
     attempts: [],
     files: [],
     gateFiles: [],
@@ -241,12 +249,16 @@ async function runWorkInner(
   }
 
   const gateNames = [
+    ...config.work.format.map((c) => `format: ${c} (Mandrill runs it on the files you changed, before the gates; don't repair formatting by hand)`),
     ...commands.map((c) => `command: ${c} (must exit 0)`),
     ...(review ? [`review: Howler, no findings at or above ${config.review.failOn}`] : []),
   ];
   const gateRunLimit = commands.length ? config.work.agentGateRuns : 0;
   const contextFiles = compileContext(guard, opts.contextGlobs ?? [], { maxFileBytes: config.work.largeFileBytes, budgetBytes: config.work.contextBytes });
-  const brief: WorkBrief = { goal, writes, gates: gateNames, repoMap, contextFiles, gateRuns: gateRunLimit };
+  // A task bound to certain files gets the notes about them; an open one, the notes its words match.
+  const memory = memoryAccess(paths, config);
+  const globs = [...writes, ...(opts.contextGlobs ?? [])].filter((g) => g !== "**");
+  const brief: WorkBrief = { goal, writes, memory: memory?.related(globs.length ? { globs } : { query: goal }), gates: gateNames, repoMap, contextFiles, gateRuns: gateRunLimit };
 
   // Who changed what: agents' paths are checked and reviewed; gate commands' paths are only recorded.
   const agentFiles = new Set<string>();
@@ -271,6 +283,18 @@ async function runWorkInner(
     recordEvent({ type: "gate", gate: "contract", passed: violations.length === 0, violations: violations.length });
     if (violations.length > 0) return gates;
 
+    const toFormat = attempt.changed.filter((f) => lstatSync(path.join(paths.root, f), { throwIfNoEntry: false })?.isFile());
+    for (const template of toFormat.length ? config.work.format : []) {
+      if (opts.signal?.aborted) return gates;
+      opts.onEvent?.(`format: ${template}`);
+      const snap = snapshotDirty(paths.root);
+      const res = await agents.command(formatCommand(template, toFormat), paths.root, config.work.gateTimeoutSec * 1000, opts.signal);
+      for (const f of changedBetween(snap, snapshotDirty(paths.root))) gateFiles.add(f);
+      syncFiles();
+      // Not a gate: whether the files are good enough is for the gates to say.
+      if (!res.passed) opts.onEvent?.(`warning: format command ${res.timedOut ? "timed out" : `exited with ${res.exitCode}`}: ${res.outputTail.trim().slice(-300)}`);
+    }
+
     for (const command of commands) {
       if (opts.signal?.aborted) return gates;
       opts.onEvent?.(`gate: ${command}`);
@@ -290,6 +314,8 @@ async function runWorkInner(
         outcome = await runReview(paths, config, agents.reviewer, {
           source: { kind: "worktree", includeUntracked: true, paths: [...agentFiles] },
           goal,
+          checks: commands,
+          notes: attempt.notes ? [attempt.notes] : [],
           signal: opts.signal,
         });
       } catch (err) {
@@ -322,16 +348,17 @@ async function runWorkInner(
   };
 
   const runAgent = async (role: WorkerRole, prompt: string, systemPrompt: string): Promise<Attempt> => {
-    opts.onEvent?.(role === "capuchin" ? "Capuchin is working…" : `Macaque is repairing (attempt ${record.attempts.length} of ${maxRepairs})…`);
+    opts.onEvent?.(role === "capuchin" ? `${nameOf(role)} is working…` : `${nameOf(role)} is repairing (attempt ${record.attempts.length} of ${maxRepairs})…`);
     const snap = snapshotDirty(paths.root);
     const run = await agents.worker({
       role,
+      ...(opts.agent ? { as: opts.agent.name } : {}),
       cwd: paths.root,
-      systemPrompt,
+      systemPrompt: withExpertise(systemPrompt, opts.agent),
       prompt,
       guard,
       model,
-      effort: config.work.effort,
+      effort: opts.agent?.effort ?? config.work.effort,
       maxTurns: config.work.maxTurns,
       largeFileBytes: config.work.largeFileBytes,
       maxRangeLines: config.work.maxRangeLines,
@@ -340,7 +367,7 @@ async function runWorkInner(
             commands,
             limit: gateRunLimit,
             run: async (command) => {
-              opts.onEvent?.(`${role === "capuchin" ? "Capuchin" : "Macaque"} runs gate: ${command}`);
+              opts.onEvent?.(`${nameOf(role)} runs gate: ${command}`);
               const before = snapshotDirty(paths.root);
               const res = await agents.command(command, paths.root, config.work.gateTimeoutSec * 1000, opts.signal);
               const after = snapshotDirty(paths.root);
@@ -353,6 +380,7 @@ async function runWorkInner(
             },
           }
         : undefined,
+      recall: memory?.recall,
       signal: opts.signal,
     });
     record.costUsd += run.costUsd;
@@ -381,7 +409,7 @@ async function runWorkInner(
     for (;;) {
       if (opts.signal?.aborted) return finish("cancelled", "Interrupted.");
       if (attempt.changed.length === 0) {
-        return finish("failed", `${attempt.agent === "capuchin" ? "Capuchin" : "Macaque"} made no changes.`);
+        return finish("failed", `${nameOf(attempt.agent)} made no changes.`);
       }
       attempt.gates = await evaluateGates(attempt);
       save();

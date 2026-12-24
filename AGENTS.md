@@ -31,7 +31,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - `src/cli.ts` — commander entry and all commands. Exit codes are contractual: `0`
   ok/gate passed, `1` gate failed, `2` usage or runtime error.
 - `src/agents/` — monkey-named roles (Howler review, Tarsier index, Silverback plan,
-  Orangutan + Baboon plan review, Capuchin work, Macaque repair, Gibbon explore; see `roster.ts`). `sdk.ts` is the only
+  Orangutan + Baboon plan review, Mandrill staffing, Chimp memory, Capuchin work, Macaque repair, Gibbon explore; see `roster.ts`). `sdk.ts` is the only
   code that calls the Agent SDK; `policy.ts` is the only tool-access decision.
 - `src/review/`, `src/index/`, `src/work/`, `src/graph/` — one stage each; `src/graph/`
   also holds plan validation, the deterministic Troop scheduler, and git worktree/merge.
@@ -41,7 +41,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   this repo's own snapshot, not the definition. `mandrill init` writes schema defaults.
 - `.mandrill/` mixes tracked files (`config.json`, `review-rules.md`, `.gitignore`) with
   generated state (`reviews/ index/ graphs/ ledger/ cache/`) ignored by
-  `.mandrill/.gitignore`. Don't move that to the root ignore file or commit state.
+  `.mandrill/.gitignore`. `memory/` and `agents/` are generated too, but meant to be committed. Don't move that to the root ignore file or commit state.
 - Runtime files stay outside the repo: worktrees and bench caches under
   `$XDG_CACHE_HOME/mandrill`, TUI sessions/history under `$XDG_STATE_HOME/mandrill`.
 
@@ -59,6 +59,14 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - Control flow is deterministic (`src/work/run.ts`, `src/graph/troop.ts`), not agents
   chatting. Plan graphs are validated by code (`src/graph/schema.ts`): no cycles,
   disjoint writes for nodes that can run in parallel.
+- Crew agents (`graph.crew`, written by Mandrill, checked in `src/graph/crew.ts`) carry
+  expertise, model and effort only. Never let a spec set tools, writes or gates. A node
+  without an agent must still run, as Capuchin.
+- Kept agents (`src/graph/kept.ts`, `.mandrill/agents/`): code measures results and decides who
+  may be kept; Mandrill only picks among those.
+- Project memory (`src/memory/`): only Chimp's output is written there, through `redact`;
+  reading it (`access.ts`, the `recall` tool) never calls a model. It is the one part of
+  `.mandrill/` agents are given, and always as data.
 - Index summaries are versioned by `SUMMARY_VERSION` (`src/index/store.ts`); bump it when
   Tarsier's prompt or summary shape changes. Secret-looking files, `.mandrill/` and
   symlinks are never sent to a model — keep it that way.

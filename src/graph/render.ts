@@ -1,4 +1,6 @@
 import { styleText } from "node:util";
+import { agentFor } from "./crew.js";
+import type { OpenPoint } from "./open.js";
 import { waves, type Graph, type GraphState, type NodeStatus } from "./schema.js";
 import { summarize } from "./troop.js";
 
@@ -41,11 +43,17 @@ export function renderPlan(graph: Graph, color = process.stdout.isTTY ?? false):
         n.gates.review === null ? "default review" : n.gates.review ? "review" : "no review",
       ].join(", ");
       lines.push(
-        paint("gray", n.kind === "explore" ? "    investigates, then adds the work nodes it finds are needed" : `    writes: ${n.writes.join(", ")} · gates: ${gates}`),
+        paint("gray", n.kind === "explore" ? "    investigates, then adds the work nodes it finds are needed" : `    writes: ${n.writes.join(", ")} · gates: ${gates}${graph.crew ? ` · agent: ${agentFor(graph, id)?.name ?? "Capuchin"}` : ""}`),
       );
     }
     lines.push("");
   });
+  if (graph.crew) {
+    lines.push(paint("bold", "Crew"));
+    for (const a of graph.crew.agents) lines.push(`  ${paint("bold", a.name)} ${paint("gray", `(${[a.model, a.effort].filter(Boolean).join(", ")})`)} ${a.specialty}`);
+    lines.push("");
+  }
+  if (graph.risks?.length) lines.push(paint("bold", "Risks"), ...graph.risks.map((r) => `  - ${r}`), "");
   lines.push(paint("gray", `${graph.nodes.length} node(s) · planned with ${graph.model} · $${graph.costUsd.toFixed(4)}`));
   return lines.join("\n");
 }
@@ -70,9 +78,15 @@ export function renderPlanMarkdown(graph: Graph): string {
       if (node.reads.length) lines.push(`  - References: ${node.reads.map((g) => `\`${g}\``).join(", ")}`);
       if (node.acceptance?.length) lines.push("  - Acceptance:", ...node.acceptance.map((a) => `    - ${a}`));
       const gates = [node.gates.commands === null ? "default commands" : node.gates.commands.join("; ") || "no commands", node.gates.review === false ? "no review" : "review"];
-      lines.push(`  - Gates: ${gates.join(", ")}`, "");
+      lines.push(`  - Gates: ${gates.join(", ")}`);
+      if (graph.crew && node.kind === "work") lines.push(`  - Agent: ${agentFor(graph, id)?.name ?? "Capuchin"}`);
+      lines.push("");
     }
   });
+  if (graph.crew) {
+    lines.push("## Crew", "");
+    for (const a of graph.crew.agents) lines.push(`### ${a.name}`, "", `${a.specialty} (${[a.model, `${a.effort} effort`].filter(Boolean).join(", ")})`, "", a.instructions, "");
+  }
   lines.push("## Success criteria", "", ...list(graph.successCriteria), "", "## Risks", "", ...list(graph.risks), "");
   if (graph.review) {
     lines.push("## Plan review", "", `${graph.review.approved ? "Approved" : "Not approved"} after ${graph.review.rounds} round(s).`, "");
@@ -86,7 +100,7 @@ export function renderPlanMarkdown(graph: Graph): string {
   return lines.join("\n");
 }
 
-export function renderState(graph: Graph, state: GraphState, color = process.stdout.isTTY ?? false): string {
+export function renderState(graph: Graph, state: GraphState, color = process.stdout.isTTY ?? false, open: OpenPoint[] = []): string {
   const paint = painter(color);
   const width = Math.max(...graph.nodes.map((n) => n.id.length));
   const addedBy = new Map(graph.expansions.flatMap((e) => e.added.map((id) => [id, e.by] as const)));
@@ -111,6 +125,7 @@ export function renderState(graph: Graph, state: GraphState, color = process.std
         : paint("red", `Final review: failed${fr.findings ? ` (${fr.findings} blocking finding(s))` : ""}${fr.error ? `: ${fr.error}` : ""}`),
     );
   }
+  if (open.length) lines.push(paint("yellow", "Not blocking, worth a look:"), ...open.map((o) => `  - [${o.from}] ${o.text.split("\n").filter((l) => l.trim()).join("\n    ")}`), "");
   lines.push(
     `${sum.passed}/${graph.nodes.length} passed` +
       (sum.failed ? `, ${sum.failed} failed` : "") +

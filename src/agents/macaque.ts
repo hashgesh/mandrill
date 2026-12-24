@@ -1,3 +1,4 @@
+import { memorySection } from "./recall.js";
 import { gateRunsNote, type WorkBrief } from "./capuchin.js";
 
 /**
@@ -51,6 +52,7 @@ export function buildRepairPrompt(brief: RepairBrief): string {
     "",
     ...gateRunsNote(brief.gateRuns),
     ...(brief.repoMap ? ["<repository_map>", brief.repoMap, "</repository_map>", ""] : []),
+    ...memorySection(brief.memory),
     "Fix the failures.",
   ].join("\n");
 }

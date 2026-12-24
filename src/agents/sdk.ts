@@ -1,7 +1,8 @@
 import path from "node:path";
-import { query, type ModelInfo, type Options, type SDKResultMessage, type SDKResultSuccess } from "@anthropic-ai/claude-agent-sdk";
-// In-process tools (worker.ts run_gates) are built here too, so the SDK is imported in one place.
-export { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
+import { setTimeout as wait } from "node:timers/promises";
+import { createSdkMcpServer, query, type ModelInfo, type Options, type SDKResultMessage, type SDKResultSuccess } from "@anthropic-ai/claude-agent-sdk";
+// In-process tools (run_gates, recall) are built with this too, so the SDK is imported in one place.
+export { tool } from "@anthropic-ai/claude-agent-sdk";
 import { record, type AgentName, type Usage } from "../obs/ledger.js";
 import { linkedAbortController } from "./abort.js";
 import { AgentError } from "./errors.js";
@@ -16,6 +17,8 @@ import { AgentError } from "./errors.js";
 const DISPLAY: Record<AgentName, string> = {
   howler: "Howler",
   tarsier: "Tarsier",
+  chimp: "Chimp",
+  mandrill: "Mandrill",
   silverback: "Silverback",
   orangutan: "Orangutan",
   baboon: "Baboon",
@@ -24,6 +27,11 @@ const DISPLAY: Record<AgentName, string> = {
   macaque: "Macaque",
   team: "Team lead",
 };
+
+/** Mandrill's in-process tools as MCP servers. alwaysLoad: else they may wait behind tool search, which no agent has. */
+export const mandrillServer = (tools: NonNullable<Parameters<typeof createSdkMcpServer>[0]["tools"]>) => ({
+  mandrill: createSdkMcpServer({ name: "mandrill", tools, alwaysLoad: true }),
+});
 
 let toolSink: ((line: string) => void) | null = null;
 
@@ -81,22 +89,62 @@ export async function supportedModels(cwd: string): Promise<ModelInfo[]> {
   }
 }
 
-export async function runQuery(
+/** Waits before each new try of a call the connection broke. */
+const RETRY_WAITS_MS = [5_000, 20_000];
+
+/** Connection failures only: a usage limit, a refusal or a bad request would fail the same way again. */
+const CONNECTION_FAILED =
+  /unable to connect to API|connection (error|reset|refused|closed|timed out)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed/i;
+
+/**
+ * Runs one agent. A call the connection broke is made again, unless the agent had started to
+ * change files: a fresh session would not know what the broken one left half done.
+ */
+export async function runQuery(...args: Parameters<typeof queryOnce>): Promise<SDKResultSuccess> {
+  const signal = args[3];
+  let lostUsd = 0;
+  for (let n = 0; ; n++) {
+    const { result, failure, wrote, name } = await queryOnce(...args);
+    if (!failure) return { ...result, total_cost_usd: result.total_cost_usd + lostUsd };
+    const ms = RETRY_WAITS_MS[n];
+    if (ms === undefined || wrote || signal?.aborted || !CONNECTION_FAILED.test(failure.reason)) throw failure.error;
+    lostUsd += failure.costUsd;
+    toolSink?.(`${name} › connection failed, trying again in ${ms / 1000}s`);
+    await wait(ms, undefined, { signal }).catch(() => {
+      throw failure.error; // cancelled while waiting
+    });
+  }
+}
+
+type Tried = { name: string; wrote: boolean } & (
+  | { result: SDKResultSuccess; failure?: undefined }
+  | { result?: undefined; failure: { error: AgentError; reason: string; costUsd: number } }
+);
+
+async function queryOnce(
   agent: AgentName,
   prompt: string,
   options: Options & { model: string },
   signal?: AbortSignal,
-): Promise<SDKResultSuccess> {
+  /** The crew agent this call runs as; shown and recorded beside the role. */
+  as?: string,
+): Promise<Tried> {
+  const name = as ?? DISPLAY[agent];
   const { controller: abortController, dispose } = linkedAbortController(signal);
   const started = Date.now();
   let result: SDKResultMessage | undefined;
   let error: string | undefined;
+  let wrote = false;
   try {
-    for await (const message of query({ prompt, options: { ...options, abortController } })) {
+    // strictMcpConfig: without it the account's claude.ai connectors (Gmail, …) load into every agent, tens of thousands of tokens each.
+    for await (const message of query({ prompt, options: { ...options, strictMcpConfig: true, abortController } })) {
       if (message.type === "result") result = message;
-      else if (message.type === "assistant" && toolSink)
-        for (const block of message.message.content)
-          if (block.type === "tool_use") toolSink(`${DISPLAY[agent]} › ${toolLine(block.name, block.input as Record<string, unknown>, options.cwd)}`);
+      else if (message.type === "assistant")
+        for (const block of message.message?.content ?? []) {
+          if (block.type !== "tool_use") continue;
+          if (block.name === "Edit" || block.name === "Write") wrote = true;
+          toolSink?.(`${name} › ${toolLine(block.name, block.input as Record<string, unknown>, options.cwd)}`);
+        }
     }
   } catch (err) {
     error = (err as Error).message;
@@ -108,6 +156,7 @@ export async function runQuery(
   record({
     type: "agent",
     agent,
+    ...(as ? { as } : {}),
     model: options.model,
     ok,
     ...(ok ? {} : { error: error ?? (result ? result.subtype : "no result") }),
@@ -117,8 +166,10 @@ export async function runQuery(
     usage: usageOf(result),
   });
 
-  if (error) throw new AgentError(`${DISPLAY[agent]} failed: ${error}`);
-  if (!result) throw new AgentError(`${DISPLAY[agent]} finished without a result.`);
-  if (result.subtype !== "success" || result.is_error) throw new AgentError(`${DISPLAY[agent]} failed (${result.subtype}).`);
-  return result;
+  const failed = (message: string, reason = ""): Tried => ({ name, wrote, failure: { error: new AgentError(message), reason, costUsd: result?.total_cost_usd ?? 0 } });
+  if (error) return failed(`${name} failed: ${error}`, error);
+  if (!result) return failed(`${name} finished without a result.`);
+  if (result.subtype !== "success") return failed(`${name} failed (${result.subtype}).`);
+  if (result.is_error) return failed(`${name} failed (${result.subtype}).`, result.result);
+  return { name, wrote, result };
 }

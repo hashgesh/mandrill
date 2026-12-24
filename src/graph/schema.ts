@@ -52,6 +52,23 @@ export const PlanReviewSchema = z.object({
 });
 export type PlanReview = z.infer<typeof PlanReviewSchema>;
 
+/**
+ * An agent Mandrill wrote: expertise for one kind of work, added to the worker's own rules. It holds no
+ * tools, writes or gates on purpose; those come from the policy, the node and the config.
+ */
+export const AgentSpecSchema = z.object({
+  name: z.string().regex(/^[a-z]+(?:-[a-z0-9]+)+$/).max(40).describe("A primate and the specialty, kebab-case, e.g. colobus-migrations"),
+  specialty: z.string().min(1).max(200).describe("One line: the kind of work this agent is for"),
+  instructions: z.string().min(1).max(6000).describe("The expertise: traps, invariants, code to follow, how such work is verified here"),
+  model: z.string().nullable().describe("One of the allowed models, or null for the project's default"),
+  effort: z.enum(["low", "medium", "high", "xhigh"]).describe("How hard the agent thinks, by the difficulty of the work"),
+});
+export type AgentSpec = z.infer<typeof AgentSpecSchema>;
+
+export const AssignmentSchema = z.object({ node: z.string().describe("Node id"), agent: z.string().describe("Agent name") });
+export const CrewSchema = z.object({ agents: z.array(AgentSpecSchema), assignments: z.array(AssignmentSchema) });
+export type Crew = z.infer<typeof CrewSchema>;
+
 export const ExpansionSchema = z.object({
   by: z.string(), // the explore node
   at: z.string(),
@@ -74,6 +91,8 @@ export const GraphSchema = z.object({
   model: z.string(),
   costUsd: z.number(),
   nodes: z.array(TaskNodeSchema),
+  /** The agents Mandrill wrote for the work nodes; a node without one is Capuchin's. */
+  crew: CrewSchema.optional(),
   /** Nodes added while running, by explore nodes. */
   expansions: z.array(ExpansionSchema).default([]),
 });

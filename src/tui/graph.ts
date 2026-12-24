@@ -69,19 +69,20 @@ const rankOf = (color: string) => (color.startsWith(FLOW) ? LINE_RANK[FLOW]! : L
  */
 export function shortPhase(text: string): string {
   if (text === "gate: Howler review") return "Howler reviewing";
-  const gateRun = /^(\w+) runs gate: (.+)$/.exec(text);
+  const gateRun = /^([\w-]+) runs gate: (.+)$/.exec(text);
   if (gateRun) return `${gateRun[1]} → ${gateRun[2]}`;
   const gate = /^gate: (.+)$/.exec(text);
   if (gate) return `gate ${gate[1]}`;
-  const agent = /^(\w+) is (\S+)(?: (?:its \w+|the whole plan))?(?: \(attempt (\d+) of (\d+)\))?$/.exec(text);
+  const agent = /^([\w-]+) is (\S+)(?: (?:its \w+|the whole plan))?(?: \(attempt (\d+) of (\d+)\))?$/.exec(text);
   if (agent) return `${agent[1]} ${agent[2]}${agent[3] ? ` ${agent[3]}/${agent[4]}` : ""}`;
   return text;
 }
 
-export const AGENTS = ["Silverback", "Orangutan", "Baboon", "Gibbon", "Capuchin", "Macaque", "Howler", "Tarsier"];
+export const AGENTS = ["Mandrill", "Silverback", "Orangutan", "Baboon", "Gibbon", "Capuchin", "Macaque", "Howler", "Tarsier", "Chimp"];
 
 /** Each agent's own gradient, from its animal's colours (RGB stops), wherever it is shown at work. */
 export const AGENT_STOPS: Record<string, [number, number, number][]> = {
+  Mandrill: [[45, 95, 215], [235, 75, 75]], // the blue ridges to the red nose
   Silverback: [[150, 150, 165], [235, 237, 245]], // charcoal to the silver back
   Orangutan: [[200, 70, 20], [250, 165, 60]], // deep russet to orange fur
   Baboon: [[190, 150, 40], [245, 215, 110]], // olive gold to tan
@@ -90,11 +91,27 @@ export const AGENT_STOPS: Record<string, [number, number, number][]> = {
   Macaque: [[225, 60, 85], [250, 160, 170]], // the red face to pink
   Howler: [[170, 50, 190], [240, 140, 230]], // its call, purple to magenta
   Tarsier: [[20, 140, 150], [120, 225, 215]], // deep teal to its glowing eyes
+  Chimp: [[95, 85, 80], [215, 180, 155]], // black fur to a bare face
 };
 
-/** The agents named in what the running nodes are doing, e.g. ["Capuchin", "Howler"]. */
+/** An agent's gradient; a crew agent, which has no animal here, gets a hue from its name. */
+export function stopsOf(name: string): [number, number, number][] {
+  const own = AGENT_STOPS[name];
+  if (own) return own;
+  const hue = [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 0);
+  // HSL to RGB, one channel at a time.
+  const rgb = (l: number) => [0, 8, 4].map((n) => {
+    const k = (n + hue / 30) % 12;
+    return Math.round(255 * (l - 0.7 * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  }) as [number, number, number];
+  return [rgb(0.45), rgb(0.75)];
+}
+
+/** The agents named in what the running nodes are doing, crew agents last, e.g. ["Howler", "colobus-migrations"]. */
 export function activeAgents(phases: Record<string, string>): string[] {
-  return AGENTS.filter((n) => Object.values(phases).some((p) => shortPhase(p).startsWith(n)));
+  const shorts = Object.values(phases).map(shortPhase);
+  const crew = shorts.flatMap((p) => /^([a-z]+(?:-[a-z0-9]+)+) (?:working|repairing|→)/.exec(p)?.[1] ?? []);
+  return [...AGENTS.filter((n) => shorts.some((p) => p.startsWith(n))), ...new Set(crew)];
 }
 
 /**
@@ -182,7 +199,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
   // A running node's colours: its agent's gradient, dark and light ends; cyan while no agent is named.
   const tone = (id: string, light: boolean): string => {
     const agent = agentOf(id);
-    return agent ? gradient(light ? 1 : 0, AGENT_STOPS[agent]) : light ? "cyanBright" : "cyan";
+    return agent ? gradient(light ? 1 : 0, stopsOf(agent)) : light ? "cyanBright" : "cyan";
   };
 
   // Edge colour from the node it leads to: flowing into a running node, done, failed, or not started.
@@ -258,7 +275,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
     // The running box is heavy and breathes along its agent's gradient.
     const agent = agentOf(id);
     const pulse = Math.abs(((frame % 20) / 10) - 1); // 1 → 0 → 1 over 20 frames
-    const border = !running ? STYLE[st] : agent ? gradient(pulse, AGENT_STOPS[agent]) : Math.floor(frame / 5) % 2 ? "cyanBright" : "cyan";
+    const border = !running ? STYLE[st] : agent ? gradient(pulse, stopsOf(agent)) : Math.floor(frame / 5) % 2 ? "cyanBright" : "cyan";
     const [tl, h, tr, v, bl, br, tee] = running ? ["┏", "━", "┓", "┃", "┗", "┛", "┳"] : ["╭", "─", "╮", "│", "╰", "╯", "┬"];
     put(r, x, tl + h.repeat(boxW - 2) + tr, border);
     for (const [dr, text, color, b] of [

@@ -351,6 +351,41 @@ describe("run_gates", () => {
   });
 });
 
+describe("work.format", () => {
+  // A real command: upper-cases the files it is given.
+  const upper = `node -e 'const fs=require("fs");for(const f of process.argv.slice(1))fs.writeFileSync(f,fs.readFileSync(f,"utf8").toUpperCase())' -- {files}`;
+
+  it("formats only the files the agent changed, before the gates, whatever their names", async () => {
+    const { root, config } = setup({ format: [upper], gates: ["grep -q CHANGED app.ts"], review: false });
+    const odd = "it's $(touch pwned) x.ts";
+    const worker = fakeWorker([(req) => { write("app.ts", "changed\n")(req); write(odd, "odd\n")(req); }]);
+    run(root, "commit", "-q", "--allow-empty", "-m", "x");
+    writeFileSync(path.join(root, "other.ts"), "other\n");
+    const { record } = await runWork(mandrillPaths(root), config, { worker, reviewer: fakeReviewer([]), command: runCommandGate }, { goal: "g", allowDirty: true });
+    expect(record).toMatchObject({ status: "passed", gateFiles: [] });
+    expect(record.attempts).toHaveLength(1);
+    expect(readFileSync(path.join(root, odd), "utf8")).toBe("ODD\n");
+    expect(readFileSync(path.join(root, "other.ts"), "utf8")).toBe("other\n");
+    expect(dirtyPaths(root).some((f) => f.includes("pwned") && f !== odd)).toBe(false);
+  });
+
+  it("leaves a failing formatter to the gates, and skips it when files were only deleted", async () => {
+    const { root, config } = setup({ format: ["false {files}"], review: false });
+    const events: string[] = [];
+    const agents = (step: Step) => ({ worker: fakeWorker([step]), reviewer: fakeReviewer([]), command: runCommandGate });
+    const go = (step: Step) => runWork(mandrillPaths(root), config, agents(step), { goal: "g", allowDirty: true, onEvent: (e) => events.push(e) });
+    expect((await go(write("app.ts", "x\n"))).record.status).toBe("passed");
+    expect(events.join("\n")).toContain("warning: format command exited with 1");
+    events.length = 0;
+    expect((await go((req) => void run(req.cwd, "rm", "-qf", "app.ts"))).record.status).toBe("passed");
+    expect(events.join("\n")).not.toContain("format");
+  });
+
+  it("refuses a formatter that would run on the whole repository", () => {
+    expect(ConfigSchema.safeParse({ work: { format: ["npx prettier --write ."] } }).success).toBe(false);
+  });
+});
+
 describe("runWork", () => {
   it("lets the worker run the command gates when configured, keeping their output out of its changes", async () => {
     const { root, config } = setup({ gates: ["npm test"], agentGateRuns: 1 });

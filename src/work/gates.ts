@@ -98,6 +98,12 @@ export function makeCommandRunner(graceMs = KILL_GRACE_MS): CommandRunner {
 
 export const runCommandGate: CommandRunner = makeCommandRunner();
 
+/** A format command with {files} filled in; the names come from an agent, so they are quoted and never read as options. */
+export function formatCommand(template: string, files: string[]): string {
+  const quote = (f: string) => (process.platform === "win32" ? `"./${f}"` : `'./${f.replaceAll("'", `'\\''`)}'`);
+  return template.replaceAll("{files}", () => files.map(quote).join(" "));
+}
+
 /** Text a repair agent gets for each failed gate. */
 export function describeFailures(gates: GateResult[]): string {
   const parts: string[] = [];

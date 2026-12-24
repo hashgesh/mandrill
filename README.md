@@ -40,6 +40,9 @@ order (the writes contract, each `-g` command, then Howler), and Macaque repairs
 failures up to `work.maxRepairs` times. It needs a clean working tree (or
 `--allow-dirty`), leaves the result uncommitted, and records every step in
 `.mandrill/graphs/<run>/run.json`. Exit codes: `0` passed, `1` gates failed, `2` error.
+`work.format` holds formatter commands, e.g. `["npx prettier --write --ignore-unknown {files}"]`:
+Mandrill runs them on the files the agent changed, before the gates, so formatting
+does not cost a repair.
 Agents have no shell; a single tool policy, enforced on every call, limits reads
 to the repository (no secrets, no `.git/`) and writes to the `-w` contract.
 With `work.agentGateRuns` above 0, Capuchin and Macaque get one more tool,
@@ -76,6 +79,26 @@ and reviews again, `run.finalRepairs` times (default 1). If the review still fai
 the branch is left intact, the run exits 1, and `mandrill run <plan>` tries again.
 A node's own review never blocks it on a finding in a file outside its writes: no
 repair there could reach it, and the final review sees the whole change.
+That review also gets the commands that passed and the agents' notes, to look where no
+command did; notes and findings that did not block are listed when the run ends.
+
+Once the plan is reviewed, Mandrill, the advisor agent, gives each work node an
+agent: it writes specialists for the kinds of work in the plan (expertise, effort,
+and a model from `crew.models`, by default none but the project's) and you approve
+them with the plan. The specialist does its node and its repairs. It gets expertise
+only: the tool policy, the writes contract and the gates are the same for every
+agent. Nodes an explore node adds are staffed the same way while the plan runs. If
+Mandrill fails to staff a node, or with `crew.enabled` false, Capuchin and Macaque
+do the work.
+
+When a node still fails after its repairs, Mandrill looks at what went wrong. If a
+different agent would help, the node is tried again from a clean copy with one
+(`crew.rescues`, default once); if not, the node fails with the diagnosis. After a run
+that passed, Mandrill chooses which of its agents the project keeps, in
+`.mandrill/agents/` (up to `crew.maxKept`, meant to be committed): only agents whose
+every node passed are offered, their results are measured from the run records, and
+later plans are staffed from them first. An agent that starts failing can be retired.
+`mandrill agents` lists them with their results.
 
 When part of the work can only be known later (which callers to migrate, which
 functions an earlier node chose to write), Silverback adds an *explore* node.
@@ -86,6 +109,16 @@ onto the graph. Nodes that depended on the explore node also wait for the new on
 
 Use `run.setup` (e.g. `["npm ci"]`) or `run.shareDirs`
 (e.g. `["node_modules"]`) so gate commands work in fresh worktrees.
+
+After every `mandrill do` and `mandrill run`, passed or failed, Chimp records the
+work in the project memory, `.mandrill/memory/`: a note (what was done and why,
+decisions, what did not work, what is open) and `PROJECT.md`, one page on where the
+project stands. Commit it to share it; it is public where the repository is.
+Later work starts from it: Silverback and Mandrill get the page, the open plans,
+newer commits and related notes, workers get the notes on their files, and all of
+them can search it with the `recall` tool. Reading is code, not a model call, and a
+note whose files have changed since says so. `mandrill memory [words]` shows it to
+you. `memory.enabled` false turns it off.
 
 Every agent call, gate and run is appended to a ledger, `.mandrill/ledger/<YYYY-MM>.jsonl`,
 tagged with the command, run, plan and node it belongs to. `mandrill stats` reads it:

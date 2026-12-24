@@ -1,19 +1,25 @@
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import picomatch from "picomatch";
 import type { ExploreRunner } from "../agents/gibbon.js";
+import type { RescueRunner, StaffRunner } from "../agents/mandrill.js";
 import type { MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { buildRepoMap } from "../index/map.js";
+import { memoryAccess } from "../memory/access.js";
+import { attemptsOf } from "../memory/remember.js";
 import { record, withCtx } from "../obs/ledger.js";
 import { IndexStoreError, loadIndex } from "../index/store.js";
 import type { Finding } from "../review/findings.js";
 import { runReview } from "../review/review.js";
-import { dirtyPaths, runWork, type WorkAgents } from "../work/run.js";
+import { dirtyPaths, runWork, type RunRecord, type WorkAgents } from "../work/run.js";
 import { addWorktree, branchExists, deleteBranch, git, headCommit, identityArgs, removeWorktree, removeWorktreesOf, revParse, worktreesRoot } from "./git.js";
 import { applyExpansion, nodeDepth, type ExpansionLimits } from "./expand.js";
+import { agentFor, reassign, staffNodes, tidyAgent } from "./crew.js";
+import { agentNotes } from "./open.js";
+import { keptForStaffing } from "./kept.js";
 import { describeDefaultGates } from "./plan.js";
-import { validateGraph, type Graph, type GraphState, type TaskNode } from "./schema.js";
+import { validateGraph, type AgentSpec, type Crew, type Graph, type GraphState, type TaskNode } from "./schema.js";
 import { graphDir, GraphStoreError, loadState, saveGraph, saveState } from "./store.js";
 import { freshNodeState, resetForRun, runTroop, summarize, type NodeExecutor, type NodeOutcome } from "./troop.js";
 
@@ -40,9 +46,11 @@ export interface GraphRunResult {
   graph: Graph;
 }
 
-/** Work agents, plus Gibbon for explore nodes. */
+/** Work agents, plus Gibbon for explore nodes and Mandrill for the nodes they add and for stuck ones. */
 export interface GraphAgents extends WorkAgents {
   explorer?: ExploreRunner;
+  staffer?: StaffRunner;
+  rescuer?: RescueRunner;
 }
 
 export function expansionLimits(config: MandrillConfig): ExpansionLimits {
@@ -65,6 +73,9 @@ function firstLine(s: string): string {
   const line = s.split("\n")[0] ?? "";
   return line.length > 72 ? `${line.slice(0, 69)}...` : line;
 }
+
+/** Whether a worker (not its reviewer) used up its turns: the one way of dying that another agent may avoid. */
+const ranOut = (message: string | null): boolean => /^(?!Howler ).*error_max_turns/.test(message ?? "");
 
 /** Serializes merges into the plan branch. */
 function mutex() {
@@ -265,6 +276,26 @@ export async function runGraph(
       const check = applyExpansion(live(), node.id, run.output.nodes, { findings: run.output.findings, costUsd, at: "" }, limits);
       attempts.push({ findings: run.output.findings, nodes: run.output.nodes, problems: check.problems });
       if (check.problems.length === 0) {
+        let staffed: Awaited<ReturnType<typeof staffNodes>>;
+        try {
+          staffed = await staffNodes(config, agents.staffer, {
+            cwd: dir,
+            goal: current.goal,
+            nodes: run.output.nodes,
+            known: live().crew,
+            kept: keptForStaffing(paths),
+            repoMap: base.repoMap,
+            recall: memoryAccess(paths, config)?.recall,
+            event: "Mandrill is staffing its nodes…",
+            signal,
+            onEvent: nodeLog,
+          });
+        } catch (err) {
+          const message = (err as Error).message;
+          save({ status: "cancelled", error: message });
+          return { status: "cancelled", reason: message, runRecord: relRecord, commit: null, costUsd };
+        }
+        costUsd += staffed.costUsd;
         save({ status: "passed" });
         const n = run.output.nodes.length;
         return {
@@ -273,7 +304,7 @@ export async function runGraph(
           runRecord: relRecord,
           commit: null,
           costUsd,
-          expansion: { nodes: run.output.nodes, findings: run.output.findings },
+          expansion: { nodes: run.output.nodes, findings: run.output.findings, crew: staffed.crew },
         };
       }
       previousErrors = check.problems;
@@ -311,7 +342,47 @@ export async function runGraph(
       return outcome;
     });
 
-  const executeNode: NodeExecutor = async (node, signal, live) => {
+  /** Agents given to stuck nodes that Troop has not put into the graph yet, so two at once never share a name. */
+  const rescued: AgentSpec[] = [];
+  const nameRescued = (crew: Crew | undefined, nodeId: string, agent: AgentSpec): AgentSpec => {
+    const known = [...(crew?.agents ?? []), ...rescued.filter((r) => !crew?.agents.some((a) => a.name === r.name))];
+    const named = reassign({ agents: known, assignments: [] }, nodeId, agent).agent;
+    rescued.push(named);
+    return named;
+  };
+
+  /** Mandrill's view of a node whose repairs ran out: why, and an agent to try it with once more, if one would help. */
+  const rescue = async (node: TaskNode, dir: string, goal: string, agent: AgentSpec | undefined, failed: RunRecord, live: () => Graph, signal: AbortSignal, nodeLog: (e: string) => void) => {
+    const last = failed.attempts.at(-1);
+    // Only what an agent did wrong: a gate that could not run would fail the next one too.
+    if (!agents.rescuer || !config.crew.enabled || failed.status !== "failed" || (last && !ranOut(failed.reason) && last.changed.length > 0 && last.gates.every((g) => g.passed))) return null;
+    nodeLog("Mandrill is rethinking its agent…");
+    try {
+      const { output, costUsd } = await agents.rescuer({
+        cwd: dir,
+        goal,
+        node,
+        agent,
+        reason: failed.reason ?? "",
+        attempts: JSON.stringify(attemptsOf(failed), null, 1).slice(0, 60_000),
+        models: config.crew.models,
+        recall: memoryAccess(paths, config)?.recall,
+        model: config.crew.model ?? config.model,
+        effort: config.crew.effort,
+        maxTurns: config.crew.maxTurns,
+        signal,
+      });
+      nodeLog(`Mandrill: ${output.diagnosis}`);
+      return { diagnosis: output.diagnosis, costUsd, agent: output.agent && nameRescued(live().crew, node.id, tidyAgent(output.agent, config.crew.models)) };
+    } catch (err) {
+      nodeLog(`warning: no advice from Mandrill: ${(err as Error).message}`);
+      return null;
+    }
+  };
+
+  const executeNode: NodeExecutor = (node, signal, live) => tryNode(node, signal, live, agentFor(live(), node.id), config.crew.rescues);
+
+  const tryNode = async (node: TaskNode, signal: AbortSignal, live: () => Graph, agent: AgentSpec | undefined, rescues: number): Promise<NodeOutcome> => {
     const dir = path.join(wtRoot, node.id);
     const nodeBranch = `${branch}--${node.id}`;
     const recordPath = path.join(graphDir(paths, graph.id), "nodes", node.id, "run.json");
@@ -359,8 +430,10 @@ export async function runGraph(
       if (!res.passed) return fail("failed", `Setup command "${cmd}" ${res.timedOut ? "timed out" : `exited with ${res.exitCode}`}.`, 0, null);
     }
 
+    const goal = nodeGoal(live(), node);
     const { record } = await runWork({ ...paths, root: dir }, config, agents, {
-      goal: nodeGoal(live(), node),
+      goal,
+      agent,
       writes: node.writes,
       commands: node.gates.commands ?? undefined,
       review: node.gates.review ?? undefined,
@@ -370,10 +443,30 @@ export async function runGraph(
       contextGlobs: node.reads,
       signal,
       onEvent: nodeLog,
+    }).catch((err: Error) => {
+      if (signal.aborted || !ranOut(err.message)) throw err;
+      const record = JSON.parse(readFileSync(recordPath, "utf8")) as RunRecord;
+      record.status = "failed"; // the agent's own failure, not a broken run
+      writeFileSync(recordPath, JSON.stringify(record, null, 2) + "\n");
+      return { record };
     });
 
     if (record.status !== "passed") {
-      return fail(record.status === "cancelled" ? "cancelled" : "failed", record.reason, record.costUsd, relRecord);
+      const help = rescues > 0 ? await rescue(node, dir, goal, agent, record, live, signal, nodeLog) : null;
+      const spent = record.costUsd + (help?.costUsd ?? 0);
+      if (signal.aborted) return fail("cancelled", "Interrupted.", spent, relRecord);
+      if (help?.agent) {
+        const again = help.agent;
+        nodeLog(`trying again with ${again.name}`);
+        let n = 1;
+        while (existsSync(path.join(path.dirname(recordPath), `run-${n}.json`))) n++;
+        renameSync(recordPath, path.join(path.dirname(recordPath), `run-${n}.json`)); // the next try writes run.json
+        const next = await tryNode(node, signal, live, again, rescues - 1).catch((err: Error) =>
+          fail(signal.aborted ? "cancelled" : "failed", err.message, 0, null),
+        );
+        return { ...next, agent: next.agent ?? again, costUsd: next.costUsd + spent };
+      }
+      return fail(record.status === "cancelled" ? "cancelled" : "failed", [record.reason, help?.diagnosis].filter(Boolean).join(" Mandrill: ") || null, spent, relRecord);
     }
 
     const identity = identityArgs(dir);
@@ -444,6 +537,8 @@ export async function runGraph(
         const outcome = await runReview({ ...paths, root: integration }, config, agents.reviewer, {
           source: { kind: "base", ref: state.baseCommit },
           goal: finalGraph.goal,
+          checks: [...new Set(finalGraph.nodes.flatMap((n) => (n.kind === "work" ? (n.gates.commands ?? config.work.gates) : [])))],
+          notes: agentNotes(paths, finalGraph, state).map((n) => `${n.from}: ${n.text}`),
           signal: opts.signal,
         });
         if (outcome.kind === "reviewed") blocking = outcome.report.gate.blocking;

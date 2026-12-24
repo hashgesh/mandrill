@@ -2,9 +2,10 @@ import { z } from "zod";
 import type { EFFORT_LEVELS } from "../core/config.js";
 import type { WriteGuard } from "../work/contract.js";
 import type { CommandGateResult } from "../work/gates.js";
-import { createSdkMcpServer, runQuery, tool } from "./sdk.js";
+import { mandrillServer, runQuery, tool } from "./sdk.js";
 import { AgentError } from "./errors.js";
 import { enforcePolicy } from "./policy.js";
+import { recallTool, type Recall } from "./recall.js";
 
 /**
  * Shared runtime for the agents that change code: Capuchin (work) and Macaque
@@ -18,6 +19,8 @@ export type WorkerRole = "capuchin" | "macaque";
 
 export interface WorkerRequest {
   role: WorkerRole;
+  /** The crew agent doing this work, when Mandrill assigned one. */
+  as?: string;
   cwd: string;
   systemPrompt: string;
   prompt: string;
@@ -30,6 +33,8 @@ export interface WorkerRequest {
   maxRangeLines?: number;
   /** The run_gates tool; absent = the agent cannot run gates. */
   gateRuns?: GateRuns;
+  /** The recall tool; absent = no project memory. */
+  recall?: Recall;
   signal?: AbortSignal;
 }
 
@@ -64,7 +69,7 @@ export function gateRunHandler(g: GateRuns): () => Promise<{ text: string; isErr
 export const WorkerOutputSchema = z.object({
   summary: z.string().describe("What you changed and why, in a few sentences"),
   filesChanged: z.array(z.string()).describe("Repository-relative paths you created or modified"),
-  notes: z.string().nullable().describe("Anything left undone, assumptions made, or risks; null if none"),
+  notes: z.string().nullable().describe("Anything left undone, assumptions made, or risks, such as a file no gate looks at; null if none. Not that you could not run the gates: Mandrill runs them"),
 });
 export type WorkerOutput = z.infer<typeof WorkerOutputSchema>;
 
@@ -91,24 +96,23 @@ export const runWorker: WorkerRunner = async (req) => {
   const denied: string[] = [];
   const policy = enforcePolicy(
     req.guard,
-    { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines, gateTool: !!req.gateRuns },
+    { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines, gateTool: !!req.gateRuns, recallTool: !!req.recall },
     denied,
   );
   const handler = req.gateRuns && gateRunHandler(req.gateRuns);
-  const mcpServers = handler
-    ? {
-        mandrill: createSdkMcpServer({
-          name: "mandrill",
-          tools: [
-            tool("run_gates", "Runs this task's gate commands in order, up to the first failure, and returns their output. Limited runs per session.", {}, async () => {
-              const r = await handler();
-              return { content: [{ type: "text", text: r.text }], isError: r.isError };
-            }),
-          ],
-        }),
-      }
-    : undefined;
-  const name = req.role === "capuchin" ? "Capuchin" : "Macaque";
+  const tools = [
+    ...(handler
+      ? [
+          tool("run_gates", "Runs this task's gate commands in order, up to the first failure, and returns their output. Limited runs per session.", {}, async () => {
+            const r = await handler();
+            return { content: [{ type: "text", text: r.text }], isError: r.isError };
+          }),
+        ]
+      : []),
+    ...(req.recall ? [recallTool(req.recall)] : []),
+  ];
+  const mcpServers = tools.length ? mandrillServer(tools) : undefined;
+  const name = req.as ?? (req.role === "capuchin" ? "Capuchin" : "Macaque");
 
   const result = await runQuery(
     req.role,
@@ -129,6 +133,7 @@ export const runWorker: WorkerRunner = async (req) => {
       outputFormat: { type: "json_schema", schema: workerJsonSchema() },
     },
     req.signal,
+    req.as,
   );
   const parsed = WorkerOutputSchema.safeParse(result.structured_output);
   if (!parsed.success) throw new AgentError(`${name} returned output that does not match the schema: ${parsed.error.message}`);

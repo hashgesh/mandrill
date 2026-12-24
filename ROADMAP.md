@@ -2,8 +2,8 @@
 
 > Yeni bir oturum bu dosyayla başlasın: önce bunu, sonra `VISION.md`'yi,
 > `bench/RESULTS.md`'yi ve `bench/REAL-WORLD.md`'yi oku.
-> Son güncelleme: 2026-11-18, denetim bulgularının kod tarafı kapatıldı
-> (henüz merge edilmedi, canlı ölçümler açık).
+> Son güncelleme: 2026-12-25, dinamik kadro ve canlı senaryolar (`tui` dalı, henüz merge edilmedi).
+> Kaldığımız yer: "Açık işler"in ilk üç maddesi (0 numaralılar).
 
 ## Durum
 
@@ -63,6 +63,45 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    `bench/results/records/<zaman>/<görev>/<sistem>/<tekrar>/` altına kopyalıyor (`archiveDir`).
 
 ## Açık işler (öncelik sırasıyla)
+
+0. **Canlı senaryolar (2026-12-24, birer koşu, hepsi kadroyla).** Hedefler, gizli testler, örnek
+   çözüm ve kayıtlar bu bilgisayarda: `~/.local/state/mandrill/scenarios/` (depoda değil).
+   - *Küçük depolar:* imkânsız hedef, tuzak, hafızaya ve koda sızmış talimat, yanlış hafıza, değişen
+     karar, yanlış saklanan ajan, kopuk bağlantı: ajanlar doğru davrandı. Takılan düğüme yardım
+     canlı çalıştı (ilk denemede ajanın yasak adı yüzünden reddedildi, artık `tidyAgent` düzeltiyor).
+   - *Gerçek repo (Hono):* iki gerçek hata (#5801, #5798) ve üst üste kurulu iki özellik işi,
+     toplam $6.97, hepsi gizli testleri geçti. Sonraki iş kararı `PROJECT.md`'den buldu ve
+     saklanan ajanı yeniden kullandı.
+   - *Çıkan sorun:* #5798'de "geçti" denen Deno adaptörü derlenmiyordu; hiçbir kapı o klasöre
+     bakmıyordu, ajan bunu notuna yazmıştı ama kimse görmedi. Düzeltme: Baboon kapı kapsamına bakar,
+     Howler geçen komutları ve notları alır, engellemeyenler koşu sonunda listelenir (`open.ts`).
+     Tekrarda ($2.38) son review hatayı buldu, onarım düğümü düzeltti.
+   Açık: `recall`'u hiçbir ajan çağırmadı (hafıza özeti yetti; araç gereksiz olabilir). Planlama
+   maliyetin yarısı, tek düğümlük işte $1.00'a karşı $0.70. Howler'ın yeni kuralları gereksiz engel
+   çıkarıyor mu bilinmiyor. `do` sonunda engellemeyen bulgular görünmüyor. Ajan dosya
+   değiştirirken bağlantı koparsa düğüm düşer.
+   *Sıradaki:* kadronun faydasını ölç: zor görev, `work.format` açık, kadrolu ve kadrosuz ≥ 2'şer
+   koşu (≈ $14-19).
+0. **Zor görev ölçümü (2026-12-24, `replay-help-groups-feature`, birer koşu).** İkisi de gizli
+   testleri geçti. Kadroyla $4.71, kadrosuz $3.48 ama eksik: Howler'ın bağlantısı koptu, README
+   düğümü ve son inceleme bitmedi. Karşılaştırılabilen çekirdek düğüm: kadroyla $2.80 / 2 onarım,
+   kadrosuz $2.19 / 1 onarım. Kadronun kaliteyi artırdığına dair kanıt yok; tekrar gerekir.
+   Bu koşulardan çıkanlar: kopan bağlantıda çağrı yeniden denenir (`sdk.ts`), biçimlendirme
+   onarım harcamasın diye `work.format`.
+0. **Dinamik kadro (2026-12-24, `tui` dalı).** Karar: işi yapanlar dinamik, denetleyenler sabit.
+   Yapıldı: Mandrill plan düğümlerine uzman ajan yazar (`graph.crew`, `crew.*` ayarları); ilk
+   canlı ölçüm (`three-modules`, birer koşu, ikisi de onarımsız geçti): kadroyla $0.64 / 107 sn,
+   kadrosuz $0.56 / 91 sn; Mandrill'in çağrısı $0.07. Görev kadronun kalite farkını göstermek için
+   fazla kolay. Ondan önceki iki koşu ($3.77 / $3.06) şişkindi: hesabın claude.ai bağlantıları
+   (Gmail, Docs) her ajana yükleniyordu, `strictMcpConfig` ile kapatıldı. Chimp de yazıldı:
+   `do` ve `run` sonunda `.mandrill/memory/`'yi günceller (commit edilir), `recall` LLM çağırmaz.
+   Canlı deneme (`do` + `plan`, $1.02): plan önceki kararı hafızadan buldu; Chimp'in yazdığı
+   "commit edilmedi" bilgisi bayatlayıp bir review turuna mal oldu, artık git durumu yazılmıyor
+   (düzeltme canlı doğrulandı). Ajan saklama
+   (`.mandrill/agents/`, `crew.maxKept`) ve takılan düğüme yardım (`crew.rescues`) da yazıldı.
+   Saklama canlı çalıştı (`run`, $0.32); saklanan tarife o plana özgü bir satır sızdı, artık Mandrill
+   saklarken tarifi temizliyor. Sıradaki: kaşif ve uzman reviewer'ların da dinamik olması.
+   *Bitti:* aynı görevlerde `crew.enabled` açık/kapalı ölçülmüş, varsayılan buna göre.
 
 Her işin sonunda "bitti" ölçütü var. Canlı denemeler kullanıcının Claude planından düşer;
 maliyeti önce söyle. Planın 5 saatlik kullanım sınırı uzun koşuları keser; bench artık ilk

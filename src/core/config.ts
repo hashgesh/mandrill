@@ -63,6 +63,11 @@ export const ConfigSchema = z.object({
       writes: z.array(z.string()).min(1).default(["**"]),
       /** Shell commands that must exit 0, e.g. ["npm test"]. Run in order, before the review gate. */
       gates: z.array(z.string()).default([]),
+      /**
+       * Commands run on the files an agent changed, before the gates, e.g. ["npx prettier --write --ignore-unknown {files}"].
+       * {files} is required: a formatter let loose on the repository would change files outside the writes contract.
+       */
+      format: z.array(z.string().includes("{files}", { error: "a format command must contain {files}" })).default([]),
       gateTimeoutSec: z.number().int().positive().default(900),
       /** Times Capuchin and Macaque may run the command gates themselves (run_gates tool), per agent session; 0 = no tool. */
       agentGateRuns: z.number().int().min(0).max(10).default(0),
@@ -85,6 +90,34 @@ export const ConfigSchema = z.object({
       mapBytes: z.number().int().positive().default(60_000),
       /** Orangutan + Baboon review rounds before a plan is offered; 0 offers it unreviewed. */
       reviewRounds: z.number().int().min(0).max(5).default(3),
+    })
+    .prefault({}),
+  /** Mandrill's staffing: a specialist agent for each work node of a plan. */
+  crew: z
+    .object({
+      /** false = Capuchin does every node. */
+      enabled: z.boolean().default(true),
+      /** Mandrill's own model. */
+      model: z.string().optional(),
+      effort: z.enum(EFFORT_LEVELS).default("high"),
+      maxTurns: z.number().int().positive().default(30),
+      /** Models Mandrill may give an agent instead of the work model; empty = none. */
+      models: z.array(z.string()).default([]),
+      /** Times a node whose repairs ran out is tried again with an agent Mandrill rethought; 0 = none. */
+      rescues: z.number().int().min(0).max(3).default(1),
+      /** Agents the project may keep for later plans; 0 = none. */
+      maxKept: z.number().int().min(0).max(50).default(12),
+    })
+    .prefault({}),
+  /** Chimp's project memory, .mandrill/memory/. */
+  memory: z
+    .object({
+      /** false = nothing is remembered, and agents are not given what was. */
+      enabled: z.boolean().default(true),
+      model: z.string().optional(),
+      effort: z.enum(EFFORT_LEVELS).default("low"),
+      /** Upper bound on the memory put into one prompt or returned by one recall. */
+      maxChars: z.number().int().positive().default(16_000),
     })
     .prefault({}),
   explore: z
