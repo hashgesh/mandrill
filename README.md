@@ -9,6 +9,7 @@ Powerful CLI companion for developers — automate · streamline · boost produc
 ```bash
 npm install && npm run build
 npx mandrill init                 # creates .mandrill/ (config.json, review-rules.md)
+npx mandrill describe             # Chimp reads the code and writes what the project is; add your own words after it
 npx mandrill index --dry-run      # what Tarsier would summarize (no model calls)
 npx mandrill index                # Tarsier summarizes new/changed files into .mandrill/index/
 npx mandrill review               # Howler reviews your uncommitted changes (uses the index map)
@@ -21,7 +22,8 @@ npx mandrill do "add input validation to parseConfig" -w "src/**" -w "test/**" -
 npx mandrill plan "add rate limiting to the API"   # Silverback plans a graph of nodes
 npx mandrill run --yes            # Troop runs the newest plan; result on branch mandrill/<plan>
 npx mandrill status [plan]        # plans, or one plan's node states
-npx mandrill                      # the TUI: live plan graph, a prompt with modes (shift+tab), /commands (/model picks the model), fast-do and !shell
+npx mandrill                      # the TUI: say what you want; live plan graph, /commands (/model picks the model), !shell, ctrl+o or /verbose for every tool call, /status for a panel with the setup, settings, usage and plan
+npx mandrill ask "how does the cache work?"        # Bonobo answers from the code, or names the command for the job
 npx mandrill -c                   # the TUI, continuing the last conversation here (/resume picks any)
 npx mandrill stats [--since 7d] [--plan <id>]      # cost, tokens, gate and repair rates
 npx mandrill agents               # the agent roster
@@ -65,7 +67,12 @@ its goal, the checks can run). Silverback fixes what they reject, for up to
 `plan.reviewRounds` rounds (default 3). The plan is written only when you say so,
 under the name Silverback gave it: `.mandrill/graphs/<name>/graph.json` and
 `plan.md` (`--yes` writes without asking; `--save <name>` writes a kept draft).
-In the TUI, Silverback first interviews you in up to three rounds of questions,
+In the TUI there is no mode to pick: Bonobo, a read-only agent, reads each message, answers it if it is a
+question, or says whether it asks for one change, a plan, a review, or going on with what is on screen; code
+then starts that, with your words as you typed them. `/do`, `/plan` and `/review` decide it yourself. Each
+message is a small model call; `ask.model` sets a cheaper model for it.
+
+For a plan, Silverback first interviews you in up to three rounds of questions,
 then shows a brief to approve before it plans. `mandrill run` hands it to Troop, a deterministic
 scheduler: each node runs as a `mandrill do` in its own git worktree (kept outside
 the repository, under `~/.cache/mandrill/worktrees/`), branched from the plan branch so it sees its dependencies' work;
@@ -116,7 +123,10 @@ After every `mandrill do` and `mandrill run`, passed or failed, Chimp records th
 work in the project memory, `.mandrill/memory/`: a note (what was done and why,
 decisions, what did not work, what is open) and `PROJECT.md`, one page on where the
 project stands. Commit it to share it; it is public where the repository is.
-Later work starts from it: Silverback and Mandrill get the page, the open plans,
+`mandrill describe ["what it should say"]` (`/describe` in the TUI) adds `DESCRIPTION.md`: what the
+project is, how it is built, its commands and rules, read from the code and from what you say about it.
+Run it again when the project has changed; it keeps what you wrote or edited there.
+Later work starts from it: Bonobo, Silverback and Mandrill get both pages, the open plans,
 newer commits and related notes, workers get the notes on their files, and all of
 them can search it with the `recall` tool. Reading is code, not a model call, and a
 note whose files have changed since says so. `mandrill memory [words]` shows it to

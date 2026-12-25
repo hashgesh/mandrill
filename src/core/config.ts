@@ -23,6 +23,16 @@ export const ConfigSchema = z.object({
   model: z.string().default("claude-opus-5-5"),
   /** Model providers beside the built-in ones, and prices. */
   providers: ProvidersSchema.default({}),
+  /** Bonobo, who reads what is typed in the TUI: answers questions, and says which command a request is for. */
+  ask: z
+    .object({
+      model: z.string().optional(),
+      effort: z.enum(EFFORT_LEVELS).default("low"),
+      maxTurns: z.number().int().positive().default(30),
+      /** Size cap for the repository map it gets; smaller than the planner's, since it goes with every message. */
+      mapBytes: z.number().int().positive().default(20_000),
+    })
+    .prefault({}),
   review: z
     .object({
       model: z.string().optional(),
@@ -121,6 +131,8 @@ export const ConfigSchema = z.object({
       effort: z.enum(EFFORT_LEVELS).default("low"),
       /** Upper bound on the memory put into one prompt or returned by one recall. */
       maxChars: z.number().int().positive().default(16_000),
+      /** Turns Chimp may take to read the repository in mandrill describe. */
+      describeTurns: z.number().int().positive().default(40),
     })
     .prefault({}),
   explore: z
@@ -175,6 +187,8 @@ const withEnvModel = (c: MandrillConfig): MandrillConfig => (process.env[MODEL_E
 
 /** The config sections whose agents each command may call. */
 const AGENTS_OF = {
+  ask: ["ask"],
+  describe: ["memory"],
   review: ["review"],
   index: ["index"],
   do: ["work", "review", "memory"],

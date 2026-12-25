@@ -1,33 +1,36 @@
 import dagre from "@dagrejs/dagre";
 import type { Point } from "@dagrejs/dagre";
 import { agentFor } from "../graph/crew.js";
-import { MARK, STYLE } from "../graph/render.js";
+import { MARK } from "../graph/render.js";
 import { gradient } from "./banner.js";
 import { type Graph, type GraphState, type NodeStatus } from "../graph/schema.js";
 import { duration, usd } from "./data.js";
+import { CARD, INK, INK_DIM, LINE, mix, RUN_COLOR, STATUS_COLOR } from "./theme.js";
 
 /**
- * Draws a plan top to bottom as a layered diagram: dagre (the Sugiyama layout
- * behind most graph tools) places one box per node in ranks and orders them to
- * keep crossings few; edges run as right-angled lines from a box's bottom into
- * the top of what it feeds, and cells where lines meet become the matching
- * box-drawing junction.
+ * Draws a plan top to bottom: one row of cards per step of the run, so cards side by side can run at the
+ * same time. dagre (the Sugiyama layout behind most graph tools) orders each row to keep crossings few; the
+ * lines between two rows get tracks of their own, so two lines only touch where they really join.
  *
- * Live: the running node's box is heavy and pulses, the lanes into it carry a
- * moving glint, and lines are green where work has flowed, red into a failed
- * node and grey where nothing has started.
+ * A card is a filled block tinted by its status, with a bar down its left side: name and time, then who works
+ * on it (while it runs: what they do) and the cost. The layout loosens or tightens to the room there is.
+ *
+ * Live: the running card breathes in its agent's colours and the lines into it carry a moving glint.
  */
 
 export interface Segment {
   text: string;
   color?: string;
+  bg?: string;
   bold?: boolean;
 }
 
 export interface GraphView {
   lines: Segment[][];
-  /** The row of the first running (else failed, else pending) node, to keep in view. */
+  /** The row of the first running (else failed, else pending) card, to keep in view. */
   focusRow: number;
+  /** Cards outside the panel on the left and right, when a row is wider than it. */
+  hidden: number;
 }
 
 export const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
@@ -54,15 +57,15 @@ const JUNCTION: Record<number, string> = {
   [DOWN]: "│",
 };
 
-const BOX_ROWS = 4; // top border, label, details, bottom border; one more for the agent when the plan has a crew
-const NODE_SEP = 2; // columns between boxes side by side
-const RANK_SEP = 3; // rows between ranks: down, across, the arrowhead
-const MIN_BOX_W = 13;
-const MAX_BOX_W = 33;
-/** Line colours by priority: a cell shared by several edges shows the most telling one. */
-const FLOW = "flow"; // into a running node: "flow" or "flow:<agent>", drawn in its colours with a moving glint
-const LINE_RANK: Record<string, number> = { gray: 0, yellow: 1, green: 2, red: 3, [FLOW]: 4 };
-const rankOf = (color: string) => (color.startsWith(FLOW) ? LINE_RANK[FLOW]! : LINE_RANK[color]!);
+const NODE_SEP = 2; // columns between cards side by side
+const MIN_CARD_W = 18;
+const MAX_CARD_W = 38;
+/** How roomy to draw: half-block padding inside the cards, extra rows between them. The first that fits is used. */
+const DENSITY = [
+  { pad: 1, gap: 1 },
+  { pad: 1, gap: 0 },
+  { pad: 0, gap: 0 },
+];
 
 /**
  * A run's progress line, short enough for a box: "Capuchin is working" → "Capuchin working",
@@ -79,10 +82,11 @@ export function shortPhase(text: string): string {
   return text;
 }
 
-export const AGENTS = ["Mandrill", "Silverback", "Orangutan", "Baboon", "Gibbon", "Capuchin", "Macaque", "Howler", "Tarsier", "Chimp"];
+export const AGENTS = ["Bonobo", "Mandrill", "Silverback", "Orangutan", "Baboon", "Gibbon", "Capuchin", "Macaque", "Howler", "Tarsier", "Chimp"];
 
 /** Each agent's own gradient, from its animal's colours (RGB stops), wherever it is shown at work. */
 export const AGENT_STOPS: Record<string, [number, number, number][]> = {
+  Bonobo: [[120, 80, 200], [190, 170, 250]], // dusk in the forest it shares
   Mandrill: [[45, 95, 215], [235, 75, 75]], // the blue ridges to the red nose
   Silverback: [[150, 150, 165], [235, 237, 245]], // charcoal to the silver back
   Orangutan: [[200, 70, 20], [250, 165, 60]], // deep russet to orange fur
@@ -99,7 +103,8 @@ export const AGENT_STOPS: Record<string, [number, number, number][]> = {
 export function stopsOf(name: string): [number, number, number][] {
   const own = AGENT_STOPS[name];
   if (own) return own;
-  const hue = [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 0);
+  // From teal through blue to pink: green and red already say passed and failed.
+  const hue = 175 + ([...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 0) % 160);
   // HSL to RGB, one channel at a time.
   const rgb = (l: number) => [0, 8, 4].map((n) => {
     const k = (n + hue / 30) % 12;
@@ -127,21 +132,84 @@ export function agentsIn(line: string): string[] | null {
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
 
-/** `phases`: what each running node is doing now, e.g. "Capuchin is working". `width`: the panel's inner width. */
-export function graphLines(graph: Graph, state: GraphState | null, now: number, frame: number, phases: Record<string, string> = {}, width = 48): GraphView {
+/** Where a line goes between two rows of cards: from a card (or a longer line passing through) to another. */
+interface Hop {
+  /** The card the line leaves; lines from one card share their track. */
+  src: string;
+  dst: string;
+  from: number;
+  to: number;
+}
+interface Net {
+  hops: Hop[];
+  track: number;
+}
+
+/**
+ * The lines between two rows, as nets that each get a track (a row to run across on). Lines are one net when
+ * joining them says nothing false: those of one card, or of several cards that all feed the same ones.
+ */
+function route(hops: Hop[]): { nets: Net[]; tracks: number } {
+  const bySrc = new Map<string, Hop[]>();
+  for (const h of hops) bySrc.set(h.src, [...(bySrc.get(h.src) ?? []), h]);
+  const byTargets = new Map<string, Hop[]>();
+  for (const hs of bySrc.values()) {
+    const key = [...new Set(hs.map((h) => h.to))].sort((a, b) => a - b).join();
+    byTargets.set(key, [...(byTargets.get(key) ?? []), ...hs]);
+  }
+  const nets = [...byTargets.values()].map((hs) => ({ hops: hs, track: 0 }));
+  const bent = nets.filter((n) => n.hops.some((h) => h.from !== h.to));
+  const span = (n: Net) => [Math.min(...n.hops.flatMap((h) => [h.from, h.to])), Math.max(...n.hops.flatMap((h) => [h.from, h.to]))] as const;
+  // A line that comes down where another one goes down must turn off above it, or the two would lie on each other.
+  const above = (a: Net, b: Net) => a !== b && a.hops.some((x) => b.hops.some((y) => x.from === y.to));
+  const open = [...bent].sort((a, b) => span(a)[0] - span(b)[0]);
+  const placed: Net[] = [];
+  while (open.length) {
+    const i = Math.max(0, open.findIndex((n) => !open.some((o) => above(o, n)))); // a circle: any order leaves one overlap
+    const [net] = open.splice(i, 1);
+    const [lo, hi] = span(net!);
+    const taken = (t: number) => placed.some((p) => (p.track === t && span(p)[0] <= hi + 1 && span(p)[1] >= lo - 1) || (above(p, net!) && p.track >= t));
+    while (taken(net!.track)) net!.track++;
+    placed.push(net!);
+  }
+  return { nets, tracks: Math.max(0, ...bent.map((n) => n.track + 1)) };
+}
+
+/** The steps of a run: each node one row below the last of what it waits for. */
+function depths(graph: Graph): Map<string, number> {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const depth = new Map<string, number>();
+  const of = (id: string): number => {
+    const known = depth.get(id);
+    if (known !== undefined) return known;
+    depth.set(id, 0); // validated plans hold no cycle; an odd file must not hang the screen
+    const d = Math.max(-1, ...byId.get(id)!.dependsOn.filter((x) => byId.has(x)).map(of)) + 1;
+    depth.set(id, d);
+    return d;
+  };
+  for (const n of graph.nodes) of(n.id);
+  return depth;
+}
+
+/**
+ * `phases`: what each running node is doing now, e.g. "Capuchin is working". `width` and `room`: the panel's
+ * columns and rows; a graph that needs more rows than `room` is drawn at its tightest, for the caller to scroll.
+ */
+export function graphLines(graph: Graph, state: GraphState | null, now: number, frame: number, phases: Record<string, string> = {}, width = 48, room = Infinity): GraphView {
   const status = (id: string): NodeStatus => state?.nodes[id]?.status ?? "pending";
-  const boxRows = BOX_ROWS + (graph.crew ? 1 : 0);
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const ids = graph.nodes.map((n) => n.id);
   const edges = graph.nodes.flatMap((n) => n.dependsOn.filter((d) => byId.has(d)).map((d) => ({ src: d, dst: n.id })));
+  const steps = graph.id === FAST_DO_ID; // a fast-do step's name says who does what; one row is enough
+  const bodyRows = steps ? 1 : 2;
 
-  // dagre ranks the boxes (top to bottom) and orders each rank to keep crossings few; a long edge
-  // gets a point in each rank it passes, ordered with the boxes there.
+  // dagre orders each row; minlen holds a card in the row of its step. A long edge gets a point in each
+  // row it passes, ordered with the cards there.
+  const depth = depths(graph);
   const g = new dagre.graphlib.Graph();
-  g.setGraph({ rankdir: "TB", nodesep: NODE_SEP, ranksep: RANK_SEP });
-  g.setDefaultEdgeLabel(() => ({}));
-  for (const id of ids) g.setNode(id, { width: MAX_BOX_W, height: boxRows });
-  for (const e of edges) g.setEdge(e.src, e.dst);
+  g.setGraph({ rankdir: "TB", nodesep: NODE_SEP, ranksep: 3 });
+  for (const id of ids) g.setNode(id, { width: MAX_CARD_W, height: 4 });
+  for (const e of edges) g.setEdge(e.src, e.dst, { minlen: depth.get(e.dst)! - depth.get(e.src)! });
   dagre.layout(g);
   const rankYs = [...new Set(ids.map((id) => g.node(id).y))].sort((a, b) => a - b);
   type Item = { id: string; x: number } | { edge: number; x: number };
@@ -150,7 +218,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
     ...edges.flatMap((e, edge) => (g.edge(e.src, e.dst).points ?? []).filter((p: Point) => p.y === y).map((p: Point) => ({ edge, x: p.x }))),
   ]);
   ranks.forEach((r) => r.sort((a, b) => a.x - b.x));
-  // Boxes with the same inputs and outputs could swap without a crossing; keep them in plan order.
+  // Cards with the same inputs and outputs could swap without a crossing; keep them in plan order.
   const ties = (id: string) => `${[...byId.get(id)!.dependsOn].sort()}|${edges.filter((e) => e.src === id).map((e) => e.dst).sort()}`;
   for (const r of ranks) {
     const slots = new Map<string, number[]>();
@@ -161,164 +229,192 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
     }
   }
 
-  // We place them ourselves: each rank centred in the panel, boxes one odd width (so edges leave from
-  // the exact middle), the widest that lets every rank fit.
+  // Columns: each row centred, cards one odd width (so lines leave from the exact middle), the widest that
+  // lets every row fit.
   const fits = ranks.map((r) => {
-    const boxes = r.filter((i) => "id" in i).length;
-    return Math.floor((width - (r.length - boxes) - (r.length - 1) * NODE_SEP) / boxes);
+    const cards = r.filter((i) => "id" in i).length;
+    return Math.floor((width - (r.length - cards) - (r.length - 1) * NODE_SEP) / cards);
   });
-  let boxW = Math.max(MIN_BOX_W, Math.min(MAX_BOX_W, ...fits));
-  if (boxW % 2 === 0) boxW--;
-  // shortcut: a rank wider than the panel is clipped on the right; scroll sideways if plans get that wide.
+  let cardW = Math.max(MIN_CARD_W, Math.min(MAX_CARD_W, ...fits));
+  if (cardW % 2 === 0) cardW--;
+  const spans = ranks.map((r) => r.reduce((n, i) => n + ("id" in i ? cardW : 1), 0) + (r.length - 1) * NODE_SEP);
+  const W = Math.max(width, ...spans);
   const leftOf = new Map<string, number>();
-  const tops = new Map<string, number>();
-  const vias = edges.map(() => [] as { x: number; top: number }[]);
+  const vias = edges.map(() => new Map<number, number>()); // the column each long edge has in the rows it passes
   ranks.forEach((r, k) => {
-    const top = k * (boxRows + RANK_SEP);
-    const span = r.reduce((n, i) => n + ("id" in i ? boxW : 1), 0) + (r.length - 1) * NODE_SEP;
-    let x = Math.max(0, Math.floor((width - span) / 2));
+    let x = Math.floor((W - spans[k]!) / 2);
     for (const i of r) {
       if ("id" in i) {
         leftOf.set(i.id, x);
-        tops.set(i.id, top);
-        x += boxW + NODE_SEP;
+        x += cardW + NODE_SEP;
       } else {
-        vias[i.edge]!.push({ x, top });
+        vias[i.edge]!.set(k, x);
         x += 1 + NODE_SEP;
       }
     }
   });
-  const W = Math.max(width, ...ids.map((id) => leftOf.get(id)! + boxW));
-  const height = ranks.length * (boxRows + RANK_SEP) - RANK_SEP;
-  const mid = (id: string) => leftOf.get(id)! + Math.floor(boxW / 2);
+  const mid = (id: string) => leftOf.get(id)! + Math.floor(cardW / 2);
+  const rankOf = new Map(ranks.flatMap((r, k) => r.flatMap((i) => ("id" in i ? [[i.id, k] as const] : []))));
+
+  const hops = (k: number): Hop[] =>
+    edges.flatMap((e, i) => {
+      const [a, b] = [rankOf.get(e.src)!, rankOf.get(e.dst)!];
+      if (a > k || b <= k) return [];
+      return [{ ...e, from: a === k ? mid(e.src) : vias[i]!.get(k)!, to: b === k + 1 ? mid(e.dst) : vias[i]!.get(k + 1)! }];
+    });
+  // Slide each row a little, where that makes a line into it run straight instead of jogging a few columns.
+  ranks.slice(1).forEach((r, k) => {
+    const into = hops(k);
+    const left = Math.floor((W - spans[k + 1]!) / 2);
+    const straight = (by: number) => into.filter((h) => h.from === h.to + by).length;
+    const by = [0, ...into.map((h) => h.from - h.to)]
+      .filter((d) => Math.abs(d) <= cardW / 2 && left + d >= 0 && left + d + spans[k + 1]! <= W)
+      .reduce((best, d) => (straight(d) > straight(best) || (straight(d) === straight(best) && Math.abs(d) < Math.abs(best)) ? d : best), 0);
+    for (const i of r) {
+      if ("id" in i) leftOf.set(i.id, leftOf.get(i.id)! + by);
+      else vias[i.edge]!.set(k + 1, vias[i.edge]!.get(k + 1)! + by);
+    }
+  });
+  const gaps = ranks.slice(1).map((_, k) => route(hops(k)));
+
+  // Rows: the roomiest density that fits.
+  const place = ({ pad, gap }: (typeof DENSITY)[number]) => {
+    const cardRows = bodyRows + 2 * pad;
+    const tops = [0];
+    for (const { tracks } of gaps) tops.push(tops.at(-1)! + cardRows + tracks + 1 + gap);
+    return { pad, cardRows, tops, height: tops.at(-1)! + cardRows };
+  };
+  const { pad, cardRows, tops, height } = DENSITY.map(place).find((d) => d.height <= room) ?? place(DENSITY.at(-1)!);
+  const topOf = (id: string) => tops[rankOf.get(id)!]!;
 
   // Who works on a running node: the agent its phase names (a fast-do step's goal is its phase).
   const agentOf = (id: string): string | undefined => {
     if (status(id) !== "running") return undefined;
-    const phase = phases[id] ?? (graph.id === FAST_DO_ID ? byId.get(id)?.goal : undefined);
+    const phase = phases[id] ?? (steps ? byId.get(id)?.goal : undefined);
     return phase ? activeAgents({ [id]: phase })[0] : undefined;
   };
-  // A running node's colours: its agent's gradient, dark and light ends; cyan while no agent is named.
-  const tone = (id: string, light: boolean): string => {
+  // A running node's colours: its agent's gradient, dark and light ends.
+  const tone = (id: string, t: number): string => {
     const agent = agentOf(id);
-    return agent ? gradient(light ? 1 : 0, stopsOf(agent)) : light ? "cyanBright" : "cyan";
+    return agent ? gradient(t, stopsOf(agent)) : mix(RUN_COLOR, "#a9d1ff", t);
   };
 
-  // Edge colour from the node it leads to: flowing into a running node, done, failed, or not started.
-  const edgeColor = (target: string): string => {
-    const st = status(target);
-    return st === "running" ? (agentOf(target) ? `${FLOW}:${target}` : FLOW) : st === "passed" ? "green" : st === "failed" ? "red" : st === "blocked" || st === "cancelled" ? "yellow" : "gray";
+  interface Cell {
+    ch: string;
+    color?: string;
+    bg?: string;
+    bold?: boolean;
+  }
+  const cells: Cell[][] = Array.from({ length: height }, () => Array.from({ length: W }, () => ({ ch: " " })));
+  const put = (r: number, c: number, text: string, style: Omit<Cell, "ch">) => {
+    [...text].forEach((ch, i) => (cells[r]![c + i] = { ch, ...style }));
   };
 
-  const grid = <T,>(v: T) => Array.from({ length: height }, () => Array<T>(W).fill(v));
-  const chars = grid(" ");
-  const colors = grid<string | undefined>(undefined);
-  const bold = grid(false);
-  const bits = grid(0);
-  const lineColor = grid("gray");
-  const put = (r: number, c: number, text: string, color?: string, b = false) => {
-    for (let i = 0; i < text.length && c + i < W; i++) {
-      chars[r]![c + i] = text[i]!;
-      colors[r]![c + i] = color;
-      bold[r]![c + i] = b;
-    }
+  // Lines: per cell, what each net draws there. Where two nets only cross, the one going down passes over.
+  const wires = new Map<number, Map<Net, { bits: number; dst: string }>>();
+  const RANK: Record<NodeStatus, number> = { pending: 0, blocked: 1, cancelled: 1, passed: 2, failed: 3, running: 4 };
+  const wire = (r: number, c: number, net: Net, bits: number, dst: string) => {
+    const at = r * W + c;
+    const here = wires.get(at) ?? wires.set(at, new Map()).get(at)!;
+    const old = here.get(net);
+    // A stretch shared by several lines shows the most telling one.
+    here.set(net, { bits: (old?.bits ?? 0) | bits, dst: old && RANK[status(old.dst)] >= RANK[status(dst)] ? old.dst : dst });
   };
-  const paint = (r: number, c: number, color: string) => {
-    if (rankOf(color) > rankOf(lineColor[r]![c]!)) lineColor[r]![c] = color;
+  const down = (c: number, from: number, to: number, net: Net, dst: string) => {
+    for (let r = from; r <= to; r++) wire(r, c, net, UP | DOWN, dst);
   };
-  const hline = (r: number, from: number, to: number, color: string) => {
-    const [a, b] = from < to ? [from, to] : [to, from];
-    for (let c = a; c <= b; c++) {
-      if (c > a) bits[r]![c]! |= LEFT;
-      if (c < b) bits[r]![c]! |= RIGHT;
-      paint(r, c, color);
+  gaps.forEach(({ nets, tracks }, k) => {
+    const start = tops[k]! + cardRows;
+    const end = tops[k + 1]! - 1; // the arrowheads' row
+    const lift = end - start - tracks; // spare rows go above the tracks
+    for (const net of nets) {
+      const across = start + lift + net.track;
+      for (const h of net.hops) {
+        if (h.from === h.to) down(h.from, start, end, net, h.dst);
+        else {
+          down(h.from, start, across - 1, net, h.dst);
+          wire(across, h.from, net, UP | (h.to > h.from ? RIGHT : LEFT), h.dst);
+          for (let c = Math.min(h.from, h.to) + 1; c < Math.max(h.from, h.to); c++) wire(across, c, net, LEFT | RIGHT, h.dst);
+          wire(across, h.to, net, DOWN | (h.to > h.from ? LEFT : RIGHT), h.dst);
+          down(h.to, across + 1, end, net, h.dst);
+        }
+        // Past the cards of the next row, when that is not where it ends.
+        if (rankOf.get(h.dst)! > k + 1) down(h.to, end + 1, end + cardRows, net, h.dst);
+      }
     }
-  };
-  const vline = (c: number, from: number, to: number, color: string) => {
-    for (let r = from; r <= to; r++) {
-      if (r > from) bits[r]![c]! |= UP;
-      if (r < to) bits[r]![c]! |= DOWN;
-      paint(r, c, color);
-    }
-  };
-
-  // Each edge runs down from the source's bottom, across in the gap above the next rank, and down
-  // into the target's top; a long edge passes the ranks between where dagre left room for it.
-  edges.forEach((e, i) => {
-    const color = edgeColor(e.dst);
-    let x = mid(e.src);
-    let y = tops.get(e.src)! + boxRows - 1;
-    for (const stop of [...vias[i]!.map((p) => ({ x: p.x, top: p.top, end: p.top + boxRows - 1 })), { x: mid(e.dst), top: tops.get(e.dst)!, end: tops.get(e.dst)! - 1 }]) {
-      const across = Math.max(y + 1, stop.top - 2);
-      vline(x, y, across, color);
-      hline(across, x, stop.x, color);
-      vline(stop.x, across, stop.end, color);
-      x = stop.x;
-      y = stop.end;
-    }
-    put(y, x, "▼", color.startsWith(FLOW) ? tone(e.dst, true) : color);
   });
-
-  const label = (id: string) => `${status(id) === "running" ? SPINNER[frame % SPINNER.length] : MARK[status(id)]} ${id}`;
-  const info = (id: string): string => {
-    const s = state?.nodes[id];
-    if (!s?.startedAt) return byId.get(id)?.kind === "explore" ? "explore · waiting" : "waiting";
-    const took = duration(Date.parse(s.finishedAt ?? new Date(now).toISOString()) - Date.parse(s.startedAt));
-    if (s.status === "running") return `${took} · ${phases[id] ? shortPhase(phases[id]) : "running"}`;
-    return `${took}${s.costUsd ? ` · ${usd(s.costUsd)}` : ""}${s.reason ? ` · ${s.reason}` : ""}`;
-  };
-
-  const feeds = new Set(edges.map((e) => e.src));
-  for (const id of ids) {
-    const r = tops.get(id)!;
-    const x = leftOf.get(id)!;
-    const st = status(id);
-    const running = st === "running";
-    // The running box is heavy and breathes along its agent's gradient.
-    const agent = agentOf(id);
-    const worker = byId.get(id)?.kind === "explore" ? "Gibbon" : (agentFor(graph, id)?.name ?? "Capuchin");
-    const pulse = Math.abs(((frame % 20) / 10) - 1); // 1 → 0 → 1 over 20 frames
-    const border = !running ? STYLE[st] : agent ? gradient(pulse, stopsOf(agent)) : Math.floor(frame / 5) % 2 ? "cyanBright" : "cyan";
-    const [tl, h, tr, v, bl, br, tee] = running ? ["┏", "━", "┓", "┃", "┗", "┛", "┳"] : ["╭", "─", "╮", "│", "╰", "╯", "┬"];
-    put(r, x, tl + h.repeat(boxW - 2) + tr, border);
-    for (const [dr, text, color, b] of [
-      [1, label(id), running ? tone(id, true) : STYLE[st], running],
-      [2, info(id), running && (phases[id] || agent) ? tone(id, true) : st === "failed" ? "red" : "gray", false],
-      ...(graph.crew ? [[3, worker, st === "pending" ? "gray" : gradient(1, stopsOf(worker)), false] as const] : []),
-    ] as const) {
-      put(r + dr, x, v, border);
-      put(r + dr, x + 2, clip(text, boxW - 4).padEnd(boxW - 4), color, b);
-      put(r + dr, x + boxW - 1, v, border);
-    }
-    put(r + boxRows - 1, x, bl + h.repeat(boxW - 2) + br, border);
-    if (feeds.has(id)) put(r + boxRows - 1, mid(id), tee, border); // where its edges leave
+  for (const [at, here] of wires) {
+    const [r, c] = [Math.floor(at / W), at % W];
+    const all = [...here.values()];
+    const vertical = all.find((w) => !(w.bits & (LEFT | RIGHT)));
+    const crossing = all.length > 1 && vertical && all.every((w) => w === vertical || !(w.bits & (UP | DOWN)));
+    const top = crossing ? vertical : all.reduce((a, b) => (RANK[status(b.dst)] > RANK[status(a.dst)] ? b : a));
+    const bits = crossing ? vertical.bits : all.reduce((n, w) => n | w.bits, 0);
+    // The glint: every sixth cell along a line into a running node, moving one cell per frame.
+    const glint = (((r + c - frame) % 6) + 6) % 6 === 0;
+    cells[r]![c] = { ch: JUNCTION[bits]!, color: status(top.dst) === "running" ? tone(top.dst, glint ? 1 : 0.25) : LINE[status(top.dst)] };
+  }
+  for (const id of new Set(edges.map((e) => e.dst))) {
+    put(topOf(id) - 1, mid(id), "▼", { color: status(id) === "running" ? tone(id, 1) : LINE[status(id)] });
   }
 
-  const lines = chars.map((row, r) => {
+  for (const id of ids) {
+    const [r, x, st] = [topOf(id), leftOf.get(id)!, status(id)];
+    const running = st === "running";
+    const node = byId.get(id)!;
+    const s = state?.nodes[id];
+    const pulse = Math.abs(((frame % 20) / 10) - 1); // 1 → 0 → 1 over 20 frames
+    const bar = running ? tone(id, pulse) : STATUS_COLOR[st];
+    const bg = running ? mix(CARD.running, RUN_COLOR, 0.08 + 0.12 * pulse) : CARD[st];
+    const worker = node.kind === "explore" ? "Gibbon" : (agentFor(graph, id)?.name ?? "Capuchin");
+    const phase = phases[id] ? shortPhase(phases[id]) : undefined;
+    const took = s?.startedAt ? duration(Date.parse(s.finishedAt ?? new Date(now).toISOString()) - Date.parse(s.startedAt)) : "";
+    const mark = running ? SPINNER[frame % SPINNER.length]! : MARK[st];
+    // A row: a mark, text on the left cut to the room beside what stands on the right.
+    const row = (dr: number, lead: string, left: string, leftStyle: Omit<Cell, "ch">, right: string) => {
+      const inner = cardW - 5; // the bar, a space, the mark and a space before; a space after
+      // Names matter more than numbers: what stands on the right gives way when only then the left fits.
+      if (right && left.length <= inner && left.length > inner - right.length - 1) right = "";
+      const roomLeft = inner - (right ? right.length + 1 : 0);
+      put(r + pad + dr, x, "▐", { color: bar });
+      put(r + pad + dr, x + 1, " ".repeat(cardW - 1), { bg });
+      put(r + pad + dr, x + 2, lead, { color: bar, bg, bold: true });
+      put(r + pad + dr, x + 4, clip(left, roomLeft), { bg, ...leftStyle });
+      if (right) put(r + pad + dr, x + cardW - 1 - right.length, right, { color: INK_DIM, bg });
+    };
+    row(0, mark, id, { color: st === "pending" ? INK_DIM : INK, bold: st !== "pending" }, took);
+    if (!steps) {
+      const about = running && phase ? phase : (st === "failed" || st === "blocked") && s?.reason ? s.reason : node.kind === "explore" && st === "pending" ? "Gibbon explores" : worker;
+      const color = running ? tone(id, 1) : st === "failed" ? "#ffa198" : st === "passed" ? mix(gradient(1, stopsOf(worker)), bg, 0.35) : INK_DIM;
+      row(1, " ", about, { color }, s?.costUsd ? usd(s.costUsd) : "");
+    }
+    if (pad) {
+      // Half blocks round the card off with half a row of its own colour above and below.
+      put(r, x, `▗${"▄".repeat(cardW - 1)}`, { color: bg });
+      put(r + cardRows - 1, x, `▝${"▀".repeat(cardW - 1)}`, { color: bg });
+      cells[r]![x]!.color = bar;
+      cells[r + cardRows - 1]![x]!.color = bar;
+    }
+  }
+
+  const order = [...ids].sort((a, b) => topOf(a) - topOf(b) || leftOf.get(a)! - leftOf.get(b)!);
+  const focus = order.find((id) => status(id) === "running") ?? order.find((id) => status(id) === "failed") ?? order.find((id) => status(id) === "pending");
+  // A row wider than the panel: show the part around the card in focus.
+  const cut = Math.max(0, Math.min(W - width, (focus ? mid(focus) : Math.floor(W / 2)) - Math.floor(width / 2)));
+  const hidden = ids.filter((id) => leftOf.get(id)! < cut || leftOf.get(id)! + cardW > cut + width).length;
+
+  const lines = cells.map((row) => {
     const segs: Segment[] = [];
-    row.forEach((ch, c) => {
-      const line = bits[r]![c]! && ch === " ";
-      const text = line ? JUNCTION[bits[r]![c]!]! : ch;
-      let color = line ? lineColor[r]![c] : colors[r]![c];
-      // The glint: every fourth cell along a flowing line, moving one cell per frame.
-      if (color?.startsWith(FLOW)) {
-        const target = color.slice(FLOW.length + 1);
-        const glint = (((r + c - frame) % 4) + 4) % 4 === 0;
-        color = target ? tone(target, glint) : glint ? "whiteBright" : "cyan";
-      }
-      const b = !line && bold[r]![c]!;
+    for (const { ch, color, bg, bold } of row.slice(cut, cut + width)) {
       const last = segs.at(-1);
-      if (last && last.color === color && !!last.bold === b) last.text += text;
-      else segs.push({ text, color, ...(b ? { bold: true } : {}) });
-    });
+      if (last && last.bg === bg && !!last.bold === !!bold && (last.color === color || (ch === " " && !last.bold))) last.text += ch;
+      else segs.push({ text: ch, color, ...(bg ? { bg } : {}), ...(bold ? { bold } : {}) });
+    }
     const end = segs.at(-1);
-    if (end) end.text = end.text.trimEnd();
+    if (end && !end.bg) end.text = end.text.trimEnd();
     return segs.filter((s) => s.text);
   });
-
-  const order = [...ids].sort((a, b) => tops.get(a)! - tops.get(b)! || leftOf.get(a)! - leftOf.get(b)!);
-  const focus = order.find((id) => status(id) === "running") ?? order.find((id) => status(id) === "failed") ?? order.find((id) => status(id) === "pending");
-  return { lines, focusRow: focus ? tops.get(focus)! : 0 };
+  return { lines, focusRow: focus ? topOf(focus) : 0, hidden };
 }
 
 /** The grid as plain text, for tests. */

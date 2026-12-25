@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildRememberPrompt, type MemoryOutput, type RememberRequest, type RememberRunner } from "../src/agents/chimp.js";
@@ -13,8 +13,10 @@ import { runPlan } from "../src/graph/plan.js";
 import type { Graph, TaskNode } from "../src/graph/schema.js";
 import { saveGraph } from "../src/graph/store.js";
 import { memoryAccess, openPlans, renderNote, searchNotes } from "../src/memory/access.js";
+import { describe as describeWith } from "../src/memory/describe.js";
+import type { DescribeRequest, DescribeRunner } from "../src/agents/describe.js";
 import { finishedDo, finishedRun, remember } from "../src/memory/remember.js";
-import { currentBlobs, loadNotes, loadProject, redact, saveMemory, type Note } from "../src/memory/store.js";
+import { currentBlobs, loadDescription, loadNotes, loadProject, redact, saveMemory, type Note } from "../src/memory/store.js";
 import { collectDiff } from "../src/review/diff.js";
 import { WriteGuard } from "../src/work/contract.js";
 import type { CommandRunner } from "../src/work/gates.js";
@@ -210,5 +212,53 @@ describe("agents and the memory", () => {
     const req: RememberRequest = { work: "w", project: "", commits: [], model: "m", effort: "low" };
     expect(buildRememberPrompt(req)).toContain("There is no PROJECT.md yet");
     expect(buildRememberPrompt({ ...req, project: "# P" })).toContain("<project_md>\n# P\n</project_md>");
+  });
+});
+
+describe("mandrill describe", () => {
+  const fake = (description: string): DescribeRunner & { calls: DescribeRequest[] } => {
+    const calls: DescribeRequest[] = [];
+    return Object.assign((async (req) => (calls.push(req), { description, costUsd: 0.02 })) as DescribeRunner, { calls });
+  };
+  const now = () => new Date("2026-12-25T10:00:00Z");
+
+  it("writes the description with its date, without secrets, and planners get it first", async () => {
+    const paths = seeded();
+    const chimp = fake("# Shop\nSells tea. token=abcdefgh12345678");
+    const events: string[] = [];
+    await describeWith(paths, config, chimp, { about: "for small shops", now, onEvent: (e) => events.push(e) });
+    expect(chimp.calls[0]).toMatchObject({ cwd: paths.root, about: "for small shops", previous: undefined, project: "# Project\nA cache service." });
+    expect(loadDescription(paths)).toBe("# Shop\nSells tea. token=[redacted]");
+    expect(events.at(-1)).toContain(".mandrill/memory/DESCRIPTION.md ($0.0200)");
+    const brief = memoryAccess(paths, config)!.brief("tea");
+    expect(brief).toMatch(/^# Shop\nSells tea\..*\n\(Described on 2026-12-25; the code wins/);
+    expect(brief).toContain("A cache service.");
+  });
+
+  it("is enough of a memory by itself, and never crowds out the project page", async () => {
+    const paths = mandrillPaths(tempRepo());
+    expect(memoryAccess(paths, config)).toBeUndefined();
+    await describeWith(paths, config, fake(`# Big\n${"x".repeat(50_000)}`), { now });
+    saveMemory(paths, note("n"), "# Project\nWhere it stands.");
+    expect(memoryAccess(paths, config)!.brief("")).toContain("Where it stands.");
+  });
+
+  it("hands over the last description, with what people changed in it, and keeps it when Chimp fails", async () => {
+    const paths = mandrillPaths(tempRepo());
+    await describeWith(paths, config, fake("# One"), { now });
+    const file = `${paths.memory}/DESCRIPTION.md`;
+    writeFileSync(file, readFileSync(file, "utf8").replace("# One", "# One\nNever touch legacy/."));
+    const again = fake("# Two");
+    await describeWith(paths, config, again, { now });
+    expect(again.calls[0]!.previous).toBe("# One\nNever touch legacy/.");
+    expect(readFileSync(file, "utf8")).toBe("# Two\n\n<!-- mandrill describe, 2026-12-25 -->\n");
+    await expect(describeWith(paths, config, async () => { throw new Error("no model"); })).rejects.toThrow("no model");
+    expect(loadDescription(paths)).toBe("# Two");
+  });
+
+  it("refuses when the memory is off, before asking a model", async () => {
+    const chimp = fake("# X");
+    await expect(describeWith(mandrillPaths(tempRepo()), ConfigSchema.parse({ memory: { enabled: false } }), chimp)).rejects.toThrow("memory is off");
+    expect(chimp.calls).toHaveLength(0);
   });
 });

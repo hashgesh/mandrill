@@ -29,6 +29,8 @@ Commands, layout, invariants and test rules are in AGENTS.md; edit them there, n
 - **Stuck nodes and kept agents**: when a node's repairs run out, `tryNode` (`execute.ts`) asks Mandrill
   for another agent and starts the node again, `crew.rescues` times; the earlier try's record becomes
   `run-<n>.json`. After `run`, `updateKept` (`src/graph/kept.ts`) saves the agents worth keeping.
+- **Description** (`src/memory/describe.ts`): `mandrill describe` has Chimp read the repository and write
+  `DESCRIPTION.md`; `memoryAccess` puts it first in what planners get.
 - **Memory** (`src/memory/`): after `do` and `run` the CLI calls `remember`, where Chimp writes a
   note and `PROJECT.md`; `memoryAccess` feeds both to planners, Mandrill and workers.
 - Rerunning a plan keeps passed nodes and resets the rest (`resetForRun`).

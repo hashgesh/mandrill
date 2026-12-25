@@ -4,8 +4,10 @@ import { createInterface } from "node:readline/promises";
 import path from "node:path";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import { AgentError, howler } from "./agents/howler.js";
+import { bonobo, INTENTS, type Intent } from "./agents/bonobo.js";
 import { collect, explicitFlag } from "./cli-helpers.js";
 import { ROSTER } from "./agents/roster.js";
+import { describeProject } from "./agents/describe.js";
 import { supportedModels, traceTools } from "./agents/sdk.js";
 import { chimp } from "./agents/chimp.js";
 import { mandrill, mandrillKeep, mandrillRescue } from "./agents/mandrill.js";
@@ -18,13 +20,15 @@ import { runWorker } from "./agents/worker.js";
 import { checkModels, ConfigError, loadConfig } from "./core/config.js";
 import { initProject } from "./core/init.js";
 import { memoryAccess } from "./memory/access.js";
+import { describe } from "./memory/describe.js";
+import { loadDescription } from "./memory/store.js";
 import { finishedDo, finishedRun, remember } from "./memory/remember.js";
 import { providerKey, providers } from "./core/providers.js";
 import { ScanError } from "./index/files.js";
 import { runGraph } from "./graph/execute.js";
 import { GitError, headCommit } from "./graph/git.js";
 import { mergePlan } from "./graph/merge.js";
-import { PlanError, planQuestions, reviewFeedback, runPlan } from "./graph/plan.js";
+import { PlanError, planningMap, planQuestions, reviewFeedback, runPlan } from "./graph/plan.js";
 import { describeResult, loadKept, updateKept } from "./graph/kept.js";
 import { openPoints, runPoints } from "./graph/open.js";
 import { renderPlan, renderState } from "./graph/render.js";
@@ -103,6 +107,7 @@ program
     const { created, skipped } = initProject(paths);
     for (const p of created) console.log(`created  ${path.relative(paths.root, p)}`);
     for (const p of skipped) console.log(`exists   ${path.relative(paths.root, p)}`);
+    if (!loadDescription(paths)) console.log('Next, if you like: mandrill describe writes what the project is, for the agents to start from.');
   });
 
 program
@@ -206,6 +211,45 @@ program
       if (result.aborted) console.log("Interrupted; run mandrill index again to finish.");
     }
     if (result.failed.length > 0 || result.aborted) process.exitCode = EXIT_ERROR;
+  });
+
+program
+  .command("ask")
+  .description("Ask about the code, or say what you want: Bonobo answers questions and names the command that a request is for.")
+  .argument("<message...>", "a question or a request, in plain words")
+  .option("--intents <list>", `what the message may be, of ${INTENTS.join(", ")}`, "answer,do,plan,review")
+  .option("--situation <text>", "what the message is about, e.g. the plan being looked at")
+  .option("--conversation <text>", "what was said before")
+  .option("--json", "print the decision as JSON")
+  .action(async (message: string[], flags: { intents: string; situation?: string; conversation?: string; json?: boolean }) => {
+    const intents = flags.intents.split(",").map((i) => i.trim());
+    const unknown = intents.filter((i) => !(INTENTS as string[]).includes(i));
+    if (unknown.length) throw new UsageError(`Unknown intent ${unknown.join(", ")}; use ${INTENTS.join(", ")}.`);
+    const text = message.join(" ").trim();
+    if (!text) throw new UsageError("Give a question or a request.");
+    const paths = repoPaths("ask");
+    const config = loadConfig(paths.config);
+    checkModels(config, "ask");
+    const ac = new AbortController();
+    process.once("SIGINT", () => ac.abort());
+    const memory = memoryAccess(paths, config);
+    const { intent, answer, context } = await bonobo({
+      cwd: paths.root,
+      message: text,
+      intents: intents as Intent[],
+      situation: flags.situation,
+      conversation: flags.conversation,
+      repoMap: planningMap(paths, config.ask.mapBytes, (e) => console.error(e)),
+      memory: memory?.brief(text),
+      recall: memory?.recall,
+      model: config.ask.model ?? config.model,
+      effort: config.ask.effort,
+      maxTurns: config.ask.maxTurns,
+      signal: ac.signal,
+    });
+    if (flags.json) console.log(JSON.stringify({ intent, answer, context }));
+    else if (intent === "answer") console.log(answer);
+    else console.log(`This is work for mandrill ${intent}. Nothing was changed.`);
   });
 
 program
@@ -412,13 +456,26 @@ program
   });
 
 program
+  .command("describe")
+  .description("Write what the project is: Chimp reads the code and writes .mandrill/memory/DESCRIPTION.md, which planning starts from.")
+  .argument("[about...]", "what you want it to say, in your own words: purpose, users, rules the code does not show")
+  .action(async (about: string[]) => {
+    const paths = repoPaths("describe");
+    const config = loadConfig(paths.config);
+    checkModels(config, "describe");
+    const ac = new AbortController();
+    process.once("SIGINT", () => ac.abort());
+    console.log(await describe(paths, config, describeProject, { about: about.join(" ").trim() || undefined, signal: ac.signal, onEvent: (e) => console.error(e) }));
+  });
+
+program
   .command("memory")
   .description("What the project remembers: where it stands, or the notes that match some words. Asks no model.")
-  .argument("[words...]", "what to look for (default: the project page, open plans, newer commits and the latest notes)")
+  .argument("[words...]", "what to look for (default: the description, the project page, open plans, newer commits and the latest notes)")
   .action((words: string[]) => {
     const paths = repoPaths();
     const memory = memoryAccess(paths, loadConfig(paths.config));
-    if (!memory) console.log("Nothing remembered yet. Chimp writes the project memory after mandrill do and mandrill run.");
+    if (!memory) console.log("Nothing remembered yet. mandrill describe writes what the project is; mandrill do and mandrill run add what was done.");
     else console.log(words.length ? memory.recall(words.join(" ")) : memory.brief(""));
   });
 

@@ -5,7 +5,7 @@ import type { MandrillPaths } from "../core/paths.js";
 import { branchExists, git } from "../graph/git.js";
 import { listGraphs, loadGraph, loadState } from "../graph/store.js";
 import { summarize } from "../graph/troop.js";
-import { currentBlobs, loadNotes, loadProject, type Note } from "./store.js";
+import { currentBlobs, describedOn, loadDescription, loadNotes, loadProject, type Note } from "./store.js";
 
 /**
  * Reading the project memory: what agents are given up front, and what the recall
@@ -14,7 +14,7 @@ import { currentBlobs, loadNotes, loadProject, type Note } from "./store.js";
  */
 
 export interface MemoryAccess {
-  /** For whoever starts work: the project page, open plans, newer commits and the notes related to `query`. */
+  /** For whoever starts work: what the project is, the project page, open plans, newer commits and the notes related to `query`. */
   brief: (query: string) => string;
   /** The notes about these files, or about `query` when no globs are given; undefined when there are none. */
   related: (q: { query?: string; globs?: string[] }) => string | undefined;
@@ -96,15 +96,20 @@ export function memoryAccess(paths: MandrillPaths, config: MandrillConfig): Memo
   if (!config.memory.enabled) return undefined;
   const notes = loadNotes(paths);
   const project = loadProject(paths);
-  if (!notes.length && !project) return undefined;
+  const description = loadDescription(paths);
+  if (!notes.length && !project && !description) return undefined;
   const clip = (s: string) => (s.length > config.memory.maxChars ? `${s.slice(0, config.memory.maxChars)}\n… (cut)` : s);
   const render = (found: Note[]) => found.map((n) => renderNote(paths.root, n)).join("\n\n");
   return {
     brief: (query) => {
       const list = (head: string, lines: string[]) => (lines.length ? `# ${head}\n${lines.map((l) => `- ${l}`).join("\n")}` : "");
       const found = searchNotes(notes, { query }, 3);
+      // At most half, so that a long description never pushes out where the project stands.
+      const half = Math.floor(config.memory.maxChars / 2);
+      const day = describedOn(paths);
       return clip(
         [
+          description && `${description.length > half ? `${description.slice(0, half)}\n… (cut)` : description}${day ? `\n(Described on ${day}; the code wins where it has changed since.)` : ""}`,
           project,
           list("Open plans", openPlans(paths)),
           notes[0] ? list("Commits since the last note", commitsSince(paths.root, notes[0].head)) : "",

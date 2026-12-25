@@ -20,6 +20,7 @@ import { externalQuery } from "./openai.js";
  */
 
 const DISPLAY: Record<AgentName, string> = {
+  bonobo: "Bonobo",
   howler: "Howler",
   tarsier: "Tarsier",
   chimp: "Chimp",
@@ -193,7 +194,8 @@ async function queryOnce(
           if (block.type !== "tool_use") continue;
           const input = block.input as Record<string, unknown>;
           if ((block.name === "Edit" || block.name === "Write") && typeof input.file_path === "string") wrote.push(path.relative(options.cwd ?? process.cwd(), path.resolve(options.cwd ?? process.cwd(), input.file_path)));
-          toolSink?.(`${name} › ${toolLine(block.name, input, options.cwd)}`);
+          // Handing in the result is the end of every call, not something it did.
+          if (block.name !== "StructuredOutput") toolSink?.(`${name} › ${toolLine(block.name, input, options.cwd)}`);
         }
     }
   } catch (err) {

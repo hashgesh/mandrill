@@ -6,12 +6,14 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { loadConfig } from "../src/core/config.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { openLines, parsePhase, searchHistory, View, type ViewProps } from "../src/tui/app.js";
-import { answerMenu, argHint, atToken, ghostFor, menuItems as menuFor, MODES, parseInput, suggest, withAnswers, type MenuContext } from "../src/tui/commands.js";
+import { openLines, parsePhase, planFacts, searchHistory, stepLabel, View, type ViewProps } from "../src/tui/app.js";
+import { answerMenu, argHint, atToken, ghostFor, intentsFor, menuItems as menuFor, parseInput, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
 import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
 import { at as textAt, edit, EMPTY, insert, verticalMove } from "../src/tui/editor.js";
-import { bannerRows, gradient } from "../src/tui/banner.js";
+import { gradient, headerRows } from "../src/tui/banner.js";
 import { activeAgents, agentsIn, doSnapshot, FAST_DO_ID, graphLines, graphText, shortPhase, type Segment } from "../src/tui/graph.js";
+import { condense } from "../src/tui/condense.js";
+import { CARD, LINE } from "../src/tui/theme.js";
 import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loadSettings, saveSettings, sessionsDir } from "../src/tui/session.js";
 
 const node = (id: string, dependsOn: string[] = [], kind: TaskNode["kind"] = "work"): TaskNode => ({
@@ -73,127 +75,195 @@ describe("graphLines", () => {
     },
   };
 
-  it("lays the plan out top to bottom with dagre: ranks centred, edges from a box's bottom into what it feeds", () => {
-    const view = graphLines(graph, state, Date.parse(at(90)), 0, { wire: "Capuchin is working" }, 40);
-    expect(graphText(view.lines)).toBe(
-      [
-        "           ╭───────────────╮",
-        "           │ ✔ routes      │",
-        "           │ 1m11s · $0.22 │",
-        "           ╰───────┬───────╯",
-        "                   │",
-        "╭──────────┬───────┴──────────╮",
-        "│          ▼                  ▼",
-        "│  ╭───────────────╮  ┏━━━━━━━━━━━━━━━┓",
-        "│  │ ✘ docs        │  ┃ ⠋ wire        ┃",
-        "│  │ 8s · $0.10 ·… │  ┃ 18s · Capuch… ┃",
-        "│  ╰───────────────╯  ┗━━━━━━━┳━━━━━━━┛",
-        "│                             │",
-        "╰──────────────────┬──────────╯",
-        "                   ▼",
-        "           ╭───────────────╮",
-        "           │ · notes       │",
-        "           │ waiting       │",
-        "           ╰───────────────╯",
-      ].join("\n"),
-    );
-    expect(view.focusRow).toBe(7); // the running box
+  const rowsOf = (...a: Parameters<typeof graphLines>) => graphText(graphLines(...a).lines).split("\n");
+  /** The style of the cell at a row and column. */
+  const cellAt = (lines: Segment[][], row: number, col: number): Segment | undefined => {
+    let x = 0;
+    for (const s of lines[row]!) {
+      if (col < x + s.text.length) return s;
+      x += s.text.length;
+    }
+  };
+
+  it("lays the plan out in steps, top to bottom: a card per node, what runs side by side in one row", () => {
+    const view = graphLines(graph, state, Date.parse(at(90)), 0, { wire: "Capuchin is working" }, 48, 1);
+    expect(graphText(view.lines).split("\n").map((l) => l.trimEnd())).toEqual([
+      "             ▐ ✔ routes     1m11s",
+      "             ▐   Capuchin   $0.22",
+      "╭────────────┬─────────┴────────────╮",
+      "│            ▼                      ▼",
+      "│  ▐ ✘ docs          8s   ▐ ⠋ wire         18s",
+      "│  ▐   gate failed        ▐   Capuchin working",
+      "╰──────────────────────┬────────────╯",
+      "                       ▼",
+      "             ▐ · notes",
+      "             ▐   Capuchin",
+    ]);
+    expect(view.focusRow).toBe(4); // the running card
+    expect(view.hidden).toBe(0);
   });
 
-  it("keeps boxes that could swap in plan order, and routes an edge that skips a rank around the boxes", () => {
-    const fan = graphOf([node("plan"), node("a", ["plan"]), node("b", ["plan"]), node("c", ["plan"]), node("merge", ["a", "b", "c"])]);
-    const row = graphText(graphLines(fan, null, 0, 0, {}, 56).lines).split("\n")[8]!;
-    expect(row.indexOf(" a ")).toBeLessThan(row.indexOf(" b "));
-    expect(row.indexOf(" b ")).toBeLessThan(row.indexOf(" c "));
-    const skip = graphText(graphLines(graphOf([node("setup"), node("core", ["setup"]), node("api", ["core"]), node("e2e", ["api", "setup"])]), null, 0, 0, {}, 56).lines);
-    const boxes = skip.split("\n").filter((l) => l.includes("│ · "));
-    expect(boxes.length).toBe(4);
-    for (const l of boxes.slice(1, 3)) expect(l.trimStart().startsWith("│  │")).toBe(true); // the long edge runs beside core and api
+  it("draws roomier cards when the rows allow, never more rows than there are when a tighter way fits", () => {
+    const height = (room?: number) => graphLines(graph, state, 0, 0, {}, 48, room).lines.length;
+    expect([height(), height(17), height(15), height(5)]).toEqual([18, 16, 10, 10]);
   });
 
-  it("names each node's agent when the plan has a crew: Capuchin without one, Gibbon for an explore node", () => {
+  it("puts a node in the row after the last it waits for, so a row is what can run together", () => {
+    // By its reader alone "look" could wait until just before "docs"; it can start with core.
+    const rows = rowsOf(graphOf([node("base"), node("core", ["base"]), node("look", ["base"]), node("api", ["core"]), node("docs", ["api", "look"])]), null, 0, 0, {}, 60, 1);
+    const row = (id: string) => rows.findIndex((l) => l.includes(`· ${id}`));
+    expect(row("look")).toBe(row("core"));
+    expect(row("docs")).toBeGreaterThan(row("api"));
+  });
+
+  it("keeps cards that could swap in plan order, and takes an edge that skips a row around the cards", () => {
+    const fan = rowsOf(graphOf([node("plan"), node("a", ["plan"]), node("b", ["plan"]), node("c", ["plan"]), node("merge", ["a", "b", "c"])]), null, 0, 0, {}, 64, 1);
+    expect(fan[4]).toMatch(/· a .*· b .*· c /);
+    const skip = rowsOf(graphOf([node("setup"), node("core", ["setup"]), node("api", ["core"]), node("e2e", ["api", "setup"])]), null, 0, 0, {}, 56, 1);
+    for (const id of ["core", "api"]) expect(skip.find((l) => l.includes(`· ${id}`))!.trimStart()).toMatch(/^│ {2}▐/);
+    // core and api stand right under what they wait for: straight arrows, no jog.
+    expect(skip.filter((l) => l.includes("▼")).map((l) => l.indexOf("▼"))).toEqual(Array(3).fill(27));
+  });
+
+  it("gives lines that do not join tracks of their own, and passes one over the other where they cross", () => {
+    const x = graphOf([node("a"), node("b"), node("c", ["a"]), node("d", ["a", "b"]), node("e", ["b"]), node("f", ["c", "e"]), node("g", ["d", "a"])]);
+    const rows = rowsOf(x, null, 0, 0, {}, 70, 1);
+    const between = rows.slice(2, rows.findIndex((l) => l.includes("▼")));
+    expect(between).toHaveLength(2); // a's lines and b's
+    expect(between[0]).toContain("─│─"); // b's line comes down through a's, not into it
+    expect(between.join("")).not.toContain("┼");
+  });
+
+  it("shows the part around the running card when a row is wider than the panel, and counts the rest", () => {
+    const ids = "abcdefgh".split("");
+    const wide = graphOf(ids.map((id) => node(id)));
+    const running = { ...state, nodes: Object.fromEntries(ids.map((id) => [id, { ...fresh, status: id === "g" ? ("running" as const) : ("pending" as const) }])) };
+    const view = graphLines(wide, running, 0, 0, {}, 60, 1);
+    expect(graphText(view.lines)).toContain("⠋ g");
+    expect(view.hidden).toBeGreaterThan(3);
+    for (const l of view.lines) expect(l.reduce((n, seg) => n + seg.text.length, 0)).toBeLessThanOrEqual(60);
+  });
+
+  it("names each node's agent: its own, Capuchin without one, Gibbon for an explore node", () => {
     const agent = { name: "saki-routes", specialty: "s", instructions: "i", model: null, effort: "low" as const };
     const crewed = { ...graphOf([node("look", [], "explore"), node("routes", ["look"]), node("docs", ["routes"])]), crew: { agents: [agent], assignments: [{ node: "routes", agent: "saki-routes" }] } };
-    const rows = graphText(graphLines(crewed, null, 0, 0, {}, 40).lines).split("\n");
-    expect(rows).toHaveLength(3 * 5 + 2 * 3);
-    expect([rows[3], rows[11], rows[19]].map((r) => r?.replace(/[│ ]/g, ""))).toEqual(["Gibbon", "saki-routes", "Capuchin"]);
-    expect(rows[4]).toMatch(/╰─+┬─+╯/);
+    const rows = rowsOf(crewed, null, 0, 0, {}, 40, 1);
+    expect([rows[1], rows[4], rows[7]].map((r) => r?.replace(/^ *▐ */, "").trim())).toEqual(["Gibbon explores", "saki-routes", "Capuchin"]);
   });
 
-  it("colours lines by where they lead, with a glint moving into the running node", () => {
-    const colorAt = (lines: Segment[][], row: number, col: number) => {
-      let x = 0;
-      for (const s of lines[row]!) {
-        if (col < x + s.text.length) return s.color;
-        x += s.text.length;
-      }
-    };
-    const f0 = graphLines(graph, state, 0, 0, {}, 40).lines;
-    expect(colorAt(f0, 6, 30)).toBe("cyanBright"); // the arrowhead into the running box
-    expect(colorAt(f0, 6, 11)).toBe("red"); // into the failed one
-    expect(colorAt(f0, 13, 19)).toBe("gray"); // into one not started
-    expect(colorAt(f0, 7, 22)).toBe("cyan"); // the running box's heavy border
-    const glint = (f: number) => [21, 22, 23, 24].filter((c) => colorAt(graphLines(graph, state, 0, f, {}, 40).lines, 5, c) === "whiteBright");
+  it("tints a card by its status and a line by where it leads, with a glint moving into the running node", () => {
+    const f0 = graphLines(graph, state, 0, 0, {}, 48, 1).lines;
+    expect(cellAt(f0, 0, 14)?.bg).toBe(CARD.passed);
+    expect(cellAt(f0, 4, 6)?.bg).toBe(CARD.failed);
+    expect(cellAt(f0, 8, 16)?.bg).toBe(CARD.pending);
+    expect(cellAt(f0, 3, 13)?.color).toBe(LINE.failed); // the arrowhead into the failed card
+    expect(cellAt(f0, 7, 23)?.color).toBe(LINE.pending);
+    const glint = (f: number) => [24, 25, 26, 27, 28, 29].map((c) => cellAt(graphLines(graph, state, 0, f, {}, 48, 1).lines, 2, c)?.color);
+    expect(new Set(glint(0)).size).toBe(2);
     expect(glint(0)).not.toEqual(glint(1)); // it moves
   });
 
   it("draws a running node, and the lines into it, in the colours of the agent at work on it", async () => {
     const { AGENT_STOPS } = await import("../src/tui/graph.js");
-    const { gradient } = await import("../src/tui/banner.js");
-    const colorAt = (lines: Segment[][], row: number, col: number) => {
-      let x = 0;
-      for (const s of lines[row]!) {
-        if (col < x + s.text.length) return s.color;
-        x += s.text.length;
-      }
-    };
-    const at = (agent: string, frame: number) => graphLines(graph, state, 0, frame, { wire: `${agent} is working` }, 40).lines;
+    const lines = (agent: string, frame: number) => graphLines(graph, state, 0, frame, { wire: `${agent} is working` }, 48, 1).lines;
     const [dark, light] = [gradient(0, AGENT_STOPS.Capuchin), gradient(1, AGENT_STOPS.Capuchin)];
-    expect(colorAt(at("Capuchin", 0), 6, 30)).toBe(light); // the arrowhead
-    expect(colorAt(at("Capuchin", 0), 7, 22)).toBe(light); // the border breathes: light at frame 0,
-    expect(colorAt(at("Capuchin", 10), 7, 22)).toBe(dark); // dark half way
-    expect(colorAt(at("Macaque", 0), 7, 22)).toBe(gradient(1, AGENT_STOPS.Macaque)); // another agent, its own colour
-    const line = [21, 22, 23, 24].map((c) => colorAt(at("Capuchin", 0), 5, c));
-    expect(new Set(line)).toEqual(new Set([dark, light])); // the glint in the agent's light colour along its dark line
+    expect(cellAt(lines("Capuchin", 0), 3, 36)?.color).toBe(light); // the arrowhead
+    expect(cellAt(lines("Capuchin", 0), 4, 26)?.color).toBe(light); // the bar breathes: light at frame 0,
+    expect(cellAt(lines("Capuchin", 10), 4, 26)?.color).toBe(dark); // dark half way
+    expect(cellAt(lines("Macaque", 0), 4, 26)?.color).toBe(gradient(1, AGENT_STOPS.Macaque)); // another agent, its own colour
   });
 });
 
 describe("commands", () => {
-  it("sends plain text to the current mode", () => {
-    expect(parseInput("add slugify", "plan", null)).toEqual({ kind: "cli", args: ["plan", "add slugify"] });
-    expect(parseInput("fix the typo", "do", null)).toEqual({ kind: "cli", args: ["do", "fix the typo"] });
-    expect(parseInput("for the csv fix", "review", null)).toEqual({ kind: "cli", args: ["review", "--goal", "for the csv fix"] });
-    expect(parseInput("   ", "plan", null)).toBeNull();
-    expect(parseInput("/merge", "plan", "p1")).toEqual({ kind: "cli", args: ["merge", "p1"] });
-    expect(parseInput("/merge", "plan", null)).toMatchObject({ kind: "error" });
+  it("hands plain text to Bonobo, whatever it says", () => {
+    for (const text of ["add slugify", "how does the cache work?"]) expect(parseInput(text, null)).toEqual({ kind: "ask", text });
+    expect(parseInput("   ", null)).toBeNull();
+    expect(parseInput("/merge", "p1")).toEqual({ kind: "cli", args: ["merge", "p1"] });
+    expect(parseInput("/merge", null)).toMatchObject({ kind: "error" });
   });
 
   it("parses slash commands", () => {
-    expect(parseInput("/run", "plan", "p1")).toEqual({ kind: "cli", args: ["run", "--yes", "p1"] });
-    expect(parseInput("/run p2", "plan", "p1")).toEqual({ kind: "cli", args: ["run", "--yes", "p2"] });
-    expect(parseInput("/run", "plan", null)).toMatchObject({ kind: "error" });
-    expect(parseInput("/plan", "do", null)).toMatchObject({ kind: "error" });
-    expect(parseInput("/do add tests", "plan", null)).toEqual({ kind: "cli", args: ["do", "add tests"] });
-    expect(parseInput("/review", "plan", null)).toEqual({ kind: "cli", args: ["review"] });
-    expect(parseInput("/open 2", "plan", null)).toEqual({ kind: "open", target: "2" });
-    expect(parseInput("/exit", "plan", null)).toEqual({ kind: "quit" });
-    expect(parseInput("/nope", "plan", null)).toMatchObject({ kind: "error", message: expect.stringMatching(/Unknown command \/nope/) });
+    expect(parseInput("/run", "p1")).toEqual({ kind: "cli", args: ["run", "--yes", "p1"] });
+    expect(parseInput("/run p2", "p1")).toEqual({ kind: "cli", args: ["run", "--yes", "p2"] });
+    expect(parseInput("/run", null)).toMatchObject({ kind: "error" });
+    expect(parseInput("/plan", null)).toMatchObject({ kind: "error" });
+    expect(parseInput("/do add tests", null)).toEqual({ kind: "cli", args: ["do", "add tests"] });
+    expect(parseInput("/describe", null)).toEqual({ kind: "cli", args: ["describe"] });
+    expect(parseInput("/describe a tea shop", null)).toEqual({ kind: "cli", args: ["describe", "--", "a tea shop"] });
+    expect(parseInput("/review for the csv fix", null)).toEqual({ kind: "cli", args: ["review", "--goal", "for the csv fix"] });
+    expect(parseInput("/review", null)).toEqual({ kind: "cli", args: ["review"] });
+    expect(parseInput("/open 2", null)).toEqual({ kind: "open", target: "2" });
+    expect(parseInput("/exit", null)).toEqual({ kind: "quit" });
+    expect(parseInput("/nope", null)).toMatchObject({ kind: "error", message: expect.stringMatching(/Unknown command \/nope/) });
+  });
+
+  it("offers Bonobo only what can be done now", () => {
+    const always = ["answer", "do", "plan", "review"];
+    const run = (statuses: ("passed" | "failed")[], passed?: boolean): GraphState => ({
+      version: 1, graphId: "g", branch: "b", baseCommit: "c", updatedAt: at(0),
+      nodes: Object.fromEntries(statuses.map((status, i) => [`n${i}`, { ...fresh, status }])),
+      ...(passed === undefined ? {} : { finalReview: { passed, reviewPath: "r", costUsd: 0, at: at(0) } }),
+    }) as GraphState;
+    expect(intentsFor({ hasPlan: false })).toEqual(always);
+    expect(intentsFor({ hasPlan: true, stage: "reviewing" })).toEqual([...always, "run", "revise"]);
+    expect(intentsFor({ hasPlan: true, state: run(["passed", "failed"]) })).toEqual([...always, "run"]);
+    expect(intentsFor({ hasPlan: true, state: run(["passed"], true) })).toEqual([...always, "merge"]);
+    expect(intentsFor({ hasPlan: true, state: run(["passed"], false) })).not.toContain("merge"); // its final review failed
+    expect(intentsFor({ hasPlan: false, stage: "following" })).toEqual([...always, "continue"]);
+  });
+
+  it("gives Bonobo the end of the conversation, without tool calls and within bounds", () => {
+    expect(talkOf([{ kind: "user", text: "hi" }, { kind: "out", text: "  Bonobo › Read a.ts\n  Bonobo › Read b.ts" }, { kind: "answer", text: "hello" }])).toBe("User: hi\nMandrill: hello");
+    const long = talkOf(Array.from({ length: 50 }, (_, i) => ({ kind: "answer" as const, text: `${i} ${"x".repeat(5000)}` })));
+    expect(long.length).toBeLessThan(6100);
+    expect(long).toContain("Mandrill: 49 x"); // the newest is kept
+  });
+
+  it("tells Bonobo how the plan on screen stands", () => {
+    const g = { ...graphOf([node("a"), node("b", ["a"])]), goal: "two\nmore" };
+    expect(planFacts({ graph: g, state: null })).toMatch(/^The plan on screen is \S+ \(not run yet\): two\n- a: .*\n- b: .* \(after a\)$/);
+    const nodes = { a: { ...fresh, status: "failed" as const, reason: "gate npm test failed" }, b: { ...fresh, status: "blocked" as const } };
+    expect(planFacts({ graph: g, state: { nodes } as unknown as GraphState })).toContain("- a: failed (gate npm test failed), ");
+  });
+
+  it("switches verbose, or sets it", () => {
+    expect(parseInput("/verbose", null)).toEqual({ kind: "verbose", on: null });
+    expect(parseInput("/verbose off", null)).toEqual({ kind: "verbose", on: false });
+    expect(parseInput("/verbose ON", null)).toEqual({ kind: "verbose", on: true });
+    expect(parseInput("/verbose loud", null)).toMatchObject({ kind: "error" });
+  });
+
+  it("condenses tool calls to a line per agent, and keeps every other line", () => {
+    const text = (...lines: string[]) => condense([{ kind: "out", text: lines.join("\n") }])[0]!.text.split("\n");
+    expect(text("Bonobo › Read a.ts")).toEqual(["Bonobo › read a.ts"]);
+    expect(text("Orangutan › Read a.ts", "Baboon › Grep x", "Orangutan › Read a.ts", "Baboon › Glob *.ts")).toEqual(["Orangutan › read a.ts", "Baboon › searched 2 times"]);
+    expect(text("Capuchin › Write n.ts", "Capuchin › Edit n.ts", "Capuchin › run_gates")).toEqual(["Capuchin › wrote n.ts · ran the gates"]);
+    expect(text("Howler › Read a.ts", "Howler › connection failed, trying again in 2s", "Howler › Read b.ts")).toEqual(["Howler › read a.ts", "Howler › connection failed, trying again in 2s", "Howler › read b.ts"]);
+    // Output on both sides of another entry stays apart.
+    expect(condense([{ kind: "out", text: "a" }, { kind: "ok", text: "done" }, { kind: "out", text: "b" }]).map((e) => e.text)).toEqual(["a", "done", "b"]);
+  });
+
+  it("says what a command does in words", () => {
+    expect(stepLabel(["ask", "--json", "--", "x"])).toBeNull();
+    expect(stepLabel(["do", "--questions", "--json", "--", "x"])).toBe("One change: seeing what to ask first");
+    expect(stepLabel(["run", "--yes", "p1"])).toBe("Running plan p1");
+    expect(stepLabel(["stats"])).toBe("mandrill stats");
   });
 
   it("runs !commands in the shell", () => {
-    expect(parseInput("!git init", "plan", null)).toEqual({ kind: "shell", command: "git init" });
-    expect(parseInput("!  ", "plan", null)).toBeNull();
+    expect(parseInput("!git init", null)).toEqual({ kind: "shell", command: "git init" });
+    expect(parseInput("!  ", null)).toBeNull();
   });
 
   it("hints a command's argument until it is typed", () => {
     expect(argHint("/plan ")).toBe("<goal>");
     expect(argHint("/plan x")).toBeNull();
-    expect(argHint("/stats ")).toBeNull();
+    expect(argHint("/usage ")).toBeNull();
   });
 
   it("suggests commands for what follows the slash", () => {
     expect(suggest("/r").map((c) => c.name).slice(0, 2)).toEqual(["run", "review"]);
-    expect(suggest("/cost").map((c) => c.name)).toEqual(["stats"]); // matched by its description
+    expect(suggest("/cost").map((c) => c.name)).toEqual(["usage"]); // matched by its description
     expect(suggest("/").length).toBeGreaterThan(10);
     expect(suggest("/run x")).toEqual([]);
     expect(suggest("run")).toEqual([]);
@@ -260,7 +330,7 @@ describe("menuItems", () => {
 
   it("lists commands after a slash; enter waits for a required argument", () => {
     const byKey = Object.fromEntries(menuItems("/", plans, null).map((m) => [m.key, m]));
-    expect(byKey.stats).toMatchObject({ submit: "/stats", complete: "/stats" });
+    expect(byKey.usage).toMatchObject({ submit: "/usage", complete: "/usage" });
     expect(byKey.plan).toMatchObject({ submit: null, complete: "/plan " });
     expect(byKey.run).toMatchObject({ submit: null, complete: "/run " }); // opens the plan picker
     expect(byKey.resume).toMatchObject({ submit: null, complete: "/resume " }); // opens the session picker
@@ -277,7 +347,7 @@ describe("menuItems", () => {
       ["2d ago       4 msgs", "fix the csv parser", "/resume s1"],
     ]);
     expect(menuItems("/resume csv", plans, null, { sessions }).map((m) => m.key)).toEqual(["s1"]);
-    expect(parseInput("/resume s1", "plan", null)).toEqual({ kind: "resume", target: "s1" });
+    expect(parseInput("/resume s1", null)).toEqual({ kind: "resume", target: "s1" });
   });
 });
 
@@ -316,11 +386,11 @@ describe("sessions and history", () => {
     const dir = sessionsDir("/some/project");
     expect(dir.startsWith(process.env.XDG_STATE_HOME)).toBe(true);
     expect(sessionsDir("/other/project")).not.toBe(dir);
-    appendEntry(dir, "a", { kind: "user", text: "first goal\nmore", mode: "plan" });
+    appendEntry(dir, "a", { kind: "user", text: "first goal\nmore" });
     appendEntry(dir, "a", { kind: "ok", text: "done" });
     appendEntry(dir, "b", { kind: "info", text: "no prompt here" });
     expect(loadSession(dir, "a")).toEqual([
-      { kind: "user", text: "first goal\nmore", mode: "plan" },
+      { kind: "user", text: "first goal\nmore" },
       { kind: "ok", text: "done" },
     ]);
     expect(listSessions(dir).map((x) => [x.id, x.title, x.entries]).sort()).toEqual([
@@ -353,10 +423,6 @@ describe("planning and history helpers", () => {
     ]);
     expect(answerMenu(q, "postgres")).toEqual([]);
     expect(answerMenu(undefined, "")).toEqual([]);
-  });
-
-  it("cycles plan, fast-do and review", () => {
-    expect(MODES).toEqual(["plan", "do", "review"]);
   });
 
   it("searches history newest first, each entry once, case-insensitively", () => {
@@ -415,8 +481,8 @@ describe("shortPhase and activeAgents", () => {
 
 describe("/memory", () => {
   it("shows the project memory, or searches it", () => {
-    expect(parseInput("/memory", "plan", null)).toEqual({ kind: "cli", args: ["memory"] });
-    expect(parseInput("/memory rate limit", "plan", null)).toEqual({ kind: "cli", args: ["memory", "rate limit"] });
+    expect(parseInput("/memory", null)).toEqual({ kind: "cli", args: ["memory"] });
+    expect(parseInput("/memory rate limit", null)).toEqual({ kind: "cli", args: ["memory", "rate limit"] });
   });
 });
 
@@ -466,6 +532,8 @@ describe("View", () => {
     version: "0.1.0",
     root: "/work/demo",
     model: "claude-opus-5-5",
+    verbose: false,
+    panel: null,
     snap: { graph, state },
     phases: {},
     planPhase: null,
@@ -478,13 +546,12 @@ describe("View", () => {
     graphShown: false,
     fastDo: null,
     entries: [
-      { kind: "user", text: "add rate limiting", mode: "plan" },
+      { kind: "user", text: "add rate limiting" },
       { kind: "step", text: "mandrill plan" },
       { kind: "out", text: "1 node(s) planned" },
       { kind: "ok", text: "done in 12s" },
     ],
     editor: EMPTY,
-    mode: "plan",
     planning: null,
     search: null,
     history: [],
@@ -501,26 +568,34 @@ describe("View", () => {
   });
   const draw = (p: ViewProps) => renderToString(createElement(View, p), { columns: p.width });
 
-  it("shows the banner, the conversation, the input and the mode; the graph only when switched to", () => {
+  it("shows the header, the conversation and the input; the graph only when switched to", () => {
     const out = draw(props());
-    expect(out).toContain("v0.1.0"); // the banner
-    expect(out).not.toContain("◇ add-rate-limit");
-    expect(out).toContain("> add rate limiting (plan)");
+    expect(out.split("\n")[0]).toMatch(/▌mandrill {2}\/work\/demo .*claude-opus-5-5 · v0\.1\.0/);
+    expect(out).not.toContain("◆ add rate limiting");
+    expect(out).toContain("❯ add rate limiting");
     expect(out).toContain("● mandrill plan");
-    expect(out).toContain("⎿  1 node(s) planned");
-    expect(out).toContain("done in 12s");
-    expect(out).toContain("describe a goal");
-    expect(out).toContain("⏵⏵ plan mode");
-    expect(out).toContain("claude-opus-5-5");
+    expect(out).toContain("    1 node(s) planned");
+    expect(out).toContain("✔ done in 12s");
+    expect(out).toContain("ask a question, or say what to change or build");
+    expect(out).toContain("ctrl+g graph");
+    expect(out).not.toContain("mode"); // there is none to pick
+  });
+
+  it("shows an answer's Markdown without its marks", () => {
+    const text = "# Where\nIn `src/a.ts:4`, **not** in b.\n```ts\nconst a = 1;\n```";
+    const out = draw(props({ entries: [{ kind: "answer", text }] }));
+    expect(out).toContain("  Where\n");
+    expect(out).toContain("  In src/a.ts:4, not in b.");
+    expect(out).toContain("  const a = 1;");
+    expect(out).not.toContain("```");
   });
 
   it("lists matching commands while a slash command is typed, and shows a running command", () => {
-    const out = draw(props({ width: 160, editor: textAt("/r"), mode: "review", busy: { label: "review", since: Date.parse(at(50)) } }));
+    const out = draw(props({ width: 160, editor: textAt("/r"), busy: { label: "review", since: Date.parse(at(50)) } }));
     expect(out).toContain("/run [plan]");
     expect(out).toContain("/review [goal]");
-    expect(out).not.toContain("/stats");
-    expect(out).toContain("⏵⏵ review mode");
-    expect(out).toContain("⠋ review 10s · esc to interrupt");
+    expect(out).not.toContain("/usage");
+    expect(out).toContain("⠋ review · 10s · esc to interrupt");
   });
 
   it("shows the plan picker after /run", () => {
@@ -530,38 +605,60 @@ describe("View", () => {
     expect(out).toContain("migrate config");
   });
 
-  it("switches to shell mode on !, and warns outside a git repository", () => {
+  it("sums tool calls up, or with verbose shows each one and the command behind a step", () => {
+    const entries: ViewProps["entries"] = [
+      { kind: "step", text: "Making the change", command: 'mandrill do -- "fix it"' },
+      { kind: "out", text: "  Capuchin › Read src/a.ts\n  Capuchin › Read src/b.ts" },
+      { kind: "out", text: "  Capuchin › Edit src/a.ts" },
+      { kind: "out", text: "gate: npm test" },
+    ];
+    const off = draw(props({ entries }));
+    expect(off).toContain("    Capuchin read 2 files · edited src/a.ts\n    gate: npm test");
+    expect(off).not.toContain("mandrill do");
+    expect(off).toContain("ctrl+o more detail");
+    const on = draw(props({ entries, verbose: true }));
+    expect(on).toContain('● Making the change\n    $ mandrill do -- "fix it"\n    Capuchin Read src/a.ts\n    Capuchin Read src/b.ts\n    Capuchin Edit src/a.ts');
+    expect(on).toContain("ctrl+o less detail");
+  });
+
+  it("marks a shell command after !, and warns outside a git repository", () => {
     const out = draw(props({ editor: textAt("!git init"), isRepo: false }));
     expect(out).toContain("! git init");
-    expect(out).toContain("! shell mode");
+    expect(out).toContain("shell command, runs in the repository");
     expect(out).toContain("Not a git repository");
   });
 
   it("shows what a running node is doing, and the plan-wide phase, in the graph panel", () => {
     const out = draw(props({ width: 160, height: 40, graphShown: true, phases: { docs: "Macaque is repairing (attempt 1 of 2)" }, planPhase: null }));
-    expect(out).toContain("19s · Macaque repairing 1/2");
+    expect(out).toMatch(/⠋ docs +19s/);
+    expect(out).toContain("Macaque repairing 1/2");
     expect(draw(props({ width: 160, height: 40, graphShown: true, planPhase: "final review: Howler is checking" }))).toContain("final review: Howler is checking");
   });
 
   it("shows a multi-line prompt and the second ctrl+c hint", () => {
     const out = draw(props({ editor: textAt("first\nsecond"), quitArmed: true }));
-    expect(out).toMatch(/> first/);
+    expect(out).toMatch(/❯ first/);
     expect(out).toMatch(/│ {3}second/);
     expect(out).toContain("Press ctrl+c again to exit");
   });
 
-  it("shows the graph in place of the conversation, keeping the banner, the input and the status line", () => {
+  it("shows the graph in place of the conversation, keeping the header and the input", () => {
     const out = draw(props({ width: 140, height: 40, graphShown: true }));
-    expect(out).toContain("◇ add-rate-limit");
+    expect(out.split("\n")[2]).toMatch(/◆ add rate limiting .*add-rate-limit/); // right below the header
     expect(out).toContain("ctrl+g conversation");
     expect(out).toContain("1/2 passed · 1 running");
     expect(out).toContain("✔ impl");
     expect(out).toContain("⠋ docs");
-    expect(out).not.toContain("> add rate limiting (plan)"); // the conversation is behind it
-    expect(out).toContain("describe a goal"); // the input stays
-    expect(out).toContain("⏵⏵ plan mode");
-    const running = draw(props({ busy: { label: "run", since: Date.parse(at(50)) } }));
-    expect(running).toContain("ctrl+g graph"); // the way back to it, while the plan runs
+    expect(out).not.toContain("● mandrill plan"); // the conversation is behind it
+    expect(out).toContain("ask a question"); // the input stays
+  });
+
+  it("draws a graph taller than the screen, and says how much is out of view", () => {
+    const ids = Array.from({ length: 14 }, (_, i) => `n${i}`);
+    const chain = graphOf(ids.map((id, i) => node(id, i ? [ids[i - 1]!] : [])));
+    const out = draw(props({ graphShown: true, snap: { graph: chain, state: null } }));
+    expect(out).toMatch(/↓ \d+ rows out of view/);
+    expect(out.split("\n")).toHaveLength(30);
   });
 
   it("shows a fast-do change at work as the chain of its steps", () => {
@@ -569,12 +666,12 @@ describe("View", () => {
       { text: "Capuchin is working", at: Date.parse(at(0)) },
       { text: "gate: npm test", at: Date.parse(at(30)) },
     ];
-    const out = draw(props({ width: 140, height: 40, graphShown: true, mode: "do", busy: { label: "Capuchin working", since: Date.parse(at(0)) }, fastDo: { task: "fix the csv parser", steps } }));
-    expect(out).toContain("◇ fast-do");
+    const out = draw(props({ width: 140, height: 40, graphShown: true, busy: { label: "Capuchin working", since: Date.parse(at(0)) }, fastDo: { task: "fix the csv parser", steps } }));
+    expect(out).toContain("one change");
     expect(out).toContain("fix the csv parser");
     expect(out).toContain("✔ Capuchin working");
     expect(out).toContain("gate npm test");
-    expect(out).not.toContain("◇ add-rate-limit");
+    expect(out).not.toContain("add-rate-limit");
   });
 
   it("wraps long lines of the conversation, but keeps an agent's tool call on one", () => {
@@ -597,10 +694,12 @@ describe("View", () => {
   it("fits open points into the rows left, whole, and counts the rest", () => {
     const open = ["one", "two two two", "three"].map((text) => ({ from: "n", text }));
     expect(openLines(open, 40, 3)).toEqual(["- [n] one", "- [n] two two two", "- [n] three"]);
-    expect(openLines(open, 12, 3)).toEqual(["- [n] one", "…2 more: /status"]);
-    expect(openLines(open, 12, 1)).toEqual(["3 point(s): /status"]);
+    expect(openLines(open, 12, 3)).toEqual(["- [n] one", "…2 more: /status plan"]);
+    expect(openLines(open, 12, 1)).toEqual(["3 point(s): /status plan"]);
     expect(openLines(open, 12, 0)).toEqual([]);
     expect(openLines([], 12, 5)).toEqual([]);
+    expect(openLines([], 12, -3)).toEqual([]); // a graph taller than the panel
+    expect(openLines(open, 12, -3)).toEqual([]);
   });
 
   it("scrolls the conversation and says what is below", () => {
@@ -614,27 +713,26 @@ describe("View", () => {
   });
 
   it("shows executing while a plan runs, and the planning stage while planning", () => {
-    expect(draw(props({ busy: { label: "run", since: Date.parse(at(50)) } }))).toContain("▶ executing plan");
+    expect(draw(props({ busy: { label: "run", since: Date.parse(at(50)) } }))).toContain("executing the plan · 10s");
     const running = draw(props({ width: 180, busy: { label: "run", since: Date.parse(at(50)) }, phases: { docs: "Capuchin is working" } }));
-    expect(running).not.toContain("at work"); // the status line names no agent; the crew bar shows them
     expect(running).toContain("⠋ Capuchin");
     expect(running).not.toContain("Orangutan"); // only the ones at work
     const planning = draw(props({ width: 180, busy: { label: "planning", since: Date.parse(at(50)) }, crew: ["Orangutan", "Baboon"] }));
-    expect(planning).toContain("⠋ Orangutan   ⠋ Baboon");
+    expect(planning).toContain("⠋ Orangutan  ⠋ Baboon  planning");
     expect(draw(props({ width: 180, crew: ["Capuchin"] }))).not.toContain("⠋ Capuchin"); // nothing runs, nobody is at work
-    expect(draw(props({ width: 120, editor: textAt("fix the"), history: ["fix the csv parser"] }))).toContain("> fix the csv parser");
+    expect(draw(props({ width: 120, editor: textAt("fix the"), history: ["fix the csv parser"] }))).toContain("❯ fix the csv parser");
     const mention = draw(props({ width: 120, editor: textAt("look at @comm"), files: ["src/tui/commands.ts"], history: ["look at @commands later"] }));
     expect(mention).toContain("@src/tui/commands.ts"); // the file menu, and no greyed guess beside it
     expect(mention).not.toContain("later");
     const answering = { stage: "answering" as const, for: "do" as const, goal: "g", questions: [{ question: "Which store?", options: ["redis", "in memory"] }, { question: "TTL?", options: [] }], answers: [], round: 1 };
-    const out = draw(props({ width: 180, mode: "do", planning: answering }));
-    expect(out).toContain("⏵⏵ fast-do mode · answering questions (1/2");
+    const out = draw(props({ width: 180, planning: answering }));
+    expect(out).toContain("1/2 · answering Silverback's questions");
     expect(out).toContain("pick an answer below");
     expect(out).toContain("redis"); // the options, under the input
     expect(out).toContain("in memory");
-    expect(draw(props({ width: 180, mode: "do", planning: { ...answering, answers: ["redis"] } }))).toContain("type your answer, or - to let it decide");
-    expect(draw(props({ width: 180, mode: "do", planning: { stage: "following", task: "t" } }))).toContain("type changes to continue this change");
-    expect(draw(props({ width: 180, planning: { stage: "reviewing", planId: graph.id } }))).toContain("reviewing the plan: type changes, /run to execute");
+    expect(draw(props({ width: 180, planning: { ...answering, answers: ["redis"] } }))).toContain("type your answer, or - to let it decide");
+    expect(draw(props({ width: 180, planning: { stage: "following", task: "t" } }))).toContain("type changes to go on with this change");
+    expect(draw(props({ width: 180, planning: { stage: "reviewing", planId: graph.id } }))).toContain("reviewing the plan: type changes, /run executes it");
     const confirming = draw(props({ width: 180, planning: { stage: "confirming", goal: "g" } }));
     expect(confirming).toContain("the brief: plan it?");
     expect(confirming).toContain("yes, plan it");
@@ -654,24 +752,20 @@ describe("View", () => {
     expect(out).toContain("add rate limiting");
   });
 
-  it("shows the banner on top like Claude Code's: the name, the folder; the graph below it", () => {
-    const out = draw(props({ width: 140, height: 40, graphShown: true }));
-    const lines = out.split("\n");
-    const rows = bannerRows(140, 40, true);
-    expect(rows).toBe(9); // the letters (6 rows), the version and the folder, a blank line
-    const banner = lines.slice(0, rows).join("\n");
-    expect(banner).toContain("███╗   ███╗"); // the big M
-    expect(banner).toContain("v0.1.0");
-    expect(banner).toContain("/ commands");
-    expect(banner).toContain("/work/demo");
-    expect(lines.findIndex((l) => l.includes("◇ add-rate-limit"))).toBe(rows); // the graph starts right below
-    expect(bannerRows(140, 20, true)).toBe(4); // a short terminal gets the name as plain text
-    expect(bannerRows(60, 40, true)).toBe(4); // so does a narrow one
+  it("keeps the header to one line, with a warning outside git", () => {
+    expect([headerRows(true), headerRows(false)]).toEqual([2, 3]);
     expect([gradient(0), gradient(0.5), gradient(1)]).toEqual(["#f39c12", "#e8323c", "#3b8fe8"]);
   });
 
-  it("invites a first goal when there are no plans", () => {
-    expect(draw(props({ snap: null, entries: [] }))).toContain("No plans yet. Describe a goal below");
+  it("welcomes an empty conversation: the big name where it fits, what can be typed, the last plan", () => {
+    const out = draw(props({ entries: [], width: 140, height: 40 }));
+    expect(out).toContain("███╗   ███╗");
+    expect(out).toContain("❯ how does the login flow work?");
+    expect(out).toContain("Last plan: add-rate-limit (1/2 passed)");
+    const small = draw(props({ snap: null, entries: [], width: 60, height: 16 }));
+    expect(small).not.toContain("███");
+    expect(small).not.toContain("Last plan");
+    expect(small.split("\n")).toHaveLength(16);
   });
 });
 
@@ -691,8 +785,8 @@ describe("/model", () => {
     ]);
     expect(menuItems("/model ", [], null, { model: "haiku", models })[2]!.label).toBe("● Haiku");
     expect(menuItems("/model fast", [], null, { models }).map((m) => m.key)).toEqual(["haiku"]);
-    expect(parseInput("/model my-local-model", "plan", null)).toEqual({ kind: "model", target: "my-local-model" });
-    expect(parseInput("/model", "plan", null)).toEqual({ kind: "model", target: null });
+    expect(parseInput("/model my-local-model", null)).toEqual({ kind: "model", target: "my-local-model" });
+    expect(parseInput("/model", null)).toEqual({ kind: "model", target: null });
   });
 
   it("keeps the pick per folder, and MANDRILL_MODEL replaces only the default model", () => {

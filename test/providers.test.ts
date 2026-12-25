@@ -138,7 +138,7 @@ describe("a worker on a chat-completions provider", () => {
     expect(readFileSync(path.join(dir, "app.ts"), "utf8")).toBe("export const answer = $&42;\n");
     expect(r).toMatchObject({ output: report, denied: [], turns: 3 });
     expect(r.costUsd).toBeCloseTo((600 * 1 + 400 * 0.1 + 100 * 10) / 1e6);
-    expect(lines).toEqual(["Capuchin › Read app.ts", "Capuchin › Edit app.ts", "Capuchin › StructuredOutput"]);
+    expect(lines).toEqual(["Capuchin › Read app.ts", "Capuchin › Edit app.ts"]);
     expect(sink.entries).toMatchObject([{ agent: "capuchin", model: "fake/m", ok: true, turns: 3, usage: { input: 600, output: 100, cacheRead: 400, cacheWrite: 0 } }]);
     expect(sink.entries[0]).not.toHaveProperty("unpriced");
 

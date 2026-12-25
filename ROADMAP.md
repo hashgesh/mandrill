@@ -11,6 +11,8 @@
 
 | bileşen | komut / ayar | durum |
 |---|---|---|
+| Bonobo (karşılama) | `mandrill ask`, TUI | kod hazır; yönlendirmesi gerçek modelle denenmedi |
+| Chimp (proje tanımı) | `mandrill describe` | kod hazır; gerçek modelle denenmedi |
 | Howler (review kapısı) | `mandrill review [--goal]` | hazır |
 | Tarsier (indeks) | `mandrill index` | hazır |
 | Capuchin + Macaque (iş + onarım) | `mandrill do` | hazır |
@@ -109,6 +111,13 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    düğüme bölünüyordu (artık tek düğüm); Mandrill boş bir kadro taslağı gönderip ikinci kez çağrılmıştı (şema
    artık boş atamayı oturum içinde geri çevirir); plan yorum metnini dikte edince eksik kelime "major" oldu.
    *Beklemede (kullanıcı kararı, 2026-12-25):* ölçümler bu seviyede bırakıldı. Dönülürse: aynı 2 koşu (≈ $3-4).
+0. **TUI yenilendi, mod seçimi kalktı (2026-12-25): yazıldı, yönlendirme gerçek modelle denenmedi.** Düz yazı
+   Bonobo'ya gider (`mandrill ask`): cevaplar ya da o an mümkün olan işlerden birini seçer (`intentsFor`), işi
+   kod başlatır. Grafik: dolgulu kartlar, adım başına bir satır, birleşmeyen çizgilere ayrı yol, yere göre
+   sıkışan düzen. Sığmayan grafikte TUI'nin çökmesi de düzeldi. Sahte sunucuyla uçtan uca denendi.
+   *Sıradaki:* niyeti önceden belli 20-30 mesajla (TR/EN; soru, tek değişiklik, plan, "çalıştır", "bunu da ekle")
+   gerçek denemede doğruluk ve mesaj başı maliyet. *Bitti:* en az %90 doğru, yanlışların hiçbiri sormadan iş
+   başlatmıyor; daha ucuz `ask.model` aynı ölçütle seçildi.
 0. **Model sağlayıcıları (2026-12-25): yazıldı, gerçek sağlayıcıyla denenmedi.** `<sağlayıcı>/<model>` adı her
    ajan için geçerli: openai, openrouter, gemini, deepseek, ollama ve config'e eklenen OpenAI uyumlu adresler
    (`src/core/providers.ts`, `src/agents/openai.ts`, `src/agents/files.ts`). Kullanıcının PC'sinde push edilmemiş

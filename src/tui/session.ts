@@ -11,10 +11,11 @@ import path from "node:path";
  */
 
 export interface SessionEntry {
-  kind: "user" | "step" | "out" | "ok" | "bad" | "info" | "ask";
+  kind: "user" | "step" | "out" | "ok" | "bad" | "info" | "ask" | "answer";
   text: string;
-  mode?: "plan" | "do" | "review";
   shell?: boolean;
+  /** A step's command as it was run, shown with verbose on. */
+  command?: string;
 }
 
 export interface SessionInfo {
@@ -78,6 +79,8 @@ export function listSessions(dir: string): SessionInfo[] {
 /** Per-folder choices kept between sessions, such as the /model pick. */
 export interface Settings {
   model?: string;
+  /** Show every tool call and the commands behind the steps. */
+  verbose?: boolean;
 }
 
 export function loadSettings(dir: string): Settings {

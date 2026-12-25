@@ -31,13 +31,13 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 
 - `src/cli.ts` — commander entry and all commands. Exit codes are contractual: `0`
   ok/gate passed, `1` gate failed, `2` usage or runtime error.
-- `src/agents/` — monkey-named roles (Howler review, Tarsier index, Silverback plan,
+- `src/agents/` — monkey-named roles (Bonobo reads TUI messages, Howler review, Tarsier index, Silverback plan,
   Orangutan + Baboon plan review, Mandrill staffing, Chimp memory, Capuchin work, Macaque repair, Gibbon explore; see `roster.ts`). `sdk.ts` is the only
   code that calls the Agent SDK; `policy.ts` is the only tool-access decision. `openai.ts` (with `files.ts`, its
   file tools) runs the same agents on other providers, which `src/core/providers.ts` defines.
 - `src/review/`, `src/index/`, `src/work/`, `src/graph/` — one stage each; `src/graph/`
   also holds plan validation, the deterministic Troop scheduler, and git worktree/merge.
-- `src/tui/` — Ink app; `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
+- `src/tui/` — Ink app (`graph.ts` draws plans, `theme.ts` holds the colours; it runs the CLI itself, never a pipeline of its own); `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
   (zod), paths, init. Build output and `bench/results/` are gitignored.
 - Defaults live in the zod schema in `src/core/config.ts`; `.mandrill/config.json` is
   this repo's own snapshot, not the definition. `mandrill init` writes schema defaults.
@@ -61,6 +61,8 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - `WriteGuard` (`src/work/contract.ts`) owns the writes contract. Agents have no shell;
   gates are fixed commands Mandrill runs, and changed files are measured from git, not
   self-reported.
+- Bonobo (`mandrill ask`) only picks among the intents it is offered (`intentsFor`, `src/tui/commands.ts`); code
+  checks the pick and starts the work. Merging still asks the user.
 - Control flow is deterministic (`src/work/run.ts`, `src/graph/troop.ts`), not agents
   chatting. Plan graphs are validated by code (`src/graph/schema.ts`): no cycles,
   disjoint writes for nodes that can run in parallel.

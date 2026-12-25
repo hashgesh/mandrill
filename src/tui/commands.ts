@@ -1,25 +1,16 @@
 import { planMark, planTime, type PlanRow } from "./data.js";
-import type { SessionInfo } from "./session.js";
+import type { Intent } from "../agents/bonobo.js";
+import type { GraphState } from "../graph/schema.js";
+import { summarize } from "../graph/troop.js";
+import { TABS, type Tab } from "./panel.js";
+import type { SessionEntry, SessionInfo } from "./session.js";
 
 /**
- * What the TUI's input line means, Claude Code style. Plain text goes to the
- * current mode's command, "/name args" picks a command and "!cmd" runs a shell
- * command. Commands that do work run the mandrill CLI itself, so the TUI never
+ * What the TUI's input line means, Claude Code style. Plain text goes to Bonobo,
+ * who decides what it asks for (mandrill ask); "/name args" picks a command and
+ * "!cmd" runs a shell command. Commands that do work run the mandrill CLI itself, so the TUI never
  * has its own copy of the pipeline.
  */
-
-/** The modes shift+tab cycles through. Executing a plan is not one: /run switches to it by itself. */
-export const MODES = ["plan", "do", "review"] as const;
-export type Mode = (typeof MODES)[number];
-
-/** How a mode is named on screen: "do" is fast-do, one change without a plan. */
-export const MODE_LABEL: Record<Mode, string> = { plan: "plan", do: "fast-do", review: "review" };
-
-export const MODE_HELP: Record<Mode, string> = {
-  plan: "describe a goal; Silverback asks, then plans it",
-  do: "describe a one-off change; Silverback asks if needed, Capuchin makes it",
-  review: "optionally say what the change is for; Howler reviews it",
-};
 
 /** A question Silverback asks before planning or a fast-do change, with the answers it expects. */
 export interface AskedQuestion {
@@ -59,14 +50,17 @@ export const COMMANDS: SlashCommand[] = [
   { name: "plan", args: "<goal>", description: "plan a goal as a graph of nodes" },
   { name: "do", args: "<task>", description: "do one task, checked by the gates" },
   { name: "review", args: "[goal]", description: "review uncommitted changes" },
+  { name: "describe", args: "[about]", description: "write what the project is, for the agents; add what they should know" },
   { name: "index", description: "summarize the repository for the agents" },
-  { name: "status", description: "the shown plan's node states" },
-  { name: "stats", description: "cost, tokens and gate results" },
+  { name: "status", args: "[config|usage|plan]", description: "a panel: version, model, project; settings; what was used; the shown plan's nodes" },
+  { name: "config", description: "the panel at its settings" },
+  { name: "usage", description: "the panel at cost, tokens and gate results" },
   { name: "memory", args: "[words]", description: "what the project remembers: where it stands, or notes on some words" },
   { name: "plans", description: "list plans" },
   { name: "open", args: "<n|id>", description: "show another plan (n from /plans)" },
   { name: "follow", description: "show the newest plan again" },
   { name: "model", args: "[model]", description: "choose the model the agents use" },
+  { name: "verbose", args: "[on|off]", description: "show every tool call and the commands run, or a line for each agent (ctrl+o)" },
   { name: "resume", args: "[session]", description: "go back to an earlier conversation" },
   { name: "clear", description: "start a new conversation; this one stays in /resume" },
   { name: "help", description: "commands and keys" },
@@ -75,10 +69,13 @@ export const COMMANDS: SlashCommand[] = [
 
 export type Action =
   | { kind: "cli"; args: string[] }
+  | { kind: "ask"; text: string }
   | { kind: "shell"; command: string }
   | { kind: "open"; target: string }
   | { kind: "resume"; target: string }
   | { kind: "model"; target: string | null }
+  | { kind: "panel"; tab: Tab }
+  | { kind: "verbose"; on: boolean | null }
   | { kind: "follow" | "plans" | "clear" | "help" | "quit" }
   | { kind: "error"; message: string };
 
@@ -92,7 +89,7 @@ export function suggest(text: string): SlashCommand[] {
   return COMMANDS.filter((c) => rank(c) < 3).sort((a, b) => rank(a) - rank(b));
 }
 
-/** What a picked command becomes in the input: "/plan " waits for its goal, "/stats" runs as it is. */
+/** What a picked command becomes in the input: "/plan " waits for its goal, "/usage" runs as it is. */
 export const completion = (c: SlashCommand): string => `/${c.name}${c.args ? " " : ""}`;
 
 /** A row of the menu under the input. Enter sends `submit`, or puts `complete` in the input when it is null. */
@@ -217,20 +214,22 @@ export function argHint(text: string): string | null {
   return (m && COMMANDS.find((c) => c.name === m[1]?.toLowerCase())?.args) ?? null;
 }
 
-export function parseInput(text: string, mode: Mode, shownPlan: string | null): Action | null {
+export function parseInput(text: string, shownPlan: string | null): Action | null {
   const line = text.trim();
   if (!line) return null;
   if (line.startsWith("!")) return line.slice(1).trim() ? { kind: "shell", command: line.slice(1).trim() } : null;
-  if (!line.startsWith("/")) return modeAction(mode, line);
+  if (!line.startsWith("/")) return { kind: "ask", text: line };
 
   const [name = "", ...rest] = line.slice(1).split(/\s+/);
   const arg = rest.join(" ");
   switch (name.toLowerCase()) {
     case "plan":
     case "do":
-      return arg ? modeAction(name.toLowerCase() as Mode, arg) : { kind: "error", message: `/${name} needs ${name === "plan" ? "a goal" : "a task"}.` };
+      return arg ? { kind: "cli", args: [name.toLowerCase(), arg] } : { kind: "error", message: `/${name} needs ${name === "plan" ? "a goal" : "a task"}.` };
     case "review":
-      return modeAction("review", arg);
+      return { kind: "cli", args: arg ? ["review", "--goal", arg] : ["review"] };
+    case "describe":
+      return { kind: "cli", args: arg ? ["describe", "--", arg] : ["describe"] };
     case "run": {
       const id = arg || shownPlan;
       return id ? { kind: "cli", args: ["run", "--yes", id] } : { kind: "error", message: 'No plan to run. Plan one first: /plan "<goal>".' };
@@ -239,17 +238,28 @@ export function parseInput(text: string, mode: Mode, shownPlan: string | null): 
       const id = arg || shownPlan;
       return id ? { kind: "cli", args: ["merge", id] } : { kind: "error", message: "No plan to merge; see /plans." };
     }
-    case "status":
-      return { kind: "cli", args: shownPlan ? ["status", shownPlan] : ["status"] };
+    case "status": {
+      const tab = TABS.find((t) => t.toLowerCase() === (arg || "status").toLowerCase());
+      return tab ? { kind: "panel", tab } : { kind: "error", message: `/status takes ${TABS.slice(1).map((t) => t.toLowerCase()).join(", ")}, or nothing.` };
+    }
+    case "config":
+      return { kind: "panel", tab: "Config" };
+    case "usage":
+    case "stats":
+      return { kind: "panel", tab: "Usage" };
     case "memory":
       return { kind: "cli", args: arg ? ["memory", arg] : ["memory"] };
-    case "stats":
     case "index":
       return { kind: "cli", args: [name.toLowerCase()] };
     case "open":
       return arg ? { kind: "open", target: arg } : { kind: "error", message: "/open needs a plan number or id; see /plans." };
     case "model":
       return { kind: "model", target: arg || null };
+    case "verbose": {
+      const to = arg.toLowerCase();
+      if (to && to !== "on" && to !== "off") return { kind: "error", message: "/verbose takes on or off; alone it switches." };
+      return { kind: "verbose", on: to ? to === "on" : null };
+    }
     case "resume":
       return arg ? { kind: "resume", target: arg } : { kind: "error", message: "Type /resume and a space, then pick a conversation from the list." };
     case "follow":
@@ -265,7 +275,35 @@ export function parseInput(text: string, mode: Mode, shownPlan: string | null): 
   }
 }
 
-function modeAction(mode: Mode, text: string): Action {
-  if (mode === "review") return { kind: "cli", args: text ? ["review", "--goal", text] : ["review"] };
-  return { kind: "cli", args: [mode, text] };
+/** What plain text may ask for, given what is on screen: a plan is run, merged or revised only when there is one to. */
+export function intentsFor(on: { stage?: "reviewing" | "following" | string; state?: GraphState | null; hasPlan: boolean }): Intent[] {
+  const done = !!on.state && summarize(on.state).done;
+  return [
+    "answer",
+    "do",
+    "plan",
+    "review",
+    ...(on.hasPlan && !done ? (["run"] as const) : []),
+    ...(done && on.state?.finalReview?.passed !== false ? (["merge"] as const) : []),
+    ...(on.stage === "reviewing" ? (["revise"] as const) : []),
+    ...(on.stage === "following" ? (["continue"] as const) : []),
+  ];
+}
+
+const TALK_CHARS = 6000;
+const ENTRY_CHARS = 1200;
+
+/** The end of the conversation, for Bonobo: who said what, without the agents' tool calls and what was only run. */
+export function talkOf(entries: SessionEntry[]): string {
+  const lines: string[] = [];
+  let room = TALK_CHARS;
+  for (const e of [...entries].reverse()) {
+    if (e.kind === "ok" || e.kind === "step") continue; // what was run shows in what it said
+    const text = e.text.split("\n").filter((l) => !/ › /.test(l)).join("\n").trim();
+    if (!text) continue;
+    const line = `${e.kind === "user" ? "User" : "Mandrill"}: ${text.length > ENTRY_CHARS ? `${text.slice(0, ENTRY_CHARS)}…` : text}`;
+    if ((room -= line.length) < 0) break;
+    lines.unshift(line);
+  }
+  return lines.join("\n");
 }

@@ -4,6 +4,13 @@
  * in the task graph. See VISION.md → "Ajan kadrosu".
  */
 export const ROSTER = {
+  bonobo: {
+    name: "Bonobo",
+    animal: "Bonobo",
+    role: "Karşılayıcı: yazılanı okur; soruyu koda bakarak cevaplar, işi plana, tek değişikliğe veya review'a yönlendirir.",
+    llm: true,
+    status: "available",
+  },
   mandrill: {
     name: "Mandrill",
     animal: "Mandril",
@@ -28,7 +35,7 @@ export const ROSTER = {
   chimp: {
     name: "Chimp",
     animal: "Şempanze",
-    role: "Proje hafızası: biten her işin notunu ve projenin son durumunu yazar; ajanlar bunları okur.",
+    role: "Proje hafızası: projenin tanımını, biten her işin notunu ve projenin son durumunu yazar; ajanlar bunları okur.",
     llm: true,
     status: "available",
   },

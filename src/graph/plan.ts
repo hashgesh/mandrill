@@ -27,13 +27,13 @@ export function describeDefaultGates(config: MandrillConfig): string[] {
   return [...config.work.gates.map((c) => `command "${c}"`), ...(config.work.review ? ["Howler review"] : [])];
 }
 
-function planningMap(paths: MandrillPaths, config: MandrillConfig, onEvent?: (e: string) => void): string | undefined {
+export function planningMap(paths: MandrillPaths, maxBytes: number, onEvent?: (e: string) => void): string | undefined {
   try {
     const index = loadIndex(paths.index);
-    if (index && Object.keys(index.entries).length > 0) return buildRepoMap(index, [], config.plan.mapBytes).text;
+    if (index && Object.keys(index.entries).length > 0) return buildRepoMap(index, [], maxBytes).text;
   } catch (err) {
     if (!(err instanceof IndexStoreError)) throw err;
-    onEvent?.(`warning: planning without the repository map: ${err.message}`);
+    onEvent?.(`warning: going on without the repository map: ${err.message}`);
   }
   return undefined;
 }
@@ -53,7 +53,7 @@ export async function planQuestions(
     cwd: paths.root,
     goal,
     purpose: opts.purpose ?? "plan",
-    repoMap: planningMap(paths, config, opts.onEvent),
+    repoMap: planningMap(paths, config.plan.mapBytes, opts.onEvent),
     memory: memory?.brief(goal),
     recall: memory?.recall,
     model: config.plan.model ?? config.model,
@@ -121,7 +121,7 @@ export async function runPlan(
   if (opts.revise && !userFeedback) throw new PlanError("Say what to change in the plan.", []);
   const now = opts.now ?? (() => new Date());
   const model = config.plan.model ?? config.model;
-  const repoMap = planningMap(paths, config, opts.onEvent);
+  const repoMap = planningMap(paths, config.plan.mapBytes, opts.onEvent);
   const access = memoryAccess(paths, config);
   const memory = { memory: access?.brief(goal), recall: access?.recall };
   const defaultGates = describeDefaultGates(config);

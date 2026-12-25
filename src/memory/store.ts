@@ -6,7 +6,7 @@ import { git, GitError } from "../graph/git.js";
 
 /**
  * The project memory on disk, .mandrill/memory/: PROJECT.md, one page on where the
- * project stands, and notes/<work id>.json, one per piece of work. Unlike the rest of
+ * project stands, DESCRIPTION.md, what the project is (mandrill describe), and notes/<work id>.json, one per piece of work. Unlike the rest of
  * Mandrill's state it is meant to be committed, so one file per note keeps merges easy.
  */
 
@@ -30,9 +30,30 @@ export const NoteSchema = z.object({
 export type Note = z.infer<typeof NoteSchema>;
 
 const projectFile = (paths: MandrillPaths) => path.join(paths.memory, "PROJECT.md");
+const descriptionFile = (paths: MandrillPaths) => path.join(paths.memory, "DESCRIPTION.md");
 const notesDir = (paths: MandrillPaths) => path.join(paths.memory, "notes");
 
-export const loadProject = (paths: MandrillPaths): string => (existsSync(projectFile(paths)) ? readFileSync(projectFile(paths), "utf8").trim() : "");
+const loadPage = (file: string): string => (existsSync(file) ? readFileSync(file, "utf8").trim() : "");
+export const loadProject = (paths: MandrillPaths): string => loadPage(projectFile(paths));
+
+const DESCRIBED = /\n*^<!-- mandrill describe, (\d{4}-\d{2}-\d{2}) -->$/m;
+/** What the project is, as Chimp wrote and people edited it; empty when it was never described. */
+export const loadDescription = (paths: MandrillPaths): string => loadPage(descriptionFile(paths)).replace(DESCRIBED, "").trim();
+/** The day it was last written, as readers must know how old it is. */
+export const describedOn = (paths: MandrillPaths): string | undefined => DESCRIBED.exec(loadPage(descriptionFile(paths)))?.[1];
+
+/** A whole file or none: readers and an interrupt never meet half of one. */
+function write(file: string, text: string): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, file);
+}
+
+export function saveDescription(paths: MandrillPaths, description: string, at: Date): string {
+  mkdirSync(paths.memory, { recursive: true });
+  write(descriptionFile(paths), `${description.replace(DESCRIBED, "").trim()}\n\n<!-- mandrill describe, ${at.toISOString().slice(0, 10)} -->\n`);
+  return descriptionFile(paths);
+}
 
 /** All notes, newest first. An unreadable one is skipped: a bad merge must not stop work. */
 export function loadNotes(paths: MandrillPaths): Note[] {
@@ -50,11 +71,6 @@ export function loadNotes(paths: MandrillPaths): Note[] {
 
 export function saveMemory(paths: MandrillPaths, note: Note, project: string): void {
   mkdirSync(notesDir(paths), { recursive: true });
-  const write = (file: string, text: string) => {
-    const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, text);
-    renameSync(tmp, file);
-  };
   write(path.join(notesDir(paths), `${note.id}.json`), JSON.stringify(note, null, 2) + "\n");
   write(projectFile(paths), project.trim() + "\n");
 }
