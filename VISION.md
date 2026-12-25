@@ -217,7 +217,6 @@ mandrill do "<küçük iş>"          # tek düğümlük hızlı mod: plan + ça
 
 - Ajanlar arası serbest sohbet ve kalıcı personalar.
 - IDE eklentisi; Mandrill önce bir CLI'dır.
-- Birden fazla model sağlayıcısı; önce tek bir çalışma zamanı iyi çalışmalı.
 
 ## Riskler
 

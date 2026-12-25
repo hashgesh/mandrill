@@ -1,0 +1,5 @@
+{
+  "task": "add-slugify",
+  "why": "The reference solution, with tests where the task asks for them.",
+  "defect": null
+}

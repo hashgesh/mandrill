@@ -1,4 +1,5 @@
 import { styleText } from "node:util";
+import { openPointLines, type OpenPoint } from "../graph/open.js";
 import type { RunRecord } from "./run.js";
 import type { GateResult } from "./gates.js";
 
@@ -14,7 +15,7 @@ function gateLine(g: GateResult): string {
   }
 }
 
-export function renderRun(record: RunRecord, recordPath: string, color = process.stdout.isTTY ?? false): string {
+export function renderRun(record: RunRecord, recordPath: string, color = process.stdout.isTTY ?? false, open: OpenPoint[] = []): string {
   const paint = (style: Parameters<typeof styleText>[0], text: string) =>
     color ? styleText(style, text, { validateStream: false }) : text;
 
@@ -29,6 +30,7 @@ export function renderRun(record: RunRecord, recordPath: string, color = process
     lines.push("");
   });
 
+  lines.push(...openPointLines(open, (t) => paint("yellow", t)));
   const status =
     record.status === "passed"
       ? paint("green", "Passed: all gates green. Changes are in your working tree, uncommitted.")

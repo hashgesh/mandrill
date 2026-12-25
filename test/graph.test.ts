@@ -551,8 +551,8 @@ describe("runGraph", () => {
     const { state, graph } = await runGraph(paths, cfg(), g, { worker: fixing, reviewer, command: passCommand }, { onEvent: (e) => events.push(e) });
 
     const fix = graph.nodes.find((n) => n.id === "final-review-fixes");
-    // The finding's file, and the existing file its text names too; never a path that does not exist.
-    expect(fix).toMatchObject({ kind: "work", writes: ["src/a/a.ts", "src/b/b.ts"], dependsOn: ["a", "b"] });
+    // The finding's file, the existing file its text names, and what their nodes may write (a test beside them); never a path that does not exist.
+    expect(fix).toMatchObject({ kind: "work", writes: ["src/a/a.ts", "src/b/b.ts", "src/a/**", "src/b/**"], dependsOn: ["a", "b"] });
     expect(fix?.goal).toContain("- [major] src/a/a.ts:1 untested: no test; the same applies to src/b/b.ts (not to src/gone.ts) Fix: add one");
     expect(loadGraph(paths, g.id).nodes.map((n) => n.id)).toEqual(["a", "b", "final-review-fixes"]);
     expect(state.nodes["final-review-fixes"]?.status).toBe("passed");

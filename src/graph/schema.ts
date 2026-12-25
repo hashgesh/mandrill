@@ -18,7 +18,7 @@ export const TaskNodeSchema = z.object({
   acceptance: z
     .array(z.string())
     .optional()
-    .describe("Checks an agent can run that prove the node is done: a command and its expected result, or a behavior and exactly how to observe it"),
+    .describe("Checks that prove the node is done without a person or a shell: a gate command that passes, a behavior and result a test in this node pins, or something seen by reading the files"),
   gates: z
     .object({
       commands: z.array(z.string()).nullable().describe("Shell commands that must exit 0, or null for the project defaults"),

@@ -1,0 +1,5 @@
+{
+  "task": "replay-help-groups",
+  "why": "Upstream's own small fix (commander.js 46c6f6b) and its tests.",
+  "defect": null
+}

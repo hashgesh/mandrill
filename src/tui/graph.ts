@@ -1,5 +1,6 @@
 import dagre from "@dagrejs/dagre";
 import type { Point } from "@dagrejs/dagre";
+import { agentFor } from "../graph/crew.js";
 import { MARK, STYLE } from "../graph/render.js";
 import { gradient } from "./banner.js";
 import { type Graph, type GraphState, type NodeStatus } from "../graph/schema.js";
@@ -53,7 +54,7 @@ const JUNCTION: Record<number, string> = {
   [DOWN]: "│",
 };
 
-const BOX_ROWS = 4; // top border, label, details, bottom border
+const BOX_ROWS = 4; // top border, label, details, bottom border; one more for the agent when the plan has a crew
 const NODE_SEP = 2; // columns between boxes side by side
 const RANK_SEP = 3; // rows between ranks: down, across, the arrowhead
 const MIN_BOX_W = 13;
@@ -129,6 +130,7 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(0,
 /** `phases`: what each running node is doing now, e.g. "Capuchin is working". `width`: the panel's inner width. */
 export function graphLines(graph: Graph, state: GraphState | null, now: number, frame: number, phases: Record<string, string> = {}, width = 48): GraphView {
   const status = (id: string): NodeStatus => state?.nodes[id]?.status ?? "pending";
+  const boxRows = BOX_ROWS + (graph.crew ? 1 : 0);
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const ids = graph.nodes.map((n) => n.id);
   const edges = graph.nodes.flatMap((n) => n.dependsOn.filter((d) => byId.has(d)).map((d) => ({ src: d, dst: n.id })));
@@ -138,7 +140,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
   const g = new dagre.graphlib.Graph();
   g.setGraph({ rankdir: "TB", nodesep: NODE_SEP, ranksep: RANK_SEP });
   g.setDefaultEdgeLabel(() => ({}));
-  for (const id of ids) g.setNode(id, { width: MAX_BOX_W, height: BOX_ROWS });
+  for (const id of ids) g.setNode(id, { width: MAX_BOX_W, height: boxRows });
   for (const e of edges) g.setEdge(e.src, e.dst);
   dagre.layout(g);
   const rankYs = [...new Set(ids.map((id) => g.node(id).y))].sort((a, b) => a - b);
@@ -172,7 +174,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
   const tops = new Map<string, number>();
   const vias = edges.map(() => [] as { x: number; top: number }[]);
   ranks.forEach((r, k) => {
-    const top = k * (BOX_ROWS + RANK_SEP);
+    const top = k * (boxRows + RANK_SEP);
     const span = r.reduce((n, i) => n + ("id" in i ? boxW : 1), 0) + (r.length - 1) * NODE_SEP;
     let x = Math.max(0, Math.floor((width - span) / 2));
     for (const i of r) {
@@ -187,7 +189,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
     }
   });
   const W = Math.max(width, ...ids.map((id) => leftOf.get(id)! + boxW));
-  const height = ranks.length * (BOX_ROWS + RANK_SEP) - RANK_SEP;
+  const height = ranks.length * (boxRows + RANK_SEP) - RANK_SEP;
   const mid = (id: string) => leftOf.get(id)! + Math.floor(boxW / 2);
 
   // Who works on a running node: the agent its phase names (a fast-do step's goal is its phase).
@@ -245,8 +247,8 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
   edges.forEach((e, i) => {
     const color = edgeColor(e.dst);
     let x = mid(e.src);
-    let y = tops.get(e.src)! + BOX_ROWS - 1;
-    for (const stop of [...vias[i]!.map((p) => ({ x: p.x, top: p.top, end: p.top + BOX_ROWS - 1 })), { x: mid(e.dst), top: tops.get(e.dst)!, end: tops.get(e.dst)! - 1 }]) {
+    let y = tops.get(e.src)! + boxRows - 1;
+    for (const stop of [...vias[i]!.map((p) => ({ x: p.x, top: p.top, end: p.top + boxRows - 1 })), { x: mid(e.dst), top: tops.get(e.dst)!, end: tops.get(e.dst)! - 1 }]) {
       const across = Math.max(y + 1, stop.top - 2);
       vline(x, y, across, color);
       hline(across, x, stop.x, color);
@@ -274,6 +276,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
     const running = st === "running";
     // The running box is heavy and breathes along its agent's gradient.
     const agent = agentOf(id);
+    const worker = byId.get(id)?.kind === "explore" ? "Gibbon" : (agentFor(graph, id)?.name ?? "Capuchin");
     const pulse = Math.abs(((frame % 20) / 10) - 1); // 1 → 0 → 1 over 20 frames
     const border = !running ? STYLE[st] : agent ? gradient(pulse, stopsOf(agent)) : Math.floor(frame / 5) % 2 ? "cyanBright" : "cyan";
     const [tl, h, tr, v, bl, br, tee] = running ? ["┏", "━", "┓", "┃", "┗", "┛", "┳"] : ["╭", "─", "╮", "│", "╰", "╯", "┬"];
@@ -281,13 +284,14 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
     for (const [dr, text, color, b] of [
       [1, label(id), running ? tone(id, true) : STYLE[st], running],
       [2, info(id), running && (phases[id] || agent) ? tone(id, true) : st === "failed" ? "red" : "gray", false],
+      ...(graph.crew ? [[3, worker, st === "pending" ? "gray" : gradient(1, stopsOf(worker)), false] as const] : []),
     ] as const) {
       put(r + dr, x, v, border);
       put(r + dr, x + 2, clip(text, boxW - 4).padEnd(boxW - 4), color, b);
       put(r + dr, x + boxW - 1, v, border);
     }
-    put(r + 3, x, bl + h.repeat(boxW - 2) + br, border);
-    if (feeds.has(id)) put(r + 3, mid(id), tee, border); // where its edges leave
+    put(r + boxRows - 1, x, bl + h.repeat(boxW - 2) + br, border);
+    if (feeds.has(id)) put(r + boxRows - 1, mid(id), tee, border); // where its edges leave
   }
 
   const lines = chars.map((row, r) => {

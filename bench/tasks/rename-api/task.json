@@ -8,5 +8,6 @@
   "accept": "node --test \"accept/**/*.test.js\"",
   "tags": [
     "refactor"
-  ]
+  ],
+  "limits": { "maxCostUsd": 0.32, "maxSec": 96 }
 }

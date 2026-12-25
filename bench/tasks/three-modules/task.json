@@ -8,5 +8,6 @@
   "accept": "node --test \"accept/**/*.test.js\"",
   "tags": [
     "parallel"
-  ]
+  ],
+  "limits": { "maxCostUsd": 0.36, "maxSec": 103 }
 }

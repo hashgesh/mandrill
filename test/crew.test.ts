@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { withExpertise } from "../src/agents/capuchin.js";
 import type { ExploreRunner } from "../src/agents/gibbon.js";
 import type { ReviewRunner } from "../src/agents/howler.js";
-import { buildStaffPrompt, type StaffRequest, type StaffRunner } from "../src/agents/mandrill.js";
+import { StaffOutputSchema, buildStaffPrompt, type StaffRequest, type StaffRunner } from "../src/agents/mandrill.js";
 import type { PlanRunner } from "../src/agents/silverback.js";
 import type { WorkerRequest, WorkerRunner } from "../src/agents/worker.js";
 import { ConfigSchema } from "../src/core/config.js";
@@ -160,6 +160,28 @@ describe("running with a crew", () => {
     expect(events).toContain("  [a] colobus-css is repairing (attempt 1 of 2)…");
   });
 
+  it("gives the final review's repair to the agent whose node wrote the file", async () => {
+    const paths = mandrillPaths(tempRepo());
+    const g = graphOf([node("a"), node("b")], crewOf([spec("colobus-css"), spec("tamarin-db")], { a: "colobus-css", b: "tamarin-db" }));
+    let finals = 0;
+    const picky: ReviewRunner = async (req) => {
+      const blocks = req.diffLabel.endsWith("...HEAD") && ++finals === 1;
+      const finding = { severity: "major" as const, category: "c", file: "src/b/x.ts", line: 1, title: "t", detail: "d", suggestion: null };
+      return { output: { summary: "", findings: blocks ? [finding] : [] }, costUsd: 0, turns: 1, durationMs: 1 };
+    };
+    const worker = fakeWorker();
+    const fixing: WorkerRunner = async (req) => {
+      if (!req.prompt.includes("Fix these findings")) return worker(req);
+      worker.calls.push(req);
+      writeFileSync(path.join(req.cwd, "src/b/x.ts"), "// fixed\n");
+      return { output: { summary: "", filesChanged: [], notes: null }, denied: [], costUsd: 0.1, turns: 1, durationMs: 1 };
+    };
+    const { graph, state } = await runGraph(paths, ConfigSchema.parse({}), g, { worker: fixing, reviewer: picky, command: gate([]) });
+    expect(state.finalReview?.passed).toBe(true);
+    expect(worker.calls.at(-1)).toMatchObject({ as: "tamarin-db" });
+    expect(graph.crew?.assignments.at(-1)).toEqual({ node: "final-review-fixes", agent: "tamarin-db" });
+  });
+
   it("staffs the nodes an explore node adds, without changing agents already at work", async () => {
     const paths = mandrillPaths(tempRepo());
     const g = graphOf([node("look", { kind: "explore", writes: [] })], crewOf([spec("tamarin-db")], {}));
@@ -176,6 +198,11 @@ describe("running with a crew", () => {
 });
 
 describe("crew prompts", () => {
+  it("does not accept a crew that assigns nobody, so the session itself must correct it", () => {
+    expect(StaffOutputSchema.safeParse({ agents: [spec("colobus-css")], assignments: [] }).success).toBe(false);
+    expect(StaffOutputSchema.safeParse({ agents: [], assignments: [{ node: "a", agent: "colobus-css" }] }).success).toBe(true); // a known agent, reused
+  });
+
   it("keeps the worker's rules first and in charge", () => {
     const text = withExpertise("RULES", spec("colobus-css"));
     expect(text.startsWith("RULES\n")).toBe(true);

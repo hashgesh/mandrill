@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { isStatePath, type MandrillPaths } from "../core/paths.js";
+import { openPoints, type OpenPoint } from "../graph/open.js";
 import type { Graph, GraphState } from "../graph/schema.js";
 import { listGraphs, loadGraph, loadState } from "../graph/store.js";
 import { summarize } from "../graph/troop.js";
@@ -12,6 +13,8 @@ import { summarize } from "../graph/troop.js";
 export interface Snapshot {
   graph: Graph;
   state: GraphState | null;
+  /** What a plan whose nodes all passed still leaves to look at. */
+  open?: OpenPoint[];
 }
 
 export interface PlanRow {
@@ -27,7 +30,9 @@ export interface PlanRow {
 }
 
 export function loadSnapshot(paths: MandrillPaths, planId: string): Snapshot {
-  return { graph: loadGraph(paths, planId), state: loadState(paths, planId) };
+  const graph = loadGraph(paths, planId);
+  const state = loadState(paths, planId);
+  return { graph, state, ...(state && summarize(state).done ? { open: openPoints(paths, graph, state) } : {}) };
 }
 
 /** Plans, newest first. */
@@ -63,6 +68,26 @@ export function repoFiles(root: string): string[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * A row as screen rows of at most `width`, broken at spaces where it can be; the rest hangs under the row's
+ * own indent and list mark. shortcut: counts characters, so a row of double-width ones is still cut.
+ */
+export function wrapRow(row: string, width: number): string[] {
+  if (row.length <= width || row.includes("\x1b")) return [row]; // colour codes must not be split
+  const hang = /^\s*(?:(?:[-*•]|\d+\.) +)?/.exec(row)![0].length;
+  const indent = " ".repeat(hang < width / 2 ? hang : 0);
+  const rows: string[] = [];
+  let rest = row;
+  while (rest.length > width) {
+    const lead = rows.length ? indent.length : hang;
+    const space = rest.lastIndexOf(" ", width);
+    const cut = space > lead ? space : width;
+    rows.push(rest.slice(0, cut).trimEnd());
+    rest = indent + rest.slice(cut).trimStart();
+  }
+  return rest.trim() ? [...rows, rest] : rows;
 }
 
 export const duration = (ms: number): string => {

@@ -1,6 +1,6 @@
 import { styleText } from "node:util";
 import { agentFor } from "./crew.js";
-import type { OpenPoint } from "./open.js";
+import { openPointLines, type OpenPoint } from "./open.js";
 import { waves, type Graph, type GraphState, type NodeStatus } from "./schema.js";
 import { summarize } from "./troop.js";
 
@@ -125,7 +125,7 @@ export function renderState(graph: Graph, state: GraphState, color = process.std
         : paint("red", `Final review: failed${fr.findings ? ` (${fr.findings} blocking finding(s))` : ""}${fr.error ? `: ${fr.error}` : ""}`),
     );
   }
-  if (open.length) lines.push(paint("yellow", "Not blocking, worth a look:"), ...open.map((o) => `  - [${o.from}] ${o.text.split("\n").filter((l) => l.trim()).join("\n    ")}`), "");
+  lines.push(...openPointLines(open, (t) => paint("yellow", t)));
   lines.push(
     `${sum.passed}/${graph.nodes.length} passed` +
       (sum.failed ? `, ${sum.failed} failed` : "") +

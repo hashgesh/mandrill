@@ -110,3 +110,90 @@ failed at the first agent call. These are not results of either system; rerun.
 - On `option-implies` Mandrill was cheaper (−22%) and faster (−54%); the diffs were of the
   same size (Mandrill +135/−16, the team +142/−8, both without the hidden test file;
   upstream +430/−25 including its tests and examples).
+
+**The crew, on and off (2026-12-25, `replay-help-groups-feature`, 2 runs each, side by side on one
+machine).** Model `claude-opus-5-5`, `work.format` set to prettier, only `crew.enabled` differs. $14.37 in all.
+
+| run | hidden tests | final review | cost | time | repairs |
+|---|---|---|---|---|---|
+| crew 1 | ✔ | failed | $4.79 | 1182 s | 3 |
+| crew 2 | ✔ | failed | $3.85 | 923 s | 0 |
+| no crew 1 | ✔ | passed | $2.75 | 585 s | 0 |
+| no crew 2 | ✔ | passed | $2.98 | 525 s | 0 |
+
+- **No gain in quality was seen, at $4.32 against $2.86 on average.** Most of the gap is the repair node the final
+  review asked for in both crew runs. Without that round (its node, and the review after it) the
+  means are about $3.20 and $2.86; Mandrill's own calls are about $0.22 of that. The main node cost
+  the same: $1.44 and $1.29 with the crew, $1.39 and $1.33 without, no repairs in any.
+- **The final reviews differ by severity, not by what they saw.** Howler reported the same real defect
+  in all four runs (a subcommand's `helpOption(true)` after `optionsGroup` moves the parent's help
+  option too), as major in the crew's final reviews and minor in the others. Howler is not told who
+  did the work, so this may be chance; two runs cannot tell. Upstream's own fix has the defect as well.
+- Crew run 2 is the only result without the defect: its repair node fixed it. In run 1 the fix was written
+  but dropped, because the finding also asked for a test in a file the repair node could not write. The
+  repair node now may write what the node owning the file may; not yet seen live.
+- Limits: one task, two runs each. A large difference would show, a small one would not.
+
+**Howler's severity, repeated (2026-12-25, $2.78).** The final reviews of crew run 1 and no-crew run 1 were
+asked again with the same input, 3 times each: with the two recorded ones, the shared defect was
+found in 8 of 8 reviews and called major in 2, one on each side. So the repair round above was
+Howler's inconsistency, not the crew's doing. The severity rule went by how plausible a case is;
+it now goes by whether a supported use gives a wrong result. Judged with `npm run bench:review`,
+targets set before the run: known defects found and blocked 7/7 (that one 5/5, and 2/2 for one in
+`fix-csv`'s own reference solution, not known when the rule was written), sound changes passed 6/6, $0.15 a review.
+**Good** by the criteria. Five cases are few; add one whenever a verdict turns out wrong.
+
+From here on runs are judged by fixed criteria (`criteria.ts`), not on against off. By them both crew
+runs above are **bad**: the hidden tests passed, but the final review failed, and cost ($4.79, $3.85 against
+$3.61) and time (1182 s, 923 s against 868 s) were over. The limits were written after these two runs, from the
+team baseline's numbers. The causes found are fixed; not yet run again.
+
+**The crew after those fixes (2026-12-25, `replay-help-groups-feature`, 2 runs side by side, $11.32): weak, weak.**
+
+| run | hidden tests | final review | repairs (≤ 1) | cost (≤ $3.61) | time (≤ 868 s) | staffing (≤ 10%) |
+|---|---|---|---|---|---|---|
+| 3 | ✔ | ✔ | ✘ 2 | ✘ $4.71 | ✘ 1100 s | ✔ 5% |
+| 4 | ✔ | ✔ | ✘ 2 | ✘ $6.61 | ✘ 1417 s | ✔ 4% |
+
+- The work is now acceptable: neither result has the shared-help defect, checked by running both. Howler
+  blocked it at the first node, and in run 4 the final repair, by the crew agent, passed at the first try.
+- What it took is too much, and most of it was avoidable in the plan. Both plans named the defect under risks and
+  accepted it, so the first attempt built it and a repair took it out. And plans asked agents, who have
+  no shell, to run the Readme's example with node: that check cost run 3 its other repair (and run 1 one).
+  Silverback and the plan reviewers now may not accept such a risk or ask for such a check; not yet run again.
+- In run 4 the first repair broke a stated constraint (a second repair), and the final review found one more
+  real gap. These are the task's own difficulty, not a known Mandrill fault.
+
+**The crew after the planning fix (2026-12-25, same task, 2 runs side by side, $7.38): good, weak.**
+
+| run | hidden tests | final review | repairs (≤ 1) | cost (≤ $3.61) | time (≤ 868 s) | staffing (≤ 10%) |
+|---|---|---|---|---|---|---|
+| 5 | ✔ | ✔ | ✔ 0 | ✔ $3.07 | ✔ 665 s | ✔ 6% |
+| 6 | ✔ | ✔ | ✔ 1 | ✘ $4.31 | ✘ 985 s | ✔ 5% |
+
+- Both plans now carried the behavior that prevents the shared-help defect, with a test, and asked no agent to run
+  anything. Every planned node passed at its first attempt.
+- Run 6 paid for one final repair round. Its plan decided that `helpOption()` without arguments stays out of the
+  group, because the code's own lazy call looks the same; the goal's words cover that call. The plan reviewers let
+  it through and the final review blocked it. Decisions may now only settle what the goal leaves open, and
+  Orangutan checks each against the goal; not yet run.
+- Final repair rounds were not counted as repairs before; they are now. Runs 1, 2, 4 and 6 get one more than
+  printed at the time (4, 1, 3, 1); no verdict changes.
+- Two runs of one task, the one these fixes were made on: the next check should use another task.
+
+**Another task (2026-12-25, `replay-option-implies`, 2 runs side by side with the crew, $4.05): weak, weak.**
+None of the fixes above were made on this task; its limits were set before these runs.
+
+| run | hidden tests | final review | repairs (≤ 1) | cost (≤ $1.46) | time (≤ 386 s) | staffing (≤ 10%) |
+|---|---|---|---|---|---|---|
+| 7 | ✔ | ✔ | ✔ 0 | ✘ $1.85 | ✔ 323 s | ✔ 9% |
+| 8 | ✔ | ✔ | ✔ 1 | ✘ $2.20 | ✔ 312 s | ✘ 15% |
+
+- The work is right in both, and the final review found nothing blocking. Only the cost is too high.
+- Both plans split one change into code with tests, and typings with Readme, because the files do not overlap. The
+  second node cost $0.26 and $0.42, and an agent to write. One change is now one node, documentation included.
+- Run 8 staffed twice: Mandrill's first answer was a stub that assigned nobody. The output schema now refuses that,
+  so the same session has to correct it; the reason is shown in the run's output.
+- Run 8's repair was for a doc comment that left out points the plan, not the user, had dictated. Plans now leave
+  wording to the agent. None of this has been run yet. Planning alone, reviews and staffing included, was $0.67 and
+  $0.82, about half the limit, so these fixes may not be enough.

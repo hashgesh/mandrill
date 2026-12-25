@@ -40,6 +40,8 @@ export type LedgerEvent =
       ok: boolean;
       error?: string;
       costUsd: number;
+      /** No price is known for this model: costUsd is 0, not what the call cost. */
+      unpriced?: true;
       turns: number;
       durationMs: number;
       usage: Usage;

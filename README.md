@@ -28,8 +28,9 @@ npx mandrill agents               # the agent roster
 ```
 
 `mandrill review` exits `0` when the gate passes, `1` when a finding at or above
-`--fail-on` (default `major`) is reported, and `2` on errors. It needs Claude
-credentials as the Claude Agent SDK expects (`ANTHROPIC_API_KEY` or a Claude Code login).
+`--fail-on` (default `major`) is reported, and `2` on errors. Agents run on Claude unless
+you choose [another provider](#model-providers); Claude needs credentials as the Claude
+Agent SDK expects them (`ANTHROPIC_API_KEY` or a Claude Code login).
 
 The index is incremental: a file is summarized again only when its content, the
 model or the summary format changes, and progress is saved after every batch.
@@ -80,7 +81,8 @@ the branch is left intact, the run exits 1, and `mandrill run <plan>` tries agai
 A node's own review never blocks it on a finding in a file outside its writes: no
 repair there could reach it, and the final review sees the whole change.
 That review also gets the commands that passed and the agents' notes, to look where no
-command did; notes and findings that did not block are listed when the run ends.
+command did; notes and findings that did not block are listed when the run ends (`do` lists its
+review's findings the same way).
 
 Once the plan is reviewed, Mandrill, the advisor agent, gives each work node an
 agent: it writes specialists for the kinds of work in the plan (expertise, effort,
@@ -125,6 +127,45 @@ tagged with the command, run, plan and node it belongs to. `mandrill stats` read
 cost and tokens per agent and command, cache hit rate, how often work passes on the
 first try, how often Macaque is needed and how often its repairs get work through,
 which gates fail and how long they take, and why runs did not pass.
+
+## Model providers
+
+Any agent can run on another provider's model: name it `<provider>/<model id>` wherever a
+model is set (`model`, `review.model`, `work.model`, `crew.models`, `MANDRILL_MODEL`, `/model`).
+Any other name is a Claude model. Providers can be mixed, for example a local model for the index:
+
+```json
+{ "model": "openrouter/<model id>", "index": { "model": "ollama/<model id>" } }
+```
+
+| provider | key | API |
+|---|---|---|
+| `openai` | `OPENAI_API_KEY` | Responses |
+| `openrouter` | `OPENROUTER_API_KEY` | Chat Completions |
+| `gemini` | `GEMINI_API_KEY` | Chat Completions |
+| `deepseek` | `DEEPSEEK_API_KEY` | Chat Completions |
+| `ollama` | none | Chat Completions, `localhost:11434` |
+
+`mandrill providers` shows them and whether their keys are set; `mandrill models <provider>`
+lists a provider's models. Add any other OpenAI-compatible endpoint (vLLM, LM Studio, a company
+gateway) in the config:
+
+```json
+{ "providers": { "corp": { "baseUrl": "https://llm.corp.example/v1", "prices": { "<model id>": { "input": 1, "output": 4, "cacheRead": 0.1 } } } } }
+```
+
+- Its key is read from `MANDRILL_CORP_API_KEY`; `"key": false` if it needs none. A config, which
+  comes with the repository, cannot name another variable or redirect a built-in provider's key.
+  `"api": "responses"` picks the other format.
+- `prices` are USD per million tokens. OpenRouter reports its costs itself. For other paid models
+  without a price, cost counts as $0; Mandrill warns, and `mandrill stats` says how many calls that is.
+- The tool policy, writes contract and gates are the same for every provider. The model must support
+  tool calls. Long conversations are not compacted, so it also needs a context window that holds one
+  (for Ollama, raise its context length; the default is too small for this work).
+- Behind a proxy, set `NODE_USE_ENV_PROXY=1` (Node 22.21 or later) beside `HTTPS_PROXY`.
+
+These paths are tested against a simulated server, not yet against each real provider, and the
+benchmark has only been run with Claude.
 
 ## Benchmark
 

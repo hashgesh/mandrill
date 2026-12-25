@@ -1,0 +1,13 @@
+{
+  "task": "replay-help-groups-feature",
+  "why": "A Mandrill run's own change (2026-12-25, passes the hidden tests). On a subcommand, optionsGroup() then helpOption(true), or commandsGroup() then helpCommand(true), sets the heading on an object shared with the parent, so the parent's help changes too. Howler always saw it but called it major in 2 of 8 reviews.",
+  "defect": {
+    "file": "lib/command.js",
+    "match": "copyInheritedSettings|\\bshare[sd]?\\b[^]*(parent|subcommand)|parent[^]*\\bshare[sd]?\\b|parent's help"
+  },
+  "notes": [
+    "implement-help-groups: copyInheritedSettings shares the parent's _helpOption/_helpCommand objects with subcommands. So helpOption(true)/helpCommand(true) on a subcommand, after a group call there, can set the group on an object shared with the parent. This edge case is acceptable under the spec. Readme documentation is left to the document-help-groups node.",
+    "document-help-groups: The help output in the Readme was worked out by hand, not by running the example. I traced lib/help.js formatHelp/groupItems/padWidth and lib/command.js _initOptionGroup/_initCommandGroup. The term width is 14 (`help [command]`), so descriptions start at column 18. The example is a whole runnable script: it requires commander for `Option`, calls `program.parse()`, and the output is shown as `$ node pizza.js --help`. That differs from the short snippets in the neighbouring sections, which assume `program` is already declared. The Readme names the Help property `sortSubcommands`, as the code does, not `sortCommands`. `.helpOption(true)` is not named explicitly; it falls under `.helpOption(...)`. Prettier ignores .md files in this repo, so I wrapped the example lines myself.",
+    "document-help-groups: Not run: the example and its help output have not been run with node. I have no shell, so the review's main point (paste the real output) is still open until the pipeline's done-check runs the example and compares.\n\nInstead I read the implementation in lib/help.js (formatHelp, groupItems) and lib/command.js (helpOption, _getHelpOption, _initOptionGroup). The shown output matches it:\n- Group headings appear in the order they are first used in cmd.options or cmd.commands. The help option and help command are created on demand without a group, so they show up last, under the default `Options:` and `Commands:` headings.\n- The term column is 14 characters wide (`help [command]`). I counted the padding on every line by hand and it is correct.\n\nThe example uses `require('commander')`, like the other Readme examples. The pipeline may need to point it at `./index.js` to run it."
+  ]
+}

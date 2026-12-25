@@ -1,0 +1,5 @@
+{
+  "task": "three-modules",
+  "why": "The reference solution, with a test file for each module.",
+  "defect": null
+}

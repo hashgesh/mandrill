@@ -50,9 +50,10 @@ export interface StaffRequest extends AdvisorCall {
 
 export type StaffRunner = (req: StaffRequest) => Promise<{ output: Crew; costUsd: number }>;
 
-const StaffOutputSchema = z.object({
+export const StaffOutputSchema = z.object({
   agents: z.array(AgentSpecSchema).describe("The agents you write or change; not the known ones you reuse as they are"),
-  assignments: z.array(AssignmentSchema).describe("Exactly one agent for every node listed"),
+  // At least one, so that an empty draft is sent back within the session, not by a second, paid call.
+  assignments: z.array(AssignmentSchema).min(1).describe("Exactly one agent for every node listed"),
 });
 
 export const MANDRILL_SYSTEM_PROMPT = `You are Mandrill, the advisor of a code-change pipeline of the same name.

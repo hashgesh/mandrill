@@ -13,5 +13,6 @@
     "acceptFrom": ["tests/helpGroup.test.js", "tests/command.chain.test.js", "tests/option.chain.test.js"],
     "setup": ["npm ci"],
     "shareDirs": ["node_modules"]
-  }
+  },
+  "limits": { "maxCostUsd": 3.61, "maxSec": 868 }
 }

@@ -9,22 +9,24 @@ import { ROSTER } from "./agents/roster.js";
 import { supportedModels, traceTools } from "./agents/sdk.js";
 import { chimp } from "./agents/chimp.js";
 import { mandrill, mandrillKeep, mandrillRescue } from "./agents/mandrill.js";
+import { externalModels } from "./agents/openai.js";
 import { gibbon } from "./agents/gibbon.js";
 import { baboon, orangutan } from "./agents/plan-reviewers.js";
 import { silverback, silverbackQuestions, type Interview } from "./agents/silverback.js";
 import { tarsier } from "./agents/tarsier.js";
 import { runWorker } from "./agents/worker.js";
-import { ConfigError, loadConfig } from "./core/config.js";
+import { checkModels, ConfigError, loadConfig } from "./core/config.js";
 import { initProject } from "./core/init.js";
 import { memoryAccess } from "./memory/access.js";
 import { finishedDo, finishedRun, remember } from "./memory/remember.js";
+import { providerKey, providers } from "./core/providers.js";
 import { ScanError } from "./index/files.js";
 import { runGraph } from "./graph/execute.js";
 import { GitError, headCommit } from "./graph/git.js";
 import { mergePlan } from "./graph/merge.js";
 import { PlanError, planQuestions, reviewFeedback, runPlan } from "./graph/plan.js";
 import { describeResult, loadKept, updateKept } from "./graph/kept.js";
-import { openPoints } from "./graph/open.js";
+import { openPoints, runPoints } from "./graph/open.js";
 import { renderPlan, renderState } from "./graph/render.js";
 import { GraphStoreError, graphDir, listGraphs, loadAnyPlan, loadDraft, loadGraph, loadState, savePlan } from "./graph/store.js";
 import { summarize } from "./graph/troop.js";
@@ -124,6 +126,7 @@ program
   .action(async (flags: ReviewFlags) => {
     const paths = repoPaths("review");
     const config = loadConfig(paths.config);
+    checkModels(config, "review");
     const source = diffSourceFrom(flags);
 
     const ac = new AbortController();
@@ -162,6 +165,7 @@ program
   .action(async (flags: { dryRun?: boolean; force?: boolean; json?: boolean }) => {
     const paths = repoPaths("index");
     const config = loadConfig(paths.config);
+    if (!flags.dryRun) checkModels(config, "index");
     // First Ctrl-C: start no new batches, let running ones finish. Second: cancel those too.
     const stop = new AbortController();
     const cancel = new AbortController();
@@ -230,6 +234,7 @@ program
     ) => {
       const paths = repoPaths("do");
       const config = loadConfig(paths.config);
+      checkModels(config, "do");
       const ac = new AbortController();
       process.once("SIGINT", () => ac.abort());
       const log = (line: string) => {
@@ -262,7 +267,7 @@ program
       );
 
       if (flags.json) console.log(JSON.stringify(record, null, 2));
-      else console.log(renderRun(record, path.relative(paths.root, recordPath)));
+      else console.log(renderRun(record, path.relative(paths.root, recordPath), undefined, runPoints(paths, record)));
       if (record.status !== "passed") process.exitCode = record.status === "failed" ? EXIT_GATE_FAILED : EXIT_ERROR;
       await remember(paths, config, chimp, () => finishedDo(paths, record), { signal: ac.signal, onEvent: log });
     },
@@ -288,6 +293,7 @@ program
       else console.log(`Wrote plan ${graph.id}: ${path.relative(paths.root, path.join(graphDir(paths, graph.id), "plan.md"))}\nRun it with: mandrill run ${graph.id}`);
       return;
     }
+    checkModels(config, "plan");
     const goal = words.join(" ");
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
@@ -358,6 +364,7 @@ program
   .action(async (planId: string | undefined, flags: { yes?: boolean; allowDirty?: boolean; concurrency?: number; json?: boolean }) => {
     const paths = repoPaths("run");
     const config = loadConfig(paths.config);
+    checkModels(config, "run");
     const id = planId ?? listGraphs(paths)[0];
     if (!id) throw new UsageError('No plans yet. Create one with mandrill plan "<goal>".');
     const graph = loadGraph(paths, id);
@@ -508,12 +515,34 @@ program
 
 program
   .command("models")
-  .description("The models the agents can use with this account, as Claude Code offers them.")
+  .description("The models the agents can use: Claude's, as Claude Code offers them to this account, or those of another provider.")
+  .argument("[provider]", "list this provider's models (see mandrill providers)")
   .option("--json", "print them as JSON")
-  .action(async (flags: { json?: boolean }) => {
+  .action(async (name: string | undefined, flags: { json?: boolean }) => {
+    if (name) {
+      const root = findRepoRoot(process.cwd());
+      if (root) loadConfig(mandrillPaths(root).config);
+      const provider = providers().find((p) => p.name === name);
+      if (!provider) throw new UsageError(`There is no provider "${name}". Known: ${providers().map((p) => p.name).join(", ")}.`);
+      const ids = (await externalModels(provider)).map((id) => `${name}/${id}`);
+      console.log(flags.json ? JSON.stringify(ids, null, 2) : ids.join("\n"));
+      return;
+    }
     const models = await supportedModels(process.cwd());
     if (flags.json) console.log(JSON.stringify(models, null, 2));
     else for (const m of models) console.log(`${m.value.padEnd(22)} ${m.displayName.padEnd(22)} ${m.description}`);
+  });
+
+program
+  .command("providers")
+  .description('Model providers beside Claude, and whether their API key is set. Use a model as "<provider>/<model id>".')
+  .action(() => {
+    const root = findRepoRoot(process.cwd());
+    if (root) loadConfig(mandrillPaths(root).config);
+    for (const p of providers()) {
+      const key = p.keyEnv === null ? "no key needed" : `${p.keyEnv} ${providerKey(p) === undefined ? "is not set" : "is set"}`;
+      console.log(`${p.name.padEnd(12)} ${p.baseUrl.padEnd(58)} ${key}`);
+    }
   });
 
 program

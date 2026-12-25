@@ -1,0 +1,54 @@
+diff --git a/lib/help.js b/lib/help.js
+index 6afac74..d39a587 100644
+--- a/lib/help.js
++++ b/lib/help.js
+@@ -89,11 +89,15 @@ export class Help {
+         visibleOptions.push(helpOption); // no changes needed
+       } else if (helpOption.long && !removeLong) {
+         visibleOptions.push(
+-          cmd.createOption(helpOption.long, helpOption.description),
++          cmd
++            .createOption(helpOption.long, helpOption.description)
++            .helpGroup(helpOption.helpGroupHeading),
+         );
+       } else if (helpOption.short && !removeShort) {
+         visibleOptions.push(
+-          cmd.createOption(helpOption.short, helpOption.description),
++          cmd
++            .createOption(helpOption.short, helpOption.description)
++            .helpGroup(helpOption.helpGroupHeading),
+         );
+       }
+     }
+diff --git a/tests/helpGroup.test.js b/tests/helpGroup.test.js
+index fcbf2b6..f73f7df 100644
+--- a/tests/helpGroup.test.js
++++ b/tests/helpGroup.test.js
+@@ -115,6 +115,27 @@ describe('Command.optionsGroup', () => {
+     assert.match(helpInfo, /Greek:\n *-h, --help/);
+   });
+ 
++  test('when help short flag conflicts then help option keeps its group', () => {
++    const program = new Command();
++    program.option('-h, --host <host>');
++    program.addHelpOption(
++      new Option('-h, --help', 'display help').helpGroup('Information:'),
++    );
++
++    const helpInfo = program.helpInformation();
++    assert.match(helpInfo, /Information:\n *--help +display help/);
++  });
++
++  test('when help long flag conflicts then help option keeps its group', () => {
++    const program = new Command();
++    program.option('--help <topic>');
++    program.optionsGroup('Information:');
++    program.helpOption(true);
++
++    const helpInfo = program.helpInformation();
++    assert.match(helpInfo, /Information:\n *-h +display help/);
++  });
++
+   test('when .version(str) then version option in group', () => {
+     const program = new Command();
+     program.optionsGroup('Greek:');

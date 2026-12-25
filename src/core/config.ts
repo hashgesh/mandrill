@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { SEVERITIES } from "../review/findings.js";
+import { configureProviders, modelProblems, providerProblems, ProvidersSchema } from "./providers.js";
 
 export const DEFAULT_INDEX_EXCLUDE = [
   ".mandrill/**",
@@ -18,8 +19,10 @@ export const DEFAULT_INDEX_EXCLUDE = [
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 export const ConfigSchema = z.object({
-  /** Model used by agents unless an agent overrides it. */
+  /** Model used by agents unless an agent overrides it: a Claude model, or "<provider>/<model id>" (src/core/providers.ts). */
   model: z.string().default("claude-opus-5-5"),
+  /** Model providers beside the built-in ones, and prices. */
+  providers: ProvidersSchema.default({}),
   review: z
     .object({
       model: z.string().optional(),
@@ -95,7 +98,7 @@ export const ConfigSchema = z.object({
   /** Mandrill's staffing: a specialist agent for each work node of a plan. */
   crew: z
     .object({
-      /** false = Capuchin does every node. */
+      /** false = Capuchin does every node, and a stuck one gets no other agent. */
       enabled: z.boolean().default(true),
       /** Mandrill's own model. */
       model: z.string().optional(),
@@ -155,7 +158,7 @@ export type MandrillConfig = z.infer<typeof ConfigSchema>;
 
 /** Cross-field rules that the per-field schema cannot express. */
 function crossFieldProblems(c: MandrillConfig): string[] {
-  const problems: string[] = [];
+  const problems = providerProblems(c.providers);
   if (c.explore.maxTotalNodes < c.plan.maxNodes) {
     problems.push(
       `explore.maxTotalNodes (${c.explore.maxTotalNodes}) is below plan.maxNodes (${c.plan.maxNodes}); a full-size plan could then never be expanded.`,
@@ -170,7 +173,24 @@ export class ConfigError extends Error {}
 export const MODEL_ENV = "MANDRILL_MODEL";
 const withEnvModel = (c: MandrillConfig): MandrillConfig => (process.env[MODEL_ENV] ? { ...c, model: process.env[MODEL_ENV] } : c);
 
+/** The config sections whose agents each command may call. */
+const AGENTS_OF = {
+  review: ["review"],
+  index: ["index"],
+  do: ["work", "review", "memory"],
+  plan: ["plan", "crew"],
+  run: ["work", "review", "crew", "explore", "memory"],
+} as const;
+
+/** Throws when a model this command may use cannot be reached, before any agent has run and cost something. */
+export function checkModels(c: MandrillConfig, command: keyof typeof AGENTS_OF): void {
+  const used = AGENTS_OF[command].filter((s) => !((s === "crew" || s === "memory") && !c[s].enabled));
+  const problems = modelProblems(used.flatMap((s) => [c[s].model ?? c.model, ...(s === "crew" ? c.crew.models : [])]));
+  if (problems.length) throw new ConfigError(problems.join("\n"));
+}
+
 export function loadConfig(file: string): MandrillConfig {
+  configureProviders({});
   if (!existsSync(file)) return withEnvModel(ConfigSchema.parse({}));
   let raw: unknown;
   try {
@@ -184,5 +204,6 @@ export function loadConfig(file: string): MandrillConfig {
   }
   const problems = crossFieldProblems(parsed.data);
   if (problems.length) throw new ConfigError(`${file} is invalid:\n${problems.map((p) => `  ✖ ${p}`).join("\n")}`);
+  configureProviders(parsed.data.providers);
   return withEnvModel(parsed.data);
 }

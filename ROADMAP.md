@@ -78,10 +78,43 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
      Tekrarda ($2.38) son review hatayı buldu, onarım düğümü düzeltti.
    Açık: `recall`'u hiçbir ajan çağırmadı (hafıza özeti yetti; araç gereksiz olabilir). Planlama
    maliyetin yarısı, tek düğümlük işte $1.00'a karşı $0.70. Howler'ın yeni kuralları gereksiz engel
-   çıkarıyor mu bilinmiyor. `do` sonunda engellemeyen bulgular görünmüyor. Ajan dosya
-   değiştirirken bağlantı koparsa düğüm düşer.
-   *Sıradaki:* kadronun faydasını ölç: zor görev, `work.format` açık, kadrolu ve kadrosuz ≥ 2'şer
-   koşu (≈ $14-19).
+   çıkarıyor mu bilinmiyor. `do` da artık engellemeyen bulguları listeler.
+   Ajan dosya değiştirirken bağlantı koparsa artık yeni oturum yarım kalan dosyaları öğrenip sürdürür
+   (`sdk.ts`; sahte ajanla test edildi, canlı görülmedi).
+   TUI (2026-12-25, ücretsiz): grafikteki kutularda düğümün ajanı, bitmiş planın altında engellemeyen
+   noktalar yazıyor; konuşmadaki uzun satırlar kesilmek yerine alt satıra geçiyor.
+0. **Performans ölçütleri (2026-12-25).** Karar: özellikler aç/kapa kıyaslanmaz; her koşu, önceden yazılmış
+   sabit ölçütlerle iyi / zayıf / kötü denir (`bench/criteria.ts`, görev sınırları `task.json`'da `limits`).
+   Kötü çıkan özellik kapatılmaz, nedeni bulunup düzeltilir.
+   - *Koşu:* gizli testler ve son review geçmeli; en çok 1 onarım; maliyet ve süre sınırı; Mandrill payı ≤ %10.
+   - *Howler* (`npm run bench:review`): bilinen hataların ≥ %90'ını bulup engellemeli, sağlam değişikliklerin
+     ≥ %90'ını geçirmeli, review başına ≤ $0.30.
+0. **Kadro (2026-12-25, zor görev, 2 kadrolu koşu): ölçütlere göre ikisi de kötü.** Gizli testler geçti, son
+   review kaldı; $4.79 ve $3.85 (sınır $3.61). Bulunan nedenler ve düzeltmeler:
+   (1) Howler aynı gerçek hataya 8 review'ın 2'sinde major, 6'sında minor diyordu; önem kuralı "ne kadar sık"
+   yerine "desteklenen kullanımda yanlış sonuç" oldu: 5/5 major, 6/6 sağlam değişiklik geçti (toplam 13 review: iyi).
+   (2) Son review'ın onarım düğümü test dosyasına yazamıyordu; artık dosyanın sahibi olan düğümün yazabildiklerine
+   de yazar. (3) O onarımı uzmanlığı olmayan Capuchin yapıyordu; artık dosyayı yazan ajan yapar.
+   *Düzeltmelerden sonra 2 koşu ($11.32): ikisi de zayıf* (önce kötüydü). Gizli testler ve son review geçti,
+   hata iki sonuçta da yok; ama 2'şer onarım, $4.71 ve $6.61, 1100 ve 1417 sn. Neden planda: Silverback
+   hatayı biliyor, risklere "kabul edildi" yazıyordu; shell'i olmayan ajanlardan da örneği node ile
+   çalıştırmalarını istiyordu (README düğümü bu yüzden takıldı). Planlama ve plan review kuralları düzeltildi.
+   *Plan düzeltmesinden sonra 2 koşu ($7.38): biri iyi* ($3.07, 665 sn, 0 onarım), *biri zayıf* ($4.31, 985 sn,
+   1 son onarım turu). Zayıfın nedeni: plan, hedefin kapsadığı bir durumu (parametresiz `helpOption()`) kendi
+   kararıyla dışarıda bıraktı, plan review görmedi, son review yakaladı. Kural eklendi: karar yalnızca hedefin
+   açık bıraktığını belirler. Onarım sayısına artık son onarım turları da giriyor (hiçbir not değişmedi).
+   *Başka görevde 2 koşu (`replay-option-implies`, $4.05): ikisi de zayıf, yalnızca masraf yüzünden.* Gizli testler
+   ve son review geçti, süre sınırın altında (323 ve 312 sn / 386), onarım 0 ve 1; maliyet $1.85 ve $2.20
+   (sınır $1.46), birinde Mandrill payı %15. Nedenler ve düzeltmeler: tek değişiklik kod ve belge diye iki
+   düğüme bölünüyordu (artık tek düğüm); Mandrill boş bir kadro taslağı gönderip ikinci kez çağrılmıştı (şema
+   artık boş atamayı oturum içinde geri çevirir); plan yorum metnini dikte edince eksik kelime "major" oldu.
+   *Beklemede (kullanıcı kararı, 2026-12-25):* ölçümler bu seviyede bırakıldı. Dönülürse: aynı 2 koşu (≈ $3-4).
+0. **Model sağlayıcıları (2026-12-25): yazıldı, gerçek sağlayıcıyla denenmedi.** `<sağlayıcı>/<model>` adı her
+   ajan için geçerli: openai, openrouter, gemini, deepseek, ollama ve config'e eklenen OpenAI uyumlu adresler
+   (`src/core/providers.ts`, `src/agents/openai.ts`, `src/agents/files.ts`). Kullanıcının PC'sinde push edilmemiş
+   eski bir `providers` dalı var; onun isteğiyle kullanılmadan sıfırdan yazıldı.
+   *Sıradaki:* bir anahtarla gerçek bir modelde `review` ve `do`. *Bitti:* ikisi de geçti; sonra
+   `bench/criteria.ts` ölçütleriyle en az bir başka model notlandı. *Eksik:* uzun konuşmalar sıkıştırılmıyor.
 0. **Zor görev ölçümü (2026-12-24, `replay-help-groups-feature`, birer koşu).** İkisi de gizli
    testleri geçti. Kadroyla $4.71, kadrosuz $3.48 ama eksik: Howler'ın bağlantısı koptu, README
    düğümü ve son inceleme bitmedi. Karşılaştırılabilen çekirdek düğüm: kadroyla $2.80 / 2 onarım,
@@ -101,7 +134,7 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    (`.mandrill/agents/`, `crew.maxKept`) ve takılan düğüme yardım (`crew.rescues`) da yazıldı.
    Saklama canlı çalıştı (`run`, $0.32); saklanan tarife o plana özgü bir satır sızdı, artık Mandrill
    saklarken tarifi temizliyor. Sıradaki: kaşif ve uzman reviewer'ların da dinamik olması.
-   *Bitti:* aynı görevlerde `crew.enabled` açık/kapalı ölçülmüş, varsayılan buna göre.
+   *Bitti:* kadrolu koşular `bench/criteria.ts` ölçütlerine göre iyi.
 
 Her işin sonunda "bitti" ölçütü var. Canlı denemeler kullanıcının Claude planından düşer;
 maliyeti önce söyle. Planın 5 saatlik kullanım sınırı uzun koşuları keser; bench artık ilk

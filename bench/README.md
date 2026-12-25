@@ -72,6 +72,27 @@ history, so the fix is not one `git log` away. The fix is the reference solution
 These need the network and a few minutes of `npm ci` on first use. `bench/replay.sh`
 remains for one-off trials of other fixes.
 
+## What counts as good
+
+Every run gets a verdict from fixed criteria, in the output and the report ([criteria.ts](criteria.ts)):
+
+| criterion | target | if missed |
+|---|---|---|
+| hidden tests | passed | bad |
+| final review (`plan` runs) | passed | bad |
+| repairs in the whole run, final repair rounds included | ≤ 1 | weak |
+| cost, time | the task's `limits` | weak |
+| Mandrill's own calls | ≤ 10% of the cost | weak |
+
+`limits` in `task.json` are three quarters of what the role-based team needed when it was measured; tasks
+without that measurement have none. Set a number before the run it judges, and never move one to
+make a finished run pass.
+
+`npm run bench:review -- --yes` (paid, about $0.15 a review) judges Howler alone on changes whose right
+verdict is known, `reviews/<id>/`: `change.patch` on a task's starting point, and in `case.json` the
+known `defect`, or null for a sound change. Targets: at least 90% of known defects found, 90% of them
+blocked, 90% of sound changes passed (otherwise bad), at most $0.30 a review. It exits 1 unless the verdict is good.
+
 ## Caution
 
 The baseline runs agents with shell access, in temporary directories. Run the

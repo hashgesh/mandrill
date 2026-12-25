@@ -9,6 +9,7 @@ import { MACAQUE_SYSTEM_PROMPT } from "../src/agents/macaque.js";
 import { decideToolCall, enforcePolicy } from "../src/agents/policy.js";
 import { gateRunHandler, type WorkerRequest, type WorkerRunner } from "../src/agents/worker.js";
 import { collect, explicitFlag } from "../src/cli-helpers.js";
+import { runPoints } from "../src/graph/open.js";
 import { ConfigSchema, type MandrillConfig } from "../src/core/config.js";
 import { mandrillPaths } from "../src/core/paths.js";
 import type { Finding } from "../src/review/findings.js";
@@ -691,5 +692,25 @@ describe("renderRun", () => {
     expect(text).toContain("Macaque (repair 1)");
     expect(text).toContain("FAIL  npm test (exit 1)");
     expect(text).toContain("Passed: all gates green.");
+    expect(text).not.toContain("worth a look");
+  });
+
+  it("lists the last review's findings that did not block, also a major one outside the task's writes", async () => {
+    const { root, config } = setup();
+    const paths = mandrillPaths(root);
+    const minor: Finding = { ...major, severity: "minor", title: "Odd name" };
+    const elsewhere: Finding = { ...major, file: "README.md", title: "README is outdated" };
+    const go = (findings: Finding[][], maxRepairs: number) =>
+      runWork(paths, config, { worker: fakeWorker([write("app.ts", "a\n"), write("app.ts", "b\n")]), reviewer: fakeReviewer(findings), command: fakeCommand([]) }, { goal: "g", writes: ["app.ts"], allowDirty: true, maxRepairs });
+
+    const { record } = await go([[major, minor], [minor, elsewhere]], 1);
+    const text = renderRun(record, "rec.json", false, runPoints(paths, record));
+    expect(text).toContain("Not blocking, worth a look:\n  - [Howler, major] README.md:1 README is outdated\n  - [Howler, minor] app.ts:1 Odd name\n\nPassed:");
+    expect(text).not.toContain("Wrong answer"); // repaired
+
+    run(root, "checkout", "--", ".");
+    const failed = (await go([[major, minor]], 0)).record;
+    expect(failed.status).toBe("failed");
+    expect(runPoints(paths, failed)).toEqual([]);
   });
 });

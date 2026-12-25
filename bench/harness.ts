@@ -6,6 +6,7 @@ import { z } from "zod";
 import { configureLedger, memorySink, type AgentName, type LedgerEntry, type Usage } from "../src/obs/ledger.js";
 import { median } from "../src/obs/stats.js";
 import { runCommandGate } from "../src/work/gates.js";
+import { checkLine, judgeRun, LimitsSchema, runFacts, verdict, type Limits } from "./criteria.js";
 
 /**
  * Mandrill's benchmark. Each task is a small repository (repo/), a goal, the
@@ -45,6 +46,8 @@ export const TaskSchema = z.object({
   mode: z.enum(["plan", "do"]).default("plan"),
   writes: z.array(z.string()).min(1).default(["**"]),
   replay: ReplaySchema.optional(),
+  /** What a good run of this task may cost and take (criteria.ts). */
+  limits: LimitsSchema.optional(),
 });
 export type BenchTask = z.infer<typeof TaskSchema> & { dir: string };
 
@@ -231,6 +234,10 @@ export interface BenchResult {
   wallMs: number;
   acceptTail: string;
   dir: string;
+  /** From a Mandrill plan run's records; absent for other systems. */
+  finalReview?: boolean;
+  repairs?: number;
+  limits?: Limits;
 }
 
 export function costFrom(entries: LedgerEntry[]): Pick<BenchResult, "costUsd" | "usage" | "agentCalls" | "failedAgentCalls" | "byAgent"> {
@@ -318,11 +325,15 @@ export async function runBench(opts: BenchOptions): Promise<BenchResult[]> {
           wallMs,
           acceptTail: score.passed ? "" : score.outputTail,
           dir,
+          ...(system.name === "mandrill" && task.mode === "plan" ? runFacts(dir) : {}),
+          ...(task.limits ? { limits: task.limits } : {}),
         };
+        const checks = judgeRun(result, task.limits);
         results.push(result);
         if (opts.archiveDir) archiveRunRecords(dir, path.join(opts.archiveDir, task.id, system.name, String(rep)));
         opts.onResult?.(result);
         log(`${result.passed ? "✔" : "✘"} ${task.id} · ${system.name}: $${result.costUsd.toFixed(4)}, ${(wallMs / 1000).toFixed(0)}s${error ? ` — ${error}` : ""}`);
+        log(`  ${verdict(checks)}: ${checkLine(checks)}`);
         // Every later run would fail at its first call and look like a system's failure.
         if (error && USAGE_LIMIT.test(error)) {
           log("Stopping: the usage limit was hit. This run is not a result of the system; rerun it after the limit resets.");
@@ -408,6 +419,15 @@ export function renderReport(results: BenchResult[], meta: ReportMeta): string {
       (s) =>
         `| ${s.system} | ${s.passed}/${s.runs} (${pct(s.passRate)}) | ${usd(s.meanCostUsd)} | ${usd(s.costPerPassUsd)} | ${secs(s.medianWallMs)} | ${tok(s.tokensIn)} / ${tok(s.tokensOut)} | ${pct(s.cacheHitRate)} | ${s.errors} |`,
     ),
+    "",
+    "## Verdicts",
+    "",
+    "By the fixed criteria in `bench/criteria.ts`: bad = the work itself is not acceptable, weak = it is, but took too much.",
+    "",
+    ...results.map((r) => {
+      const checks = judgeRun(r, r.limits);
+      return `- ${r.task} · ${r.system} · run ${r.rep}: **${verdict(checks)}** (${checkLine(checks)})`;
+    }),
     "",
     "## Runs",
     "",

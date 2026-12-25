@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 let messages: unknown[] = [];
 let throwAfter: Error | null = null;
 let lastOptions: Record<string, unknown> = {};
+const prompts: string[] = [];
 /** What each call in turn does; when used up, `messages` and `throwAfter` apply. */
 let script: { messages?: unknown[]; error?: string }[] = [];
 const waits: number[] = [];
@@ -17,9 +18,10 @@ vi.mock("node:timers/promises", () => ({
 }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   createSdkMcpServer: (o: unknown) => o,
-  query: (q: { options: Record<string, unknown> }) =>
+  query: (q: { prompt: string; options: Record<string, unknown> }) =>
     (async function* () {
       lastOptions = q.options;
+      prompts.push(q.prompt);
       const step = script.shift();
       if (step) {
         for (const m of step.messages ?? []) yield m;
@@ -53,6 +55,7 @@ afterEach(() => {
   throwAfter = null;
   script = [];
   waits.length = 0;
+  prompts.length = 0;
   onWait = () => {};
   configureLedger(null);
 });
@@ -136,9 +139,21 @@ describe("a broken connection", () => {
     expect(waits).toEqual([5_000, 20_000]);
   });
 
-  it("is not tried again once the agent has edited files, nor are other failures", async () => {
-    script = [{ messages: [toolUse("Edit")], error: ssl }, { messages: [result()] }];
-    await expect(runQuery("capuchin", "p", { model: "m" })).rejects.toThrow("Unable to connect");
+  it("tells the next session which files the broken ones had begun to change", async () => {
+    const edit = (name: string, file_path: string) => ({ type: "assistant", message: { content: [{ type: "tool_use", name, input: { file_path } }] } });
+    script = [
+      { messages: [edit("Read", "/repo/c.ts"), edit("Edit", "/repo/src/a.ts"), edit("Edit", "/repo/src/a.ts")], error: ssl },
+      { messages: [edit("Write", "b.ts")], error: ssl },
+      { messages: [result()] },
+    ];
+    await runQuery("capuchin", "p", { model: "m", cwd: "/repo" });
+    expect(prompts[0]).toBe("p");
+    expect(prompts[1]).toMatch(/^p\n\n<interrupted_session>[^]*still in them:\n- src\/a\.ts\nRead them/);
+    expect(prompts[2]).toContain("still in them:\n- src/a.ts\n- b.ts\nRead them");
+    expect(prompts[2]!.match(/<interrupted_session>/g)).toHaveLength(1);
+  });
+
+  it("is the only failure tried again", async () => {
     script = [{ error: "You've hit your usage limit" }, { messages: [result()] }];
     await expect(runQuery("howler", "p", { model: "m" })).rejects.toThrow("usage limit");
     expect(waits).toEqual([]);

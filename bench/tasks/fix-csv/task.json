@@ -8,5 +8,6 @@
   "accept": "node --test \"accept/**/*.test.js\"",
   "tags": [
     "debug"
-  ]
+  ],
+  "limits": { "maxCostUsd": 0.47, "maxSec": 145 }
 }

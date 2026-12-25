@@ -128,13 +128,14 @@ export function nodeGoal(graph: Graph, node: TaskNode): string {
 
 /**
  * The node that fixes a failed final review: its findings as the goal, after every other node. Its writes
- * are the files the findings are in, and the existing files their text names ("the same applies to
- * src/b.ts"). null when no finding names a file to fix.
+ * are the files the findings are in, the existing files their text names ("the same applies to
+ * src/b.ts"), and what the nodes that own those files may write: a fix often needs a test beside it. null when no finding names a file to fix.
  */
 export function finalRepairNode(graph: Graph, findings: Finding[], exists: (rel: string) => boolean): TaskNode | null {
   const named = (f: Finding) => [f.title, f.detail, f.suggestion ?? ""].join(" ").match(/[\w.-]+(?:\/[\w.-]+)*\.\w+/g) ?? [];
   const files = [...new Set(findings.flatMap((f) => [f.file, ...named(f).filter(exists)]).filter(Boolean))];
   if (!files.length) return null;
+  const owned = graph.nodes.filter((n) => n.writes.length && files.some((f) => picomatch(n.writes, { dot: true })(f))).flatMap((n) => n.writes);
   let id = "final-review-fixes";
   for (let n = 2; graph.nodes.some((x) => x.id === id); n++) id = `final-review-fixes-${n}`;
   return {
@@ -145,7 +146,7 @@ export function finalRepairNode(graph: Graph, findings: Finding[], exists: (rel:
       ...findings.map((f) => `- [${f.severity}] ${f.file}${f.line ? `:${f.line}` : ""} ${f.title}: ${f.detail}${f.suggestion ? ` Fix: ${f.suggestion}` : ""}`),
     ].join("\n"),
     dependsOn: graph.nodes.map((n) => n.id),
-    writes: files,
+    writes: [...new Set([...files, ...owned])],
     reads: files,
     acceptance: [],
     gates: { commands: null, review: null },
@@ -567,7 +568,10 @@ export async function runGraph(
       const fix = finalRepairNode(finalGraph, blocking, (rel) => !rel.startsWith("..") && existsSync(path.join(integration, rel)));
       if (!fix) break;
       log(`final review: ${blocking.length} blocking finding(s); added ${fix.id} to fix them`);
-      finalGraph = { ...finalGraph, nodes: [...finalGraph.nodes, fix] };
+      // Who wrote the file knows it best: the repair goes to its node's agent, when it has one.
+      const owner = finalGraph.nodes.find((n) => agentFor(finalGraph, n.id) && picomatch(n.writes, { dot: true })(blocking[0]!.file));
+      const crew = owner && finalGraph.crew ? { crew: { ...finalGraph.crew, assignments: [...finalGraph.crew.assignments, { node: fix.id, agent: agentFor(finalGraph, owner.id)!.name }] } } : {};
+      finalGraph = { ...finalGraph, nodes: [...finalGraph.nodes, fix], ...crew };
       saveGraph(paths, finalGraph); // before the state that mentions the new node
       state = resetForRun(finalGraph, state);
       saveState(paths, state);

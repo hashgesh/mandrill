@@ -1,0 +1,52 @@
+diff --git a/src/strings.js b/src/strings.js
+index 13d8dd6..c71e215 100644
+--- a/src/strings.js
++++ b/src/strings.js
+@@ -2,3 +2,14 @@ export function capitalize(s) {
+   if (typeof s !== "string") throw new TypeError("capitalize: s must be a string");
+   return s.charAt(0).toUpperCase() + s.slice(1);
+ }
++
++const TR = { ç: "c", ğ: "g", ı: "i", İ: "i", ö: "o", ş: "s", ü: "u", Ç: "c", Ğ: "g", Ö: "o", Ş: "s", Ü: "u" };
++
++export function slugify(text) {
++  if (typeof text !== "string") throw new TypeError("slugify: text must be a string");
++  return text
++    .replace(/[çğıİöşüÇĞÖŞÜ]/g, (c) => TR[c])
++    .toLowerCase()
++    .replace(/[^a-z0-9]+/g, "-")
++    .replace(/^-+|-+$/g, "");
++}
+diff --git a/test/strings.test.js b/test/strings.test.js
+index 7e70015..d6312bd 100644
+--- a/test/strings.test.js
++++ b/test/strings.test.js
+@@ -1,8 +1,27 @@
+ import { test } from "node:test";
+ import assert from "node:assert/strict";
+-import { capitalize } from "../src/strings.js";
++import { capitalize, slugify } from "../src/strings.js";
+ 
+ test("capitalize", () => {
+   assert.equal(capitalize("hello"), "Hello");
+   assert.throws(() => capitalize(1), TypeError);
+ });
++
++test("slugify basics", () => {
++  assert.equal(slugify("Hello, World!"), "hello-world");
++  assert.equal(slugify("---a---b---"), "a-b");
++  assert.equal(slugify("Version 2.0 release"), "version-2-0-release");
++  assert.equal(slugify(""), "");
++  assert.equal(slugify("!!!"), "");
++});
++
++test("slugify Turkish letters", () => {
++  assert.equal(slugify("  Çok Güzel Şey  "), "cok-guzel-sey");
++  assert.equal(slugify("İstanbul'da 2 gün"), "istanbul-da-2-gun");
++  assert.equal(slugify("ĞÜŞİÖÇ ğüşıöç"), "gusioc-gusioc");
++});
++
++test("slugify rejects non-strings", () => {
++  assert.throws(() => slugify(42), TypeError);
++  assert.throws(() => slugify(null), TypeError);
++});

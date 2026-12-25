@@ -6,6 +6,7 @@ import { MODEL_ENV } from "../core/config.js";
 import { findRepoRoot, type MandrillPaths } from "../core/paths.js";
 import { currentBranch } from "../graph/merge.js";
 import { renderPlanMarkdown } from "../graph/render.js";
+import type { OpenPoint } from "../graph/open.js";
 import type { Graph, GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
 import { supportedModels } from "../agents/sdk.js";
@@ -26,7 +27,7 @@ import {
   type Mode,
   type ModelChoice,
 } from "./commands.js";
-import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, usd, type PlanRow, type Snapshot } from "./data.js";
+import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
 import { Banner, bannerRows, gradient } from "./banner.js";
 import { activeAgents, AGENTS, agentsIn, doSnapshot, FAST_DO_ID, graphLines, SPINNER, stopsOf, type DoStep, type Segment } from "./graph.js";
@@ -172,6 +173,16 @@ function Segments({ segs }: { segs: Segment[] }) {
   );
 }
 
+/** Open points as at most `room` rows; whole points only, the last row counting those left out. */
+export function openLines(open: OpenPoint[], width: number, room: number): string[] {
+  const points = open.map((o) => wrapRow(`- [${o.from}] ${o.text.split(/\s+/).join(" ").trim()}`, width));
+  if (points.flat().length <= room) return points.flat();
+  const rows: string[] = [];
+  let shown = 0;
+  while (rows.length + points[shown]!.length < room) rows.push(...points[shown++]!);
+  return room > 0 ? [...rows, `${shown ? "…" : ""}${open.length - shown} ${shown ? "more" : "point(s)"}: /status`] : [];
+}
+
 /** The live graph (of a plan, or of a fast-do change's steps) in place of the conversation; the running node is kept in view. */
 function PlanPanel(p: { snap: Snapshot | null; phases: Record<string, string>; planPhase: string | null; following: boolean; reviewing: boolean; now: number; frame: number; width: number; height: number }) {
   const head = !p.snap
@@ -203,6 +214,8 @@ function PlanPanel(p: { snap: Snapshot | null; phases: Record<string, string>; p
   const color = running || p.planPhase ? "cyan" : sum?.failed ? "red" : sum?.done ? "green" : "gray";
   const view = graphLines(graph, state, p.now, p.frame, p.phases, p.width - 4);
   const room = Math.max(1, p.height - 2 - 4 - (p.planPhase ? 1 : 0)); // borders, goal (2) + progress + gap, phase
+  // Below the graph, in the rows it leaves free (less a gap and the title): what the run left to look at.
+  const openRows = openLines(p.planPhase ? [] : (p.snap.open ?? []), p.width - 4, room - view.lines.length - 2);
   const start = Math.min(Math.max(0, view.focusRow - Math.floor(room / 4)), Math.max(0, view.lines.length - room));
   return (
     <Box flexDirection="column" width={p.width} height={p.height}>
@@ -234,6 +247,16 @@ function PlanPanel(p: { snap: Snapshot | null; phases: Record<string, string>; p
             <Segments key={i} segs={segs} />
           ))}
         </Box>
+        {openRows.length > 0 && (
+          <Box flexDirection="column" flexShrink={0}>
+            <Text color="yellow">Not blocking, worth a look:</Text>
+            {openRows.map((row, i) => (
+              <Text key={i} color="gray" wrap="truncate-end">
+                {row}
+              </Text>
+            ))}
+          </Box>
+        )}
         {p.planPhase && (
           <Text color="cyan" wrap="truncate-end">
             {SPINNER[p.frame % SPINNER.length]} {p.planPhase}
@@ -245,12 +268,15 @@ function PlanPanel(p: { snap: Snapshot | null; phases: Record<string, string>; p
 }
 
 /** Transcript entries as screen lines, Claude Code style: ● a step, ⎿ before its first output line. */
-function transcriptLines(entries: Entry[]): ReactNode[] {
+function transcriptLines(entries: Entry[], width: number): ReactNode[] {
   const lines: ReactNode[] = [];
   let underStep = false;
   let firstOutput = false;
   entries.forEach((e, i) => {
-    e.text.split("\n").forEach((row, j) => {
+    // Long rows wrap beside their mark; an agent's tool call stays one row, so results stand out.
+    const room = Math.max(20, width - (e.kind === "user" || e.kind === "ask" || e.kind === "step" ? 2 : 5));
+    const rows = e.text.split("\n").flatMap((row) => (/ › /.test(row) ? [row] : wrapRow(row, room)));
+    rows.forEach((row, j) => {
       const key = `${i}-${j}`;
       if (e.kind === "user") {
         if (j === 0) lines.push(<Text key={`${key}-gap`}> </Text>);
@@ -276,7 +302,7 @@ function transcriptLines(entries: Entry[]): ReactNode[] {
       } else if (e.kind === "step") {
         lines.push(
           <Text key={key} wrap="truncate-end">
-            <Text color="cyan">● </Text>
+            <Text color="cyan">{j === 0 ? "● " : "  "}</Text>
             <Text bold>{row}</Text>
           </Text>,
         );
@@ -496,7 +522,7 @@ export function View(p: ViewProps) {
   const body = p.height - top;
   const fixed = 1 + inputRows + 1 + sugg; // crew bar, input box, status line, menu
   const rows = Math.max(1, body - fixed);
-  const all = transcriptLines(p.entries);
+  const all = transcriptLines(p.entries, p.width);
   const scroll = Math.min(p.scroll, Math.max(0, all.length - rows));
   // When scrolled up, the last row says how much is below.
   const shown = scroll > 0 ? all.slice(all.length - scroll - rows + 1, all.length - scroll) : all.slice(-rows);

@@ -1,15 +1,20 @@
 import path from "node:path";
+import { z } from "zod";
 import { setTimeout as wait } from "node:timers/promises";
 import { createSdkMcpServer, query, type ModelInfo, type Options, type SDKResultMessage, type SDKResultSuccess } from "@anthropic-ai/claude-agent-sdk";
 // In-process tools (run_gates, recall) are built with this too, so the SDK is imported in one place.
 export { tool } from "@anthropic-ai/claude-agent-sdk";
 import { record, type AgentName, type Usage } from "../obs/ledger.js";
 import { linkedAbortController } from "./abort.js";
+import { externalModel } from "../core/providers.js";
 import { AgentError } from "./errors.js";
+import type { AgentTool } from "./files.js";
+import { externalQuery } from "./openai.js";
 
 /**
- * The one place Mandrill talks to the Agent SDK. Every agent calls this: it
- * links cancellation, drains the message stream, records the call in the
+ * The one place Mandrill calls a model: Claude through the Agent SDK, other
+ * providers' models through openai.ts. Every agent calls this: it links
+ * cancellation, drains the message stream, records the call in the
  * ledger (cost, turns, time, tokens — also for failed calls) and returns the
  * successful result, or throws AgentError.
  */
@@ -29,9 +34,30 @@ const DISPLAY: Record<AgentName, string> = {
 };
 
 /** Mandrill's in-process tools as MCP servers. alwaysLoad: else they may wait behind tool search, which no agent has. */
-export const mandrillServer = (tools: NonNullable<Parameters<typeof createSdkMcpServer>[0]["tools"]>) => ({
-  mandrill: createSdkMcpServer({ name: "mandrill", tools, alwaysLoad: true }),
-});
+export const mandrillServer = (tools: InProcessTools) => {
+  const mandrill = createSdkMcpServer({ name: "mandrill", tools, alwaysLoad: true });
+  serverTools.set(mandrill, tools);
+  return { mandrill };
+};
+type InProcessTools = NonNullable<Parameters<typeof createSdkMcpServer>[0]["tools"]>;
+/** Each server's tools, for the providers that do not go through the SDK. */
+const serverTools = new WeakMap<object, InProcessTools>();
+
+/** The in-process tools of an agent's options, under the names the SDK gives them. */
+const inProcessTools = (options: Options): AgentTool[] =>
+  Object.entries(options.mcpServers ?? {}).flatMap(([server, s]) =>
+    (serverTools.get(s) ?? []).map((t) => ({
+      name: `mcp__${server}__${t.name}`,
+      description: t.description,
+      input: z.object(t.inputSchema as z.ZodRawShape),
+      run: async (input) => {
+        const r = await t.handler(input as never, {});
+        const text = r.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+        if (r.isError) throw new Error(text);
+        return text;
+      },
+    })),
+  );
 
 let toolSink: ((line: string) => void) | null = null;
 
@@ -89,6 +115,12 @@ export async function supportedModels(cwd: string): Promise<ModelInfo[]> {
   }
 }
 
+/** Whether what a call to this model cost cannot be known, so $0 is not its price. */
+function unpriced(model: string): boolean {
+  const ext = externalModel(model);
+  return !!ext && ext.provider.keyEnv !== null && !ext.provider.reportsCost && !ext.provider.prices[ext.id];
+}
+
 /** Waits before each new try of a call the connection broke. */
 const RETRY_WAITS_MS = [5_000, 20_000];
 
@@ -97,18 +129,21 @@ const CONNECTION_FAILED =
   /unable to connect to API|connection (error|reset|refused|closed|timed out)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed/i;
 
 /**
- * Runs one agent. A call the connection broke is made again, unless the agent had started to
- * change files: a fresh session would not know what the broken one left half done.
+ * Runs one agent. A call the connection broke is made again. Files the broken session changed stay as
+ * they are, so the new one, which remembers nothing, is told which they are and to go on from there.
  */
 export async function runQuery(...args: Parameters<typeof queryOnce>): Promise<SDKResultSuccess> {
-  const signal = args[3];
+  const [agent, prompt, options, signal, as] = args;
+  const edited = new Set<string>();
   let lostUsd = 0;
   for (let n = 0; ; n++) {
-    const { result, failure, wrote, name } = await queryOnce(...args);
+    const { result, failure, wrote, name } = await queryOnce(agent, edited.size ? `${prompt}\n\n${resumeNote([...edited])}` : prompt, options, signal, as);
     if (!failure) return { ...result, total_cost_usd: result.total_cost_usd + lostUsd };
     const ms = RETRY_WAITS_MS[n];
-    if (ms === undefined || wrote || signal?.aborted || !CONNECTION_FAILED.test(failure.reason)) throw failure.error;
+    // Other providers' sessions try again themselves, without losing the conversation.
+    if (ms === undefined || signal?.aborted || externalModel(options.model) || !CONNECTION_FAILED.test(failure.reason)) throw failure.error;
     lostUsd += failure.costUsd;
+    for (const f of wrote) edited.add(f);
     toolSink?.(`${name} › connection failed, trying again in ${ms / 1000}s`);
     await wait(ms, undefined, { signal }).catch(() => {
       throw failure.error; // cancelled while waiting
@@ -116,7 +151,17 @@ export async function runQuery(...args: Parameters<typeof queryOnce>): Promise<S
   }
 }
 
-type Tried = { name: string; wrote: boolean } & (
+const resumeNote = (files: string[]) =>
+  [
+    "<interrupted_session>",
+    "An earlier session at this same task lost its connection partway. It had begun to change these files, and what it wrote is still in them:",
+    ...files.map((f) => `- ${f}`),
+    "Read them first. Keep what is right, finish what is half done, and do not make the same change twice. Your report covers the whole task, that session's changes included.",
+    "</interrupted_session>",
+  ].join("\n");
+
+/** `wrote`: the files the agent asked to edit or write. */
+type Tried = { name: string; wrote: string[] } & (
   | { result: SDKResultSuccess; failure?: undefined }
   | { result?: undefined; failure: { error: AgentError; reason: string; costUsd: number } }
 );
@@ -134,16 +179,21 @@ async function queryOnce(
   const started = Date.now();
   let result: SDKResultMessage | undefined;
   let error: string | undefined;
-  let wrote = false;
+  const wrote: string[] = [];
   try {
+    const ext = externalModel(options.model);
     // strictMcpConfig: without it the account's claude.ai connectors (Gmail, …) load into every agent, tens of thousands of tokens each.
-    for await (const message of query({ prompt, options: { ...options, strictMcpConfig: true, abortController } })) {
+    const stream = ext
+      ? externalQuery({ prompt, options: { ...options, abortController }, provider: ext.provider, model: ext.id, tools: inProcessTools(options) })
+      : query({ prompt, options: { ...options, strictMcpConfig: true, abortController } });
+    for await (const message of stream) {
       if (message.type === "result") result = message;
       else if (message.type === "assistant")
         for (const block of message.message?.content ?? []) {
           if (block.type !== "tool_use") continue;
-          if (block.name === "Edit" || block.name === "Write") wrote = true;
-          toolSink?.(`${name} › ${toolLine(block.name, block.input as Record<string, unknown>, options.cwd)}`);
+          const input = block.input as Record<string, unknown>;
+          if ((block.name === "Edit" || block.name === "Write") && typeof input.file_path === "string") wrote.push(path.relative(options.cwd ?? process.cwd(), path.resolve(options.cwd ?? process.cwd(), input.file_path)));
+          toolSink?.(`${name} › ${toolLine(block.name, input, options.cwd)}`);
         }
     }
   } catch (err) {
@@ -159,6 +209,7 @@ async function queryOnce(
     ...(as ? { as } : {}),
     model: options.model,
     ok,
+    ...(unpriced(options.model) ? { unpriced: true } : {}),
     ...(ok ? {} : { error: error ?? (result ? result.subtype : "no result") }),
     costUsd: result?.total_cost_usd ?? 0,
     turns: result?.num_turns ?? 0,

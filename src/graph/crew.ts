@@ -86,7 +86,7 @@ export async function staffNodes(
   let previousErrors: string[] | undefined;
   let previous: Crew | undefined;
   for (let attempt = 1; attempt <= 2; attempt++) {
-    opts.onEvent?.(attempt === 1 ? opts.event : "Mandrill is fixing its crew…");
+    opts.onEvent?.(attempt === 1 ? opts.event : `Mandrill is fixing its crew… (${previousErrors!.join(" ")})`);
     try {
       const run = await staffer({
         cwd: opts.cwd,

@@ -6,9 +6,9 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { loadConfig } from "../src/core/config.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { parsePhase, searchHistory, View, type ViewProps } from "../src/tui/app.js";
+import { openLines, parsePhase, searchHistory, View, type ViewProps } from "../src/tui/app.js";
 import { answerMenu, argHint, atToken, ghostFor, menuItems as menuFor, MODES, parseInput, suggest, withAnswers, type MenuContext } from "../src/tui/commands.js";
-import { duration, planTime, usd, type PlanRow } from "../src/tui/data.js";
+import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
 import { at as textAt, edit, EMPTY, insert, verticalMove } from "../src/tui/editor.js";
 import { bannerRows, gradient } from "../src/tui/banner.js";
 import { activeAgents, agentsIn, doSnapshot, FAST_DO_ID, graphLines, graphText, shortPhase, type Segment } from "../src/tui/graph.js";
@@ -44,6 +44,16 @@ describe("formatting", () => {
     expect([duration(40_000), duration(194_000), duration(3_725_000)]).toEqual(["40s", "3m14s", "1h02m"]);
     expect([usd(0), usd(0.2), usd(0.0041)]).toEqual(["$0.00", "$0.20", "$0.0041"]);
     expect(planTime("2026-11-18T13:21:02.579Z")).toBe("11-18 13:21");
+  });
+});
+
+describe("wrapRow", () => {
+  it("breaks at spaces, hangs the rest under the list mark, and cuts a word that is too long", () => {
+    expect(wrapRow("short", 10)).toEqual(["short"]);
+    expect(wrapRow("  - keep the token in memory", 14)).toEqual(["  - keep the", "    token in", "    memory"]);
+    expect(wrapRow("abcdefghijklmnop", 6)).toEqual(["abcdef", "ghijkl", "mnop"]);
+    expect(wrapRow(`${" ".repeat(30)}x`, 10).at(-1)?.trim()).toBe("x");
+    expect(wrapRow("\x1b[31mred and long\x1b[0m", 6)).toHaveLength(1); // colour codes stay whole
   });
 });
 
@@ -99,6 +109,15 @@ describe("graphLines", () => {
     const boxes = skip.split("\n").filter((l) => l.includes("│ · "));
     expect(boxes.length).toBe(4);
     for (const l of boxes.slice(1, 3)) expect(l.trimStart().startsWith("│  │")).toBe(true); // the long edge runs beside core and api
+  });
+
+  it("names each node's agent when the plan has a crew: Capuchin without one, Gibbon for an explore node", () => {
+    const agent = { name: "saki-routes", specialty: "s", instructions: "i", model: null, effort: "low" as const };
+    const crewed = { ...graphOf([node("look", [], "explore"), node("routes", ["look"]), node("docs", ["routes"])]), crew: { agents: [agent], assignments: [{ node: "routes", agent: "saki-routes" }] } };
+    const rows = graphText(graphLines(crewed, null, 0, 0, {}, 40).lines).split("\n");
+    expect(rows).toHaveLength(3 * 5 + 2 * 3);
+    expect([rows[3], rows[11], rows[19]].map((r) => r?.replace(/[│ ]/g, ""))).toEqual(["Gibbon", "saki-routes", "Capuchin"]);
+    expect(rows[4]).toMatch(/╰─+┬─+╯/);
   });
 
   it("colours lines by where they lead, with a glint moving into the running node", () => {
@@ -556,6 +575,32 @@ describe("View", () => {
     expect(out).toContain("✔ Capuchin working");
     expect(out).toContain("gate npm test");
     expect(out).not.toContain("◇ add-rate-limit");
+  });
+
+  it("wraps long lines of the conversation, but keeps an agent's tool call on one", () => {
+    const long = `- decided ${"word ".repeat(30)}LAST`;
+    const out = draw(props({ width: 80, entries: [{ kind: "out", text: long }, { kind: "out", text: `Capuchin › Read ${"src/".repeat(40)}END` }] }));
+    expect(out).toContain("LAST");
+    expect(out).not.toContain("END");
+  });
+
+  it("lists what a finished run left open below its graph, once no review is running", () => {
+    const passed = { ...state, nodes: { impl: state.nodes.impl!, docs: { ...state.nodes.impl! } } };
+    const open = [{ from: "Howler, minor", text: "src/a.ts:1 odd type" }, { from: "docs", text: "not\n\nchecked" }];
+    const p = { width: 100, height: 45, graphShown: true, snap: { graph, state: passed, open } };
+    const out = draw(props(p));
+    expect(out).toContain("Not blocking, worth a look:");
+    expect(out).toContain("- [docs] not checked");
+    expect(draw(props({ ...p, planPhase: "final review: Howler is checking" }))).not.toContain("worth a look");
+  });
+
+  it("fits open points into the rows left, whole, and counts the rest", () => {
+    const open = ["one", "two two two", "three"].map((text) => ({ from: "n", text }));
+    expect(openLines(open, 40, 3)).toEqual(["- [n] one", "- [n] two two two", "- [n] three"]);
+    expect(openLines(open, 12, 3)).toEqual(["- [n] one", "…2 more: /status"]);
+    expect(openLines(open, 12, 1)).toEqual(["3 point(s): /status"]);
+    expect(openLines(open, 12, 0)).toEqual([]);
+    expect(openLines([], 12, 5)).toEqual([]);
   });
 
   it("scrolls the conversation and says what is below", () => {

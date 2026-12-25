@@ -20,10 +20,11 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - CI also runs the free benchmark check:
   `npm run bench -- --self-check --tasks add-slugify,fix-csv,rename-api,three-modules`.
 - `npm run bench` without `--self-check` makes real, paid agent calls and asks on a TTY.
-  Don't run it unsolicited; only `--self-check` is free. Replay tasks need network and
+  Don't run it unsolicited; only `--self-check` is free. The same goes for `npm run bench:review`.
+  Judge runs by the fixed criteria in `bench/criteria.ts`, not by feature on against off. Replay tasks need network and
   `npm ci` for their fixtures.
 - Agent commands need Claude credentials (`ANTHROPIC_API_KEY` or a Claude Code login);
-  tests and self-check need none. `MANDRILL_MODEL` overrides the config's default model
+  tests and self-check need none. Models named `<provider>/<id>` need that provider's key instead. `MANDRILL_MODEL` overrides the config's default model
   for one process (the TUI's `/model` sets it); per-agent config models still win.
 
 ## Layout
@@ -32,7 +33,8 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   ok/gate passed, `1` gate failed, `2` usage or runtime error.
 - `src/agents/` — monkey-named roles (Howler review, Tarsier index, Silverback plan,
   Orangutan + Baboon plan review, Mandrill staffing, Chimp memory, Capuchin work, Macaque repair, Gibbon explore; see `roster.ts`). `sdk.ts` is the only
-  code that calls the Agent SDK; `policy.ts` is the only tool-access decision.
+  code that calls the Agent SDK; `policy.ts` is the only tool-access decision. `openai.ts` (with `files.ts`, its
+  file tools) runs the same agents on other providers, which `src/core/providers.ts` defines.
 - `src/review/`, `src/index/`, `src/work/`, `src/graph/` — one stage each; `src/graph/`
   also holds plan validation, the deterministic Troop scheduler, and git worktree/merge.
 - `src/tui/` — Ink app; `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
@@ -47,6 +49,9 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 
 ## Invariants
 
+- A config is as untrusted as its repository: it may never name the variable a key is read from, nor send a
+  built-in provider's key to another address (`src/core/providers.ts`).
+- `files.ts` tools keep the SDK tools' names and inputs, since the policy judges by them.
 - Every model call goes through `runQuery` (`src/agents/sdk.ts`): it links cancellation,
   normalizes failures, and is the only ledger recorder. Orchestrators take injectable
   `*Runner` types so tests can fake them; don't call the SDK directly.

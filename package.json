@@ -29,6 +29,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "bench": "tsx bench/run.ts",
+    "bench:review": "tsx bench/review.ts",
     "bench:report": "tsx bench/report.ts",
     "prepublishOnly": "npm run build"
   },

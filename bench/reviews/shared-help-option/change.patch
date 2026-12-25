@@ -1,0 +1,866 @@
+diff --git a/Readme.md b/Readme.md
+index 6b3b271..220c731 100644
+--- a/Readme.md
++++ b/Readme.md
+@@ -38,6 +38,7 @@ Read this in other languages: English | [简体中文](./Readme_zh-CN.md)
+     - [.description and .summary](#description-and-summary)
+     - [.helpOption(flags, description)](#helpoptionflags-description)
+     - [.helpCommand()](#helpcommand)
++    - [Help groups](#help-groups)
+     - [More configuration](#more-configuration-2)
+   - [Custom event listeners](#custom-event-listeners)
+   - [Bits and pieces](#bits-and-pieces)
+@@ -927,6 +928,55 @@ program.helpCommand('assist [command]', 'show assistance');
+ 
+ (Or use `.addHelpCommand()` to add a command you construct yourself.)
+ 
++### Help groups
++
++By default options are listed under `Options:` and subcommands under `Commands:`. You can choose a different heading for an option with `.helpGroup(heading)` on the Option, and for a subcommand with `.helpGroup(heading)` on the Command. The heading is displayed as given, so include the colon.
++
++You can use `.optionsGroup(heading)` and `.commandsGroup(heading)` to set the heading for the options or subcommands added after the call. A heading set on the option or subcommand itself with `.helpGroup()` takes precedence.
++
++```js
++const { program, Option } = require('commander');
++
++program
++  .name('pizza')
++  .optionsGroup('Toppings:')
++  .option('-p, --peppers', 'add peppers')
++  .option('-c, --cheese', 'add cheese')
++  .addOption(
++    new Option('-d, --deliver', 'deliver the pizza').helpGroup('Delivery:'),
++  );
++
++program.commandsGroup('Orders:');
++program.command('order').description('place an order');
++program.command('cancel').description('cancel an order');
++
++program.parse();
++```
++
++```console
++$ node pizza.js --help
++Usage: pizza [options] [command]
++
++Toppings:
++  -p, --peppers   add peppers
++  -c, --cheese    add cheese
++
++Delivery:
++  -d, --deliver   deliver the pizza
++
++Options:
++  -h, --help      display help for command
++
++Orders:
++  order           place an order
++  cancel          cancel an order
++
++Commands:
++  help [command]  display help for command
++```
++
++The built-in help option, help command, and version option keep the default heading, unless you call `.helpOption(...)`, `.helpCommand(...)` (including `.helpOption(true)` and `.helpCommand(true)`), or `.version()` after the group call. A heading with no visible entries is not shown. With `sortOptions` or `sortSubcommands`, entries are sorted within each group, and the groups stay in the order they were first used.
++
+ ### More configuration
+ 
+ The built-in help is formatted using the Help class.
+diff --git a/lib/command.js b/lib/command.js
+index a5b6cdc..8275793 100644
+--- a/lib/command.js
++++ b/lib/command.js
+@@ -80,6 +80,12 @@ class Command extends EventEmitter {
+     /** @type {Command} */
+     this._helpCommand = undefined; // lazy initialised, inherited
+     this._helpConfiguration = {};
++    /** @type {string | undefined} */
++    this._helpGroupHeading = undefined; // soft initialised when added to parent
++    /** @type {string | undefined} */
++    this._defaultCommandGroup = undefined;
++    /** @type {string | undefined} */
++    this._defaultOptionGroup = undefined;
+   }
+ 
+   /**
+@@ -166,6 +172,7 @@ class Command extends EventEmitter {
+     cmd._executableFile = opts.executableFile || null; // Custom name for executable file, set missing to null to match constructor
+     if (args) cmd.arguments(args);
+     this._registerCommand(cmd);
++    this._initCommandGroup(cmd);
+     cmd.parent = this;
+     cmd.copyInheritedSettings(this);
+ 
+@@ -291,6 +298,7 @@ class Command extends EventEmitter {
+     if (opts.noHelp || opts.hidden) cmd._hidden = true; // modifying passed command due to existing implementation
+ 
+     this._registerCommand(cmd);
++    this._initCommandGroup(cmd);
+     cmd.parent = this;
+     cmd._checkForBrokenPassThrough();
+ 
+@@ -404,11 +412,34 @@ class Command extends EventEmitter {
+   helpCommand(enableOrNameAndArgs, description) {
+     if (typeof enableOrNameAndArgs === 'boolean') {
+       this._addImplicitHelpCommand = enableOrNameAndArgs;
++      if (enableOrNameAndArgs && this._defaultCommandGroup) {
++        // make the command to store the group
++        this._initCommandGroup(this._getHelpCommand());
++      }
+       return this;
+     }
+ 
+-    enableOrNameAndArgs = enableOrNameAndArgs ?? 'help [command]';
+-    const [, helpName, helpArgs] = enableOrNameAndArgs.match(/([^ ]+) *(.*)/);
++    this._addImplicitHelpCommand = true;
++    this._helpCommand = this._createHelpCommand(
++      enableOrNameAndArgs,
++      description,
++    );
++    this._initCommandGroup(this._helpCommand);
++
++    return this;
++  }
++
++  /**
++   * Create the built-in help command, using the default name and description if not specified.
++   *
++   * @param {string} [nameAndArgs]
++   * @param {string} [description]
++   * @return {Command}
++   * @private
++   */
++  _createHelpCommand(nameAndArgs, description) {
++    nameAndArgs = nameAndArgs ?? 'help [command]';
++    const [, helpName, helpArgs] = nameAndArgs.match(/([^ ]+) *(.*)/);
+     const helpDescription = description ?? 'display help for command';
+ 
+     const helpCommand = this.createCommand(helpName);
+@@ -416,10 +447,7 @@ class Command extends EventEmitter {
+     if (helpArgs) helpCommand.arguments(helpArgs);
+     if (helpDescription) helpCommand.description(helpDescription);
+ 
+-    this._addImplicitHelpCommand = true;
+-    this._helpCommand = helpCommand;
+-
+-    return this;
++    return helpCommand;
+   }
+ 
+   /**
+@@ -439,6 +467,7 @@ class Command extends EventEmitter {
+ 
+     this._addImplicitHelpCommand = true;
+     this._helpCommand = helpCommand;
++    this._initCommandGroup(helpCommand);
+     return this;
+   }
+ 
+@@ -457,7 +486,7 @@ class Command extends EventEmitter {
+ 
+     if (hasImplicitHelpCommand) {
+       if (this._helpCommand === undefined) {
+-        this.helpCommand(undefined, undefined); // use default name and description
++        this._helpCommand = this._createHelpCommand(undefined, undefined); // use default name and description
+       }
+       return this._helpCommand;
+     }
+@@ -655,6 +684,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
+    */
+   addOption(option) {
+     this._registerOption(option);
++    this._initOptionGroup(option);
+ 
+     const oname = option.name();
+     const name = option.attributeName();
+@@ -2186,6 +2216,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
+     const versionOption = this.createOption(flags, description);
+     this._versionOptionName = versionOption.attributeName();
+     this._registerOption(versionOption);
++    this._initOptionGroup(versionOption);
+ 
+     this.on('option:' + versionOption.name(), () => {
+       this._outputConfiguration.writeOut(`${str}\n`);
+@@ -2476,10 +2507,12 @@ Expecting one of '${allowedValues.join("', '")}'`);
+   helpOption(flags, description) {
+     // Support disabling built-in help option.
+     if (typeof flags === 'boolean') {
+-      // true is not an expected value. Do something sensible but no unit-test.
+-      // istanbul ignore if
+       if (flags) {
+-        this._helpOption = this._helpOption ?? undefined; // preserve existing option
++        if (this._helpOption === null) this._helpOption = undefined; // reenable
++        if (this._defaultOptionGroup) {
++          // make the option to store the group
++          this._initOptionGroup(this._getHelpOption());
++        }
+       } else {
+         this._helpOption = null; // disable
+       }
+@@ -2490,6 +2523,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
+     flags = flags ?? '-h, --help';
+     description = description ?? 'display help for command';
+     this._helpOption = this.createOption(flags, description);
++    this._initOptionGroup(this._helpOption);
+ 
+     return this;
+   }
+@@ -2504,7 +2538,10 @@ Expecting one of '${allowedValues.join("', '")}'`);
+   _getHelpOption() {
+     // Lazy create help option on demand.
+     if (this._helpOption === undefined) {
+-      this.helpOption(undefined, undefined);
++      this._helpOption = this.createOption(
++        '-h, --help',
++        'display help for command',
++      );
+     }
+     return this._helpOption;
+   }
+@@ -2518,9 +2555,75 @@ Expecting one of '${allowedValues.join("', '")}'`);
+    */
+   addHelpOption(option) {
+     this._helpOption = option;
++    this._initOptionGroup(option);
++    return this;
++  }
++
++  /**
++   * Set the help group heading for this subcommand in parent command's help.
++   *
++   * @param {string} heading
++   * @return {Command} `this` command for chaining
++   */
++  helpGroup(heading) {
++    this._helpGroupHeading = heading;
+     return this;
+   }
+ 
++  /**
++   * Set the default help group heading for subcommands added to this command.
++   * (This does not override a group set directly on the subcommand using .helpGroup().)
++   *
++   * @example
++   * program.commandsGroup('Development Commands:');
++   * program.command('watch')...
++   * program.command('lint')...
++   * ...
++   *
++   * @param {string} heading
++   * @return {Command} `this` command for chaining
++   */
++  commandsGroup(heading) {
++    this._defaultCommandGroup = heading;
++    return this;
++  }
++
++  /**
++   * Set the default help group heading for options added to this command.
++   * (This does not override a group set directly on the option using .helpGroup().)
++   *
++   * @example
++   * program
++   *   .optionsGroup('Development Options:')
++   *   .option('-d, --debug', 'output extra debugging')
++   *   .option('-p, --profile', 'output profiling information')
++   *
++   * @param {string} heading
++   * @return {Command} `this` command for chaining
++   */
++  optionsGroup(heading) {
++    this._defaultOptionGroup = heading;
++    return this;
++  }
++
++  /**
++   * @param {Option} option
++   * @private
++   */
++  _initOptionGroup(option) {
++    if (this._defaultOptionGroup && option.helpGroupHeading === undefined)
++      option.helpGroup(this._defaultOptionGroup);
++  }
++
++  /**
++   * @param {Command} cmd
++   * @private
++   */
++  _initCommandGroup(cmd) {
++    if (this._defaultCommandGroup && cmd._helpGroupHeading === undefined)
++      cmd.helpGroup(this._defaultCommandGroup);
++  }
++
+   /**
+    * Output help information and exit.
+    *
+diff --git a/lib/help.js b/lib/help.js
+index a862078..af1ae71 100644
+--- a/lib/help.js
++++ b/lib/help.js
+@@ -88,11 +88,15 @@ class Help {
+         visibleOptions.push(helpOption); // no changes needed
+       } else if (helpOption.long && !removeLong) {
+         visibleOptions.push(
+-          cmd.createOption(helpOption.long, helpOption.description),
++          cmd
++            .createOption(helpOption.long, helpOption.description)
++            .helpGroup(helpOption.helpGroupHeading),
+         );
+       } else if (helpOption.short && !removeShort) {
+         visibleOptions.push(
+-          cmd.createOption(helpOption.short, helpOption.description),
++          cmd
++            .createOption(helpOption.short, helpOption.description)
++            .helpGroup(helpOption.helpGroupHeading),
+         );
+       }
+     }
+@@ -442,19 +446,22 @@ class Help {
+     }
+ 
+     // Options
+-    const optionList = helper.visibleOptions(cmd).map((option) => {
+-      return callFormatItem(
+-        helper.styleOptionTerm(helper.optionTerm(option)),
+-        helper.styleOptionDescription(helper.optionDescription(option)),
+-      );
++    const optionGroups = groupItems(
++      cmd.options,
++      helper.visibleOptions(cmd),
++      (option) => option.helpGroupHeading ?? 'Options:',
++    );
++    optionGroups.forEach((options, group) => {
++      const optionList = options.map((option) => {
++        return callFormatItem(
++          helper.styleOptionTerm(helper.optionTerm(option)),
++          helper.styleOptionDescription(helper.optionDescription(option)),
++        );
++      });
++      if (optionList.length > 0) {
++        output = output.concat([helper.styleTitle(group), ...optionList, '']);
++      }
+     });
+-    if (optionList.length > 0) {
+-      output = output.concat([
+-        helper.styleTitle('Options:'),
+-        ...optionList,
+-        '',
+-      ]);
+-    }
+ 
+     if (helper.showGlobalOptions) {
+       const globalOptionList = helper
+@@ -475,19 +482,22 @@ class Help {
+     }
+ 
+     // Commands
+-    const commandList = helper.visibleCommands(cmd).map((cmd) => {
+-      return callFormatItem(
+-        helper.styleSubcommandTerm(helper.subcommandTerm(cmd)),
+-        helper.styleSubcommandDescription(helper.subcommandDescription(cmd)),
+-      );
++    const commandGroups = groupItems(
++      cmd.commands,
++      helper.visibleCommands(cmd),
++      (sub) => sub._helpGroupHeading ?? 'Commands:',
++    );
++    commandGroups.forEach((commands, group) => {
++      const commandList = commands.map((sub) => {
++        return callFormatItem(
++          helper.styleSubcommandTerm(helper.subcommandTerm(sub)),
++          helper.styleSubcommandDescription(helper.subcommandDescription(sub)),
++        );
++      });
++      if (commandList.length > 0) {
++        output = output.concat([helper.styleTitle(group), ...commandList, '']);
++      }
+     });
+-    if (commandList.length > 0) {
+-      output = output.concat([
+-        helper.styleTitle('Commands:'),
+-        ...commandList,
+-        '',
+-      ]);
+-    }
+ 
+     return output.join('\n');
+   }
+@@ -709,5 +719,37 @@ function stripColor(str) {
+   return str.replace(sgrPattern, '');
+ }
+ 
++/**
++ * Group items by their help group heading.
++ * The groups are created in the order the headings are first used in unsortedItems,
++ * and each group lists its visible items in the order of visibleItems.
++ * A heading used only by items not in visibleItems has an empty group.
++ *
++ * @template T
++ * @param {T[]} unsortedItems - all the items, in the order added
++ * @param {T[]} visibleItems - the visible items, already filtered and sorted
++ * @param {(item: T) => string} getGroup
++ * @returns {Map<string, T[]>}
++ * @private
++ */
++
++function groupItems(unsortedItems, visibleItems, getGroup) {
++  const result = new Map();
++  // Add groups in order of appearance in unsortedItems.
++  unsortedItems.forEach((item) => {
++    const group = getGroup(item);
++    if (!result.has(group)) result.set(group, []);
++  });
++  // Add items in order of appearance in visibleItems.
++  visibleItems.forEach((item) => {
++    const group = getGroup(item);
++    if (!result.has(group)) {
++      result.set(group, []);
++    }
++    result.get(group).push(item);
++  });
++  return result;
++}
++
+ exports.Help = Help;
+ exports.stripColor = stripColor;
+diff --git a/lib/option.js b/lib/option.js
+index 5d43dfb..0d7b7d3 100644
+--- a/lib/option.js
++++ b/lib/option.js
+@@ -33,6 +33,8 @@ class Option {
+     this.argChoices = undefined;
+     this.conflictsWith = [];
+     this.implied = undefined;
++    /** @type {string | undefined} */
++    this.helpGroupHeading = undefined; // soft initialised when option added to command
+   }
+ 
+   /**
+@@ -157,6 +159,18 @@ class Option {
+     return this;
+   }
+ 
++  /**
++   * Set the help group heading this option is listed under in the help.
++   *
++   * @param {string} heading
++   * @return {Option}
++   */
++
++  helpGroup(heading) {
++    this.helpGroupHeading = heading;
++    return this;
++  }
++
+   /**
+    * @package
+    */
+diff --git a/tests/help.groups.test.js b/tests/help.groups.test.js
+new file mode 100644
+index 0000000..bf0518a
+--- /dev/null
++++ b/tests/help.groups.test.js
+@@ -0,0 +1,309 @@
++const { Command, Option } = require('../');
++
++// Return the terms listed under the given heading, or undefined if the heading is not in the help.
++function groupTerms(helpText, heading) {
++  const lines = helpText.split('\n');
++  const start = lines.indexOf(heading);
++  if (start === -1) return undefined;
++  const terms = [];
++  for (let i = start + 1; i < lines.length && lines[i] !== ''; i++) {
++    terms.push(lines[i].trim().split(/ {2,}/)[0]);
++  }
++  return terms;
++}
++
++// Return the section headings, in order (excluding Usage).
++function headings(helpText) {
++  return helpText.split('\n').filter((line) => /^\S.*:$/.test(line));
++}
++
++function makeProgram() {
++  return new Command().name('test').configureHelp({ helpWidth: 80 });
++}
++
++describe('Option.helpGroup', () => {
++  test('when option has helpGroup then listed under that heading', () => {
++    const program = makeProgram();
++    program.addOption(new Option('-x', 'extra').helpGroup('Extra:'));
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['-x']);
++    expect(groupTerms(helpText, 'Options:')).toEqual(['-h, --help']);
++  });
++
++  test('when helpGroup then returns option', () => {
++    const option = new Option('-x');
++    expect(option.helpGroup('Extra:')).toBe(option);
++  });
++});
++
++describe('Command.helpGroup', () => {
++  test('when subcommand has helpGroup then listed under that heading', () => {
++    const program = makeProgram();
++    program.command('sub').helpGroup('Extra:');
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['sub']);
++    expect(groupTerms(helpText, 'Commands:')).toEqual(['help [command]']);
++  });
++
++  test('when helpGroup then returns this', () => {
++    const program = new Command();
++    expect(program.helpGroup('Extra:')).toBe(program);
++  });
++});
++
++describe('optionsGroup', () => {
++  test('when optionsGroup then returns this', () => {
++    const program = new Command();
++    expect(program.optionsGroup('Extra:')).toBe(program);
++  });
++
++  test('when optionsGroup then option added after listed under heading and help option under Options:', () => {
++    const program = makeProgram();
++    const helpText = program
++      .optionsGroup('Extra:')
++      .option('-x')
++      .helpInformation();
++    expect(helpText).toEqual(`Usage: test [options]
++
++Extra:
++  -x
++
++Options:
++  -h, --help  display help for command
++`);
++  });
++
++  test('when optionsGroup then only applies to options added after call', () => {
++    const program = makeProgram();
++    program.option('-a', 'desc').optionsGroup('Extra:').option('-b', 'desc');
++    const helpText = program.helpInformation();
++    expect(headings(helpText)).toEqual(['Options:', 'Extra:']);
++    expect(groupTerms(helpText, 'Options:')).toEqual(['-a', '-h, --help']);
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['-b']);
++  });
++
++  test('when option has own helpGroup set before adding then wins over optionsGroup', () => {
++    const program = makeProgram();
++    program
++      .optionsGroup('Extra:')
++      .addOption(new Option('-x', 'desc').helpGroup('Mine:'))
++      .option('-y', 'desc');
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Mine:')).toEqual(['-x']);
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['-y']);
++  });
++
++  test('when option has own helpGroup set after adding then wins over optionsGroup', () => {
++    const program = makeProgram();
++    const option = new Option('-x', 'desc');
++    program.optionsGroup('Extra:').addOption(option);
++    option.helpGroup('Mine:');
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Mine:')).toEqual(['-x']);
++    expect(helpText).not.toContain('Extra:');
++  });
++
++  test('when optionsGroup on program then not inherited by subcommand', () => {
++    const program = makeProgram();
++    program.optionsGroup('Extra:');
++    const sub = program.command('sub').option('-s', 'desc');
++    const helpText = sub.helpInformation();
++    expect(groupTerms(helpText, 'Options:')).toEqual(['-s', '-h, --help']);
++    expect(helpText).not.toContain('Extra:');
++  });
++});
++
++describe('commandsGroup', () => {
++  test('when commandsGroup then returns this', () => {
++    const program = new Command();
++    expect(program.commandsGroup('Extra:')).toBe(program);
++  });
++
++  test('when commandsGroup then only applies to commands added after call', () => {
++    const program = makeProgram();
++    program.command('one').description('first');
++    program.commandsGroup('Extra:');
++    program.command('two').description('second');
++    expect(program.helpInformation()).toEqual(`Usage: test [options] [command]
++
++Options:
++  -h, --help      display help for command
++
++Commands:
++  one             first
++  help [command]  display help for command
++
++Extra:
++  two             second
++`);
++  });
++
++  test('when commandsGroup then addCommand uses group', () => {
++    const program = makeProgram();
++    program.commandsGroup('Extra:').addCommand(new Command('sub'));
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['sub']);
++  });
++
++  test('when command has own helpGroup set before adding then wins over commandsGroup', () => {
++    const program = makeProgram();
++    program
++      .commandsGroup('Extra:')
++      .addCommand(new Command('mine').helpGroup('Mine:'))
++      .addCommand(new Command('other'));
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Mine:')).toEqual(['mine']);
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['other']);
++  });
++
++  test('when command has own helpGroup set after adding then wins over commandsGroup', () => {
++    const program = makeProgram();
++    program.commandsGroup('Extra:');
++    program.command('mine').helpGroup('Mine:');
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Mine:')).toEqual(['mine']);
++    expect(helpText).not.toContain('Extra:');
++  });
++});
++
++describe('built-in help option', () => {
++  test('when helpOption(flags) after optionsGroup then help option in group', () => {
++    const program = makeProgram();
++    program.optionsGroup('Extra:').option('-x').helpOption('-h, --help');
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['-x', '-h, --help']);
++    expect(helpText).not.toContain('Options:');
++  });
++
++  test('when helpOption(true) after optionsGroup then help option in group', () => {
++    const program = makeProgram();
++    program.optionsGroup('Extra:').helpOption(true);
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['-h, --help']);
++  });
++
++  test('when helpOption(true) after helpOption(false) then help option re-enabled', () => {
++    const program = makeProgram();
++    program.helpOption(false).helpOption(true);
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Options:')).toEqual(['-h, --help']);
++  });
++
++  test('when addHelpOption after optionsGroup then help option in group', () => {
++    const program = makeProgram();
++    program.optionsGroup('Extra:').addHelpOption(new Option('-?, --help'));
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['-?, --help']);
++  });
++
++  test('when help option flag clashes with option then replacement keeps group', () => {
++    const program = makeProgram();
++    program
++      .addHelpOption(new Option('-h, --help', 'show help').helpGroup('Help:'))
++      .option('-h, --host <host>', 'host name');
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Options:')).toEqual(['-h, --host <host>']);
++    expect(groupTerms(helpText, 'Help:')).toEqual(['--help']);
++  });
++});
++
++describe('built-in help command', () => {
++  test('when helpCommand(name) after commandsGroup then help command in group', () => {
++    const program = makeProgram();
++    program.command('sub');
++    program.commandsGroup('Extra:').helpCommand('help [cmd]');
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Commands:')).toEqual(['sub']);
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['help [cmd]']);
++  });
++
++  test('when helpCommand(true) after commandsGroup then help command in group', () => {
++    const program = makeProgram();
++    program.commandsGroup('Extra:').helpCommand(true);
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['help [command]']);
++    expect(helpText).not.toContain('Commands:');
++  });
++
++  test('when commandsGroup then default help command stays under Commands:', () => {
++    const program = makeProgram();
++    program.commandsGroup('Extra:');
++    program.command('sub');
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['sub']);
++    expect(groupTerms(helpText, 'Commands:')).toEqual(['help [command]']);
++  });
++});
++
++describe('version', () => {
++  test('when version before optionsGroup then version option under Options:', () => {
++    const program = makeProgram();
++    program.version('1.0.0').optionsGroup('Extra:').option('-x');
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Options:')).toEqual([
++      '-V, --version',
++      '-h, --help',
++    ]);
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['-x']);
++  });
++
++  test('when version after optionsGroup then version option in group', () => {
++    const program = makeProgram();
++    program.optionsGroup('Extra:').version('1.0.0');
++    const helpText = program.helpInformation();
++    expect(groupTerms(helpText, 'Extra:')).toEqual(['-V, --version']);
++    expect(groupTerms(helpText, 'Options:')).toEqual(['-h, --help']);
++  });
++});
++
++describe('hidden entries', () => {
++  test('when group only has hidden option then no heading', () => {
++    const program = makeProgram();
++    program.addOption(new Option('-s').hideHelp().helpGroup('Secret:'));
++    const helpText = program.helpInformation();
++    expect(helpText).not.toContain('Secret:');
++    expect(groupTerms(helpText, 'Options:')).toEqual(['-h, --help']);
++  });
++
++  test('when group only has hidden command then no heading', () => {
++    const program = makeProgram();
++    program.command('sub', { hidden: true }).helpGroup('Secret:');
++    const helpText = program.helpInformation();
++    expect(helpText).not.toContain('Secret:');
++  });
++});
++
++describe('sorting', () => {
++  test('when sortOptions then sorted within groups and groups in order of first use', () => {
++    const program = makeProgram();
++    program
++      .configureHelp({ helpWidth: 80, sortOptions: true })
++      .addOption(new Option('-z').helpGroup('Zeta:'))
++      .addOption(new Option('-c').helpGroup('Alpha:'))
++      .addOption(new Option('-y').helpGroup('Zeta:'))
++      .addOption(new Option('-a').helpGroup('Alpha:'));
++    const helpText = program.helpInformation();
++    expect(headings(helpText)).toEqual(['Zeta:', 'Alpha:', 'Options:']);
++    expect(groupTerms(helpText, 'Zeta:')).toEqual(['-y', '-z']);
++    expect(groupTerms(helpText, 'Alpha:')).toEqual(['-a', '-c']);
++  });
++
++  test('when sortSubcommands then sorted within groups and groups in order of first use', () => {
++    const program = makeProgram();
++    program.configureHelp({ helpWidth: 80, sortSubcommands: true });
++    program.command('zz').helpGroup('Zeta:');
++    program.command('cc').helpGroup('Alpha:');
++    program.command('yy').helpGroup('Zeta:');
++    program.command('aa').helpGroup('Alpha:');
++    const helpText = program.helpInformation();
++    expect(headings(helpText)).toEqual([
++      'Options:',
++      'Zeta:',
++      'Alpha:',
++      'Commands:',
++    ]);
++    expect(groupTerms(helpText, 'Zeta:')).toEqual(['yy', 'zz']);
++    expect(groupTerms(helpText, 'Alpha:')).toEqual(['aa', 'cc']);
++    expect(groupTerms(helpText, 'Commands:')).toEqual(['help [command]']);
++  });
++});
+diff --git a/typings/index.d.ts b/typings/index.d.ts
+index e013c39..22ca038 100644
+--- a/typings/index.d.ts
++++ b/typings/index.d.ts
+@@ -110,6 +110,7 @@ export class Option {
+   parseArg?: <T>(value: string, previous: T) => T;
+   hidden: boolean;
+   argChoices?: string[];
++  helpGroupHeading?: string;
+ 
+   constructor(flags: string, description?: string);
+ 
+@@ -177,6 +178,11 @@ export class Option {
+    */
+   hideHelp(hide?: boolean): this;
+ 
++  /**
++   * Set the help group heading this option is listed under in the help.
++   */
++  helpGroup(heading: string): this;
++
+   /**
+    * Only allow option value to be one of choices.
+    */
+@@ -997,6 +1003,31 @@ export class Command {
+    */
+   addHelpOption(option: Option): this;
+ 
++  /**
++   * Set the help group heading for this subcommand in parent command's help.
++   */
++  helpGroup(heading: string): this;
++
++  /**
++   * Set the default help group heading for options added to this command after the call.
++   * (This does not override a group set directly on the option using .helpGroup().)
++   *
++   * @example
++   * ```ts
++   * program
++   *   .optionsGroup('Development Options:')
++   *   .option('-d, --debug', 'output extra debugging')
++   *   .option('-p, --profile', 'output profiling information');
++   * ```
++   */
++  optionsGroup(heading: string): this;
++
++  /**
++   * Set the default help group heading for subcommands added to this command after the call.
++   * (This does not override a group set directly on the subcommand using .helpGroup().)
++   */
++  commandsGroup(heading: string): this;
++
+   /**
+    * Output help information and exit.
+    *
+diff --git a/typings/index.test-d.ts b/typings/index.test-d.ts
+index 9c03cf2..1172cd1 100644
+--- a/typings/index.test-d.ts
++++ b/typings/index.test-d.ts
+@@ -477,6 +477,15 @@ expectType<commander.Command>(
+   program.addHelpOption(new commander.Option('-h,--help')),
+ );
+ 
++// helpGroup
++expectType<commander.Command>(program.helpGroup('Commands:'));
++
++// optionsGroup
++expectType<commander.Command>(program.optionsGroup('Options:'));
++
++// commandsGroup
++expectType<commander.Command>(program.commandsGroup('Commands:'));
++
+ // addHelpText
+ expectType<commander.Command>(program.addHelpText('after', 'text'));
+ expectType<commander.Command>(program.addHelpText('afterAll', 'text'));
+@@ -638,6 +647,7 @@ expectType<unknown>(baseOption.presetArg);
+ expectType<string | undefined>(baseOption.envVar);
+ expectType<boolean>(baseOption.hidden);
+ expectType<string[] | undefined>(baseOption.argChoices);
++expectType<string | undefined>(baseOption.helpGroupHeading);
+ 
+ // Option methods
+ 
+@@ -671,6 +681,9 @@ expectType<commander.Option>(baseOption.hideHelp());
+ expectType<commander.Option>(baseOption.hideHelp(true));
+ expectType<commander.Option>(baseOption.hideHelp(false));
+ 
++// helpGroup
++expectType<commander.Option>(baseOption.helpGroup('Options:'));
++
+ // choices
+ expectType<commander.Option>(baseOption.choices(['a', 'b']));
+ expectType<commander.Option>(baseOption.choices(['a', 'b'] as const));

@@ -55,10 +55,12 @@ export const ORANGUTAN_SYSTEM_PROMPT = `You are Orangutan, the gap analyst. ${SH
 
 Hold the plan against the goal, including the user's answers to Silverback's questions:
 - Every requirement and every answer is carried into some node's goal, unchanged. A requirement no node covers, or one a node relaxes, is blocking.
+- Read every decision against the goal's words: one that leaves out a case they cover is blocking, even when it is listed with a reason. The fix is the behavior the goal asks for in that case, and its test.
 - Nothing contradicts: no two nodes, and no node and an answer, disagree on behavior, names or interfaces; each node provides what the nodes depending on it use.
 - Nothing unasked for: a node that adds features, files or dependencies the goal did not ask for, or that mustNot rules out, is blocking.
 - Assumptions: a decision the plan takes that changes what the user gets and that neither the goal nor the code supports must be listed under decisions; a hidden one that matters is blocking.
-- Every work node has acceptance checks an agent can run, covering the main case and a failure or edge case; "verify it works" or a check that needs a person is blocking.
+- Every work node has acceptance checks that hold without a person, covering the main case and a failure or edge case; "verify it works" or a check that needs a person is blocking.
+- A risk the plan merely accepts, though this change would then give a wrong result in a supported use or alter behavior elsewhere, is blocking: the fix is the behavior that prevents it, and its test, in a node's goal.
 - successCriteria show the whole goal is met, not only that the code builds.
 Read code only where you must to judge these.`;
 
@@ -68,7 +70,7 @@ Hold the plan against the repository; read the files to check, never assume:
 - References: the files, functions and patterns named in node goals and reads exist and contain what the plan says. A path or function that does not exist (and is not created by a node) is blocking.
 - Each node can be started from its goal alone, by an agent that never saw the conversation: it says which files to change and what behavior to produce. A node so vague the agent would not know where to begin is blocking.
 - writes cover every file the node's goal changes, including its tests; parallel nodes do not write the same files; dependsOn holds every node whose result is used.
-- acceptance checks can actually be run here: the commands exist in this repository (package scripts, binaries) and the expected results are concrete.
+- acceptance checks can actually be met here. The implementing agents have no shell; only the node's gate commands run. A check or goal that needs an agent to run a command itself, or to show output from a run, is blocking: the fix is a test a gate runs, or a check made by reading. Commands named exist in this repository, and expected results are concrete.
 - Gates see what is written: for each file a node writes, one of the node's gate commands (the project default gates when its commands are null) looks at it, by that command's own configuration (a tsconfig's include, a test pattern, a linted folder). Code no command looks at is blocking, unless risks names those files as unchecked. The fix is a command of this repository that checks them in a fresh checkout as it is, or, when there is none, that risk.`;
 
 async function review(agent: PlanVerdict["agent"], systemPrompt: string, req: PlanReviewRequest): Promise<{ verdict: PlanVerdict; costUsd: number }> {

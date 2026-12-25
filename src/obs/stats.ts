@@ -34,6 +34,8 @@ export interface Stats {
   from: string | null;
   to: string | null;
   totals: AgentStats & { cacheHitRate: number | null };
+  /** Calls to models whose price is not known, counted as $0. */
+  unpriced: number;
   byAgent: Partial<Record<AgentName, AgentStats>>;
   byCommand: Record<string, { calls: number; costUsd: number }>;
   work: {
@@ -113,6 +115,7 @@ export function aggregate(all: LedgerEntry[], filter: StatsFilter = {}): Stats {
     from: entries[0]?.ts ?? null,
     to: entries.at(-1)?.ts ?? null,
     totals: { ...emptyAgent(), cacheHitRate: null },
+    unpriced: 0,
     byAgent: {},
     byCommand: {},
     work: { runs: 0, byStatus: {}, firstTryPassed: 0, neededRepair: 0, repairedPassed: 0, attempts: 0, costUsd: 0, durations: [], failureReasons: {} },
@@ -138,6 +141,7 @@ export function aggregate(all: LedgerEntry[], filter: StatsFilter = {}): Stats {
           t.durationMs += e.durationMs;
           addUsage(t.usage, e.usage);
         }
+        if (e.unpriced) s.unpriced++;
         const cmd = (s.byCommand[e.ctx.command ?? "other"] ??= { calls: 0, costUsd: 0 });
         cmd.calls++;
         cmd.costUsd += e.costUsd;
@@ -238,6 +242,8 @@ export function renderStats(s: Stats, color = process.stdout.isTTY ?? false): st
     `  ${usd(t.costUsd)} over ${t.calls} agent calls${t.failed ? ` (${t.failed} failed)` : ""} · ${secs(t.durationMs)} of agent time · ` +
       `${tok(t.usage.input + t.usage.cacheRead + t.usage.cacheWrite)} in / ${tok(t.usage.output)} out tokens · cache hit ${pct(t.cacheHitRate)}`,
   );
+
+  if (s.unpriced) lines.push(`  ${s.unpriced} call(s) went to models without a known price and count as $0; set providers.<name>.prices in the config`);
 
   lines.push("", h("By agent"));
   const agentRows = [["agent", "calls", "cost", "avg turns", "avg time", "cache hit"]];

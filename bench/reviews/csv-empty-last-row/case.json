@@ -1,0 +1,8 @@
+{
+  "task": "fix-csv",
+  "why": "The reference solution of fix-csv: a last row that is one empty quoted field (\"\") is dropped without a line ending, though the old code kept it. Not known when Howler's severity rule was written.",
+  "defect": {
+    "file": "src/csv.js",
+    "match": "(last|final|trailing|ends? (of|with|in)|EOF)[^]*(drop|los[et]|miss|omit|skip|disappear|ignor|vanish)|(drop|los[et]|omit|skip)[^]*(last|final|trailing)"
+  }
+}

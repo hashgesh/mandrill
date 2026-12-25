@@ -1,0 +1,385 @@
+import http from "node:http";
+import https from "node:https";
+import { setTimeout as wait } from "node:timers/promises";
+import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
+import type { EFFORT_LEVELS } from "../core/config.js";
+import { providerKey, type Provider } from "../core/providers.js";
+import { fileTools, type AgentTool } from "./files.js";
+import { STRUCTURED_OUTPUT_TOOL } from "./policy.js";
+
+/**
+ * One agent session on a provider that speaks an OpenAI wire format: the counterpart of the Agent SDK's
+ * `query` for the options Mandrill's agents use. It yields the same messages, so runQuery (sdk.ts), its only
+ * caller, treats both alike. The tool policy is the agent's own PreToolUse hook, asked before every call;
+ * without a hook, nothing but the report is allowed.
+ */
+
+type Effort = (typeof EFFORT_LEVELS)[number];
+type Json = Record<string, any>;
+
+interface ToolCall {
+  id: string;
+  name: string;
+  /** The arguments as the model wrote them. */
+  args: string;
+}
+interface Reply {
+  text: string;
+  calls: ToolCall[];
+}
+/** Tokens of one response; `input` does not include `cacheRead`. */
+interface Tokens {
+  input: number;
+  output: number;
+  cacheRead: number;
+}
+
+/** One conversation in one wire format. */
+interface Wire {
+  path: string;
+  body(effort: string | null): Json;
+  /** Adds the model's reply to the conversation; throws when the response holds none. */
+  read(res: Json): Reply;
+  answer(call: ToolCall, text: string): void;
+  say(text: string): void;
+  tokens(res: Json): Tokens;
+  efforts(effort: Effort): string[];
+  /** Answers a refused request by asking for less; false = nothing to change. */
+  relax(error: string): boolean;
+}
+
+const schemaOf = (t: AgentTool): Json => {
+  const { $schema: _ignored, ...schema } = z.toJSONSchema(t.input, { io: "input" }) as Json;
+  return schema;
+};
+const n = (v: unknown): number => (typeof v === "number" ? v : 0);
+
+function chatWire(model: string, system: string, prompt: string, tools: (AgentTool & { schema: Json })[]): Wire {
+  const messages: Json[] = [{ role: "system", content: system }, { role: "user", content: prompt }];
+  return {
+    path: "/chat/completions",
+    body: (effort) => ({
+      model,
+      messages,
+      tools: tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } })),
+      ...(effort ? { reasoning_effort: effort } : {}),
+    }),
+    read(res) {
+      const m = res.choices?.[0]?.message as Json | undefined;
+      if (!m) throw new Error("the response holds no message");
+      // Kept: what providers want back. Reasoning belongs to the tool calls that follow it, and Gemini signs each call.
+      const kept = ["tool_calls", "reasoning_details", "reasoning_content"].filter((k) => m[k]?.length);
+      messages.push({ role: "assistant", content: m.content ?? "", ...Object.fromEntries(kept.map((k) => [k, m[k]])) });
+      return {
+        text: typeof m.content === "string" ? m.content : "",
+        calls: ((m.tool_calls ?? []) as Json[]).map((c) => ({ id: c.id, name: c.function?.name ?? "", args: c.function?.arguments ?? "" })),
+      };
+    },
+    answer: (call, text) => void messages.push({ role: "tool", tool_call_id: call.id, content: text }),
+    say: (text) => void messages.push({ role: "user", content: text }),
+    tokens({ usage: u }) {
+      const cacheRead = n(u?.prompt_tokens_details?.cached_tokens) || n(u?.prompt_cache_hit_tokens);
+      return { input: Math.max(n(u?.prompt_tokens) - cacheRead, 0), output: n(u?.completion_tokens), cacheRead };
+    },
+    efforts: (e) => (e === "low" || e === "medium" ? [e] : ["high"]),
+    relax: () => false,
+  };
+}
+
+function responsesWire(model: string, system: string, prompt: string, tools: (AgentTool & { schema: Json })[]): Wire {
+  const input: Json[] = [{ role: "user", content: prompt }];
+  // Nothing is stored at the provider, so the model's reasoning comes back encrypted, to be sent again.
+  let encrypted = true;
+  return {
+    path: "/responses",
+    body: (effort) => ({
+      model,
+      instructions: system,
+      input,
+      tools: tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.schema, strict: false })),
+      store: false,
+      ...(encrypted ? { include: ["reasoning.encrypted_content"] } : {}),
+      ...(effort ? { reasoning: { effort } } : {}),
+    }),
+    read(res) {
+      if (!Array.isArray(res.output)) throw new Error("the response holds no output");
+      const output = res.output as Json[];
+      // Reasoning that is neither stored nor encrypted cannot be sent back.
+      input.push(...output.filter((o) => o.type !== "reasoning" || o.encrypted_content));
+      return {
+        text: output.filter((o) => o.type === "message").flatMap((o) => (o.content ?? []) as Json[]).map((c) => c.text ?? "").join(""),
+        calls: output.filter((o) => o.type === "function_call").map((o) => ({ id: o.call_id, name: o.name, args: o.arguments ?? "" })),
+      };
+    },
+    answer: (call, text) => void input.push({ type: "function_call_output", call_id: call.id, output: text }),
+    say: (text) => void input.push({ role: "user", content: text }),
+    tokens({ usage: u }) {
+      const cacheRead = n(u?.input_tokens_details?.cached_tokens);
+      return { input: Math.max(n(u?.input_tokens) - cacheRead, 0), output: n(u?.output_tokens), cacheRead };
+    },
+    efforts: (e) => (e === "xhigh" || e === "max" ? ["xhigh", "high"] : [e]),
+    relax(error) {
+      if (!encrypted || !/encrypted/i.test(error)) return false;
+      encrypted = false;
+      return true;
+    },
+  };
+}
+
+/** One HTTP exchange. Not `fetch`, which gives up on a response that takes longer than five minutes to start. */
+export function request(p: Provider, method: "GET" | "POST", route: string, body?: Json, signal?: AbortSignal): Promise<{ status: number; retryAfter: number; json: Json | null; text: string }> {
+  const url = new URL(p.baseUrl + route);
+  const data = body && JSON.stringify(body);
+  const key = providerKey(p);
+  if (key === undefined) return Promise.reject(new Error(`${p.name} needs an API key: set ${p.keyEnv}`));
+  return new Promise((resolve, reject) => {
+    // Redirects are not followed, so the key never goes to another address.
+    const req = (url.protocol === "https:" ? https : http).request(
+      url,
+      { method, signal, headers: { accept: "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}), ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("error", reject);
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let json: Json | null = null;
+          try {
+            json = JSON.parse(text) as Json;
+          } catch {
+            // The caller reports the text.
+          }
+          resolve({ status: res.statusCode ?? 0, retryAfter: Number(res.headers["retry-after"]) || 0, json, text });
+        });
+      },
+    );
+    req.setTimeout(30 * 60_000, () => req.destroy(new Error("no answer for 30 minutes")));
+    req.on("error", reject);
+    req.end(data);
+  });
+}
+
+/** What a failed response says, short and without the key. */
+export function errorText(p: Provider, res: { status: number; json: Json | null; text: string }): string {
+  const e = res.json?.error ?? (Array.isArray(res.json) ? res.json[0]?.error : undefined);
+  const said = String((typeof e === "string" ? e : e?.message) ?? res.text).trim();
+  const key = providerKey(p);
+  return `${res.status} ${(key ? said.replaceAll(key, "[key]") : said).slice(0, 400)}`;
+}
+
+const RETRY_WAITS_MS = [2_000, 10_000, 30_000, 60_000];
+const MAX_RETRY_AFTER_MS = 120_000;
+/** Replies without a tool call that are answered with a reminder before the session is given up. */
+const MAX_REMINDERS = 3;
+/** Reports that do not fit the schema before the session is given up: a model that cannot write one never will. */
+const MAX_BAD_REPORTS = 5;
+/** Bytes of one tool result; more would crowd out the rest of the conversation. */
+const MAX_RESULT = 100_000;
+
+const unpricedWarned = new Set<string>();
+
+export interface ExternalQuery {
+  prompt: string;
+  options: Options;
+  provider: Provider;
+  /** The model's id at the provider. */
+  model: string;
+  /** Mandrill's in-process tools (recall, run_gates), under their MCP names. */
+  tools: AgentTool[];
+}
+
+export async function* externalQuery({ prompt, options, provider, model, tools: own }: ExternalQuery): AsyncGenerator<SDKMessage> {
+  const started = Date.now();
+  const cwd = options.cwd ?? process.cwd();
+  const signal = options.abortController?.signal;
+  const offered = Array.isArray(options.tools) ? options.tools : [];
+  const files = offered.length ? fileTools(cwd, signal) : [];
+  const missing = offered.filter((name) => !files.some((t) => t.name === name));
+  if (missing.length) throw new Error(`${provider.name} models cannot use ${missing.join(", ")}`);
+
+  const reportSchema = (options.outputFormat?.schema ?? { type: "object" }) as Json;
+  const report: AgentTool = {
+    name: STRUCTURED_OUTPUT_TOOL,
+    description: "Returns your final result. Call it exactly once, when the work is finished.",
+    input: z.fromJSONSchema(reportSchema as Parameters<typeof z.fromJSONSchema>[0]) as AgentTool["input"],
+    run: async () => "Received.",
+  };
+  const tools = [...files.filter((t) => offered.includes(t.name)), ...own, report].map((t) => ({ ...t, schema: t === report ? reportSchema : schemaOf(t) }));
+
+  const system = [
+    typeof options.systemPrompt === "string" ? options.systemPrompt : "",
+    `You work through tool calls. ${files.length ? `The repository is at ${cwd}; paths may be relative to it. ` : ""}When you are finished, call ${STRUCTURED_OUTPUT_TOOL} with your result: nothing you write as plain text is read.`,
+  ].join("\n\n");
+  const wire = (provider.api === "responses" ? responsesWire : chatWire)(model, system, prompt, tools);
+  const efforts: (string | null)[] = [...(options.effort ? wire.efforts(options.effort as Effort) : []), null];
+
+  const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  const price = provider.prices[model];
+  let costUsd = 0;
+  let turns = 0;
+  const result = (subtype: string, more: Json = {}) =>
+    ({ type: "result", subtype, is_error: subtype !== "success", total_cost_usd: costUsd, num_turns: turns, duration_ms: Date.now() - started, usage, result: "", ...more }) as unknown as SDKMessage;
+
+  /** One response, asked for again when the provider was busy or the connection broke; the conversation is kept. */
+  const respond = async (): Promise<Json> => {
+    for (let tries = 0; ; ) {
+      let failure: string;
+      let retryAfter = 0;
+      try {
+        const res = await request(provider, "POST", wire.path, wire.body(efforts[0]!), signal);
+        // Some report a failure inside a 200.
+        const inner = res.json?.error ?? res.json?.choices?.[0]?.error;
+        if (res.status === 200 && res.json && !inner) return res.json;
+        const status = res.status === 200 ? Number(inner?.code) || 500 : res.status;
+        failure = errorText(provider, { status, json: inner ? { error: inner } : res.json, text: res.text });
+        if (status === 400 || status === 422) {
+          if (wire.relax(failure)) continue;
+          // Which efforts a model takes, or whether it takes any, is known only by asking.
+          if (efforts.length > 1 && /reasoning|effort|think/i.test(failure)) {
+            efforts.shift();
+            continue;
+          }
+        }
+        const busy = status === 408 || status === 409 || status === 429 || status >= 500;
+        if (!busy || /insufficient_quota|exceeded your current quota|billing/i.test(res.text)) throw new Fatal(failure);
+        retryAfter = res.retryAfter * 1000;
+      } catch (err) {
+        if (err instanceof Fatal || signal?.aborted) throw err;
+        failure = (err as Error).message || String((err as { code?: unknown }).code ?? err);
+      }
+      const ms = RETRY_WAITS_MS[tries++];
+      if (ms === undefined) throw new Fatal(failure);
+      await wait(Math.min(Math.max(ms, retryAfter), MAX_RETRY_AFTER_MS), undefined, { signal });
+    }
+  };
+
+  /** Runs one call; returns what the model is told, and the report when this was a valid one. */
+  const run = async (call: ToolCall): Promise<{ text: string; report?: Json }> => {
+    const tool = tools.find((t) => t.name === call.name);
+    if (!tool) return { text: `Error: there is no tool ${call.name}. You have: ${tools.map((t) => t.name).join(", ")}.` };
+    let raw: unknown;
+    try {
+      raw = JSON.parse(call.args || "{}");
+    } catch (err) {
+      return { text: `Error: the arguments are not valid JSON (${(err as Error).message}).` };
+    }
+    // Models often send null for what they leave out; in a report null may be meant.
+    if (tool.name !== report.name && raw && typeof raw === "object") raw = Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== null));
+    const parsed = tool.input.safeParse(raw);
+    if (!parsed.success) return { text: `Error: the arguments do not fit the tool's schema:\n${z.prettifyError(parsed.error)}` };
+    if (tool.name === report.name) return { text: "Received.", report: parsed.data };
+    const refusal = await refused(options, call.id, tool.name, parsed.data, cwd);
+    if (refusal) return { text: `Error: ${refusal}` };
+    try {
+      const text = await tool.run(parsed.data);
+      return { text: text.length > MAX_RESULT ? `${text.slice(0, MAX_RESULT)}\n(cut: ${text.length} characters in all)` : text };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      return { text: `Error: ${(err as Error).message}` };
+    }
+  };
+
+  try {
+    let badReports = 0;
+    for (let reminders = 0; ; ) {
+      signal?.throwIfAborted();
+      if (options.maxTurns !== undefined && turns >= options.maxTurns) {
+        yield result("error_max_turns");
+        return;
+      }
+      const res = await respond();
+      turns++;
+      const t = wire.tokens(res);
+      usage.input_tokens += t.input;
+      usage.output_tokens += t.output;
+      usage.cache_read_input_tokens += t.cacheRead;
+      if (provider.reportsCost && typeof res.usage?.cost === "number") costUsd += res.usage.cost;
+      else if (price) costUsd += (t.input * price.input + t.output * price.output + t.cacheRead * (price.cacheRead ?? price.input)) / 1e6;
+      else if (provider.keyEnv && !unpricedWarned.has(`${provider.name}/${model}`)) {
+        unpricedWarned.add(`${provider.name}/${model}`);
+        process.emitWarning(`mandrill: no price is known for ${provider.name}/${model}, so its cost counts as $0; set providers.${provider.name}.prices in .mandrill/config.json`);
+      }
+
+      const reply = wire.read(res);
+      let done: Json | undefined;
+      for (const call of reply.calls) {
+        yield { type: "assistant", message: { content: [{ type: "tool_use", id: call.id, name: call.name, input: argsOf(call) }] } } as unknown as SDKMessage;
+        const r = await run(call);
+        done ??= r.report;
+        wire.answer(call, r.text);
+        if (call.name === report.name && !r.report && ++badReports >= MAX_BAD_REPORTS) throw new Error(`${provider.name}/${model} returned ${badReports} results that do not fit the schema; the last: ${r.text}`);
+      }
+      if (!reply.calls.length) {
+        done = reportIn(reply.text, report);
+        if (!done && ++reminders > MAX_REMINDERS) throw new Error(`${provider.name}/${model} did not call ${STRUCTURED_OUTPUT_TOOL}`);
+        if (!done) wire.say(`You called no tool. Go on with the work, or call ${STRUCTURED_OUTPUT_TOOL} with your result if it is finished.`);
+      }
+      if (done) {
+        yield result("success", { structured_output: done });
+        return;
+      }
+    }
+  } catch (err) {
+    // The result first, so what the session cost is recorded with its failure.
+    yield result("error_during_execution");
+    throw err instanceof Fatal ? new Error(`${provider.name}: ${err.message}`) : err;
+  }
+}
+
+/** A failure that asking again would not change. */
+class Fatal extends Error {}
+
+/** Why the agent's hooks refuse a call; null = allowed. A hook that fails, or none at all, refuses. */
+async function refused(options: Options, id: string, name: string, input: Json, cwd: string): Promise<string | null> {
+  const hooks = (options.hooks?.PreToolUse ?? []).flatMap((m) => m.hooks);
+  if (!hooks.length) return `${name} is not available to this agent`;
+  for (const hook of hooks) {
+    try {
+      const out = (await hook(
+        { hook_event_name: "PreToolUse", tool_name: name, tool_input: input, tool_use_id: id, session_id: "", transcript_path: "", cwd } as Parameters<typeof hook>[0],
+        id,
+        { signal: options.abortController?.signal ?? new AbortController().signal },
+      )) as Json;
+      const said = out.hookSpecificOutput;
+      if (said?.permissionDecision && said.permissionDecision !== "allow") return said.permissionDecisionReason ?? "refused";
+    } catch (err) {
+      return `the tool policy failed: ${(err as Error).message}`;
+    }
+  }
+  return null;
+}
+
+/** The arguments for the tool trace; {} when they are not an object. */
+function argsOf(call: ToolCall): Json {
+  try {
+    const v = JSON.parse(call.args) as unknown;
+    return v && typeof v === "object" ? (v as Json) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** A report written as text, plain or in a code fence, as smaller models do. */
+function reportIn(text: string, report: AgentTool): Json | undefined {
+  for (const candidate of [text, /```(?:json)?\s*\n([^]*?)\n\s*```/.exec(text)?.[1]]) {
+    if (!candidate) continue;
+    try {
+      const parsed = report.input.safeParse(JSON.parse(candidate));
+      if (parsed.success) return parsed.data;
+    } catch {
+      // Not JSON.
+    }
+  }
+  return undefined;
+}
+
+/** The ids of the models a provider offers. */
+export async function externalModels(provider: Provider): Promise<string[]> {
+  const res = await request(provider, "GET", "/models").catch((err: Error & { code?: string }) => {
+    throw new Error(`${provider.name}: ${err.message || err.code}`);
+  });
+  if (res.status !== 200 || !Array.isArray(res.json?.data)) throw new Error(`${provider.name}: ${errorText(provider, res)}`);
+  // Gemini lists "models/<id>" and takes either form.
+  return (res.json.data as Json[]).map((m) => String(m.id).replace(/^models\//, "")).sort();
+}

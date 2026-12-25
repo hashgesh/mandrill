@@ -13,5 +13,6 @@
     "acceptFrom": ["tests/options.implies.test.js"],
     "setup": ["npm ci"],
     "shareDirs": ["node_modules"]
-  }
+  },
+  "limits": { "maxCostUsd": 1.46, "maxSec": 386 }
 }
