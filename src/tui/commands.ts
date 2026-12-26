@@ -63,6 +63,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "verbose", args: "[on|off]", description: "show every tool call and the commands run, or a line for each agent (ctrl+o)" },
   { name: "resume", args: "[session]", description: "go back to an earlier conversation" },
   { name: "clear", description: "start a new conversation; this one stays in /resume" },
+  { name: "update", description: "install the latest version of Mandrill" },
   { name: "help", description: "commands and keys" },
   { name: "quit", description: "leave Mandrill" },
 ];
@@ -250,6 +251,7 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
     case "memory":
       return { kind: "cli", args: arg ? ["memory", arg] : ["memory"] };
     case "index":
+    case "update":
       return { kind: "cli", args: [name.toLowerCase()] };
     case "open":
       return arg ? { kind: "open", target: arg } : { kind: "error", message: "/open needs a plan number or id; see /plans." };

@@ -3,10 +3,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import picomatch from "picomatch";
-import { buildWorkPrompt, CAPUCHIN_SYSTEM_PROMPT, withExpertise, type WorkBrief } from "../agents/capuchin.js";
+import { buildWorkPrompt, CAPUCHIN_SYSTEM_PROMPT, shellNote, withExpertise, type WorkBrief } from "../agents/capuchin.js";
 import type { ReviewRunner } from "../agents/howler.js";
 import { buildRepairPrompt, MACAQUE_SYSTEM_PROMPT } from "../agents/macaque.js";
-import type { WorkerRole, WorkerRunner } from "../agents/worker.js";
+import type { Shell, WorkerRole, WorkerRunner } from "../agents/worker.js";
 import type { MandrillConfig } from "../core/config.js";
 import { isStatePath, type MandrillPaths } from "../core/paths.js";
 import type { AgentSpec } from "../graph/schema.js";
@@ -18,6 +18,7 @@ import { collectDiff } from "../review/diff.js";
 import { ReviewInputError, runReview } from "../review/review.js";
 import { compileContext } from "./context.js";
 import { WriteGuard } from "./contract.js";
+import { judgeCommand, shellEnv, type Permissions } from "./shell.js";
 import { describeFailures, formatCommand, type CommandRunner, type GateResult } from "./gates.js";
 
 /**
@@ -40,6 +41,8 @@ export interface Attempt {
   filesChanged: string[];
   notes: string | null;
   denied: string[];
+  /** Commands the agent ran in its shell; null = stopped before it ended. */
+  commands?: { command: string; exitCode: number | null }[];
   costUsd: number;
   turns: number;
   durationMs: number;
@@ -74,6 +77,8 @@ export interface WorkAgents {
   worker: WorkerRunner;
   reviewer: ReviewRunner;
   command: CommandRunner;
+  /** The user's word on agents' commands; absent = nobody to ask and nothing allowed beforehand. */
+  permissions?: Permissions;
 }
 
 export interface WorkOptions {
@@ -258,7 +263,10 @@ async function runWorkInner(
   // A task bound to certain files gets the notes about them; an open one, the notes its words match.
   const memory = memoryAccess(paths, config);
   const globs = [...writes, ...(opts.contextGlobs ?? [])].filter((g) => g !== "**");
-  const brief: WorkBrief = { goal, writes, memory: memory?.related(globs.length ? { globs } : { query: goal }), gates: gateNames, repoMap, contextFiles, gateRuns: gateRunLimit };
+  const { mode, deny, timeoutSec } = config.work.shell;
+  const given = () => [...config.work.shell.allow, ...(agents.permissions?.rules() ?? [])];
+  const shell = mode === "off" ? undefined : shellNote({ asks: agents.permissions?.asks ?? false, mode, rules: given() });
+  const brief: WorkBrief = { goal, writes, memory: memory?.related(globs.length ? { globs } : { query: goal }), gates: gateNames, repoMap, contextFiles, shell: shell ?? shellNote(null), gateRuns: gateRunLimit };
 
   // Who changed what: agents' paths are checked and reviewed; gate commands' paths are only recorded.
   const agentFiles = new Set<string>();
@@ -350,6 +358,69 @@ async function runWorkInner(
   const runAgent = async (role: WorkerRole, prompt: string, systemPrompt: string): Promise<Attempt> => {
     opts.onEvent?.(role === "capuchin" ? `${nameOf(role)} is working…` : `${nameOf(role)} is repairing (attempt ${record.attempts.length} of ${maxRepairs})…`);
     const snap = snapshotDirty(paths.root);
+    /** A gate the agent runs itself: what it changes is the gate's output, not the agent's work. */
+    const runGate = async (command: string) => {
+      const before = snapshotDirty(paths.root);
+      const res = await agents.command(command, paths.root, config.work.gateTimeoutSec * 1000, opts.signal);
+      const after = snapshotDirty(paths.root);
+      for (const f of changedBetween(before, after)) {
+        // A path the agent had already changed stays the agent's, whatever the gate did to it.
+        if (agentFiles.has(f) || before.get(f) !== snap.get(f)) continue;
+        agentGateFiles.set(f, after.get(f));
+      }
+      return res;
+    };
+
+    const denied: string[] = [];
+    const ran: NonNullable<Attempt["commands"]> = [];
+    let moved: string | null = null;
+    // Files commands left outside the contract, as they left them.
+    const strays = new Map<string, string | undefined>();
+    const head = () => spawnSync("git", ["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"], { cwd: paths.root, encoding: "utf8" }).stdout;
+    const runShell: Shell = async (raw, { why, timeoutMs }) => {
+      const command = raw.trim();
+      const judge = () => {
+        let now: Map<string, string> | undefined;
+        const undoable = (f: string) => strays.has(f) && (now ??= snapshotDirty(paths.root)).get(f) === strays.get(f);
+        return judgeCommand(command, guard, { mode: mode === "allow" ? "allow" : "ask", allow: given(), deny, gates: commands, undoable });
+      };
+      const no = (reason: string) => {
+        denied.push(`Bash ${command.split("\n")[0]!.slice(0, 200)}: ${reason}`);
+        return { text: `Not run: ${reason}`, isError: true };
+      };
+      const verdict = judge();
+      if (verdict.kind === "refuse") return no(verdict.reason);
+      if (verdict.kind === "ask") {
+        if (!agents.permissions?.asks) return no("it needs the user's permission, and nobody can be asked now. Go on without it.");
+        const answer = await agents.permissions.request({ agent: nameOf(role), command, why, rules: verdict.rules }, () => judge().kind === "allow", opts.signal);
+        if (!answer.allow) return no(answer.note ? `the user said no: ${answer.note}` : "the user said no. Go on without it.");
+      }
+      opts.signal?.throwIfAborted();
+      const gate = commands.includes(command);
+      const before = snapshotDirty(paths.root);
+      const headBefore = head();
+      const limit = Math.min(timeoutMs ?? timeoutSec * 1000, timeoutSec * 1000);
+      const res = gate ? await runGate(command) : await agents.command(command, paths.root, limit, opts.signal, shellEnv());
+      ran.push({ command, exitCode: res.exitCode });
+      if (head() !== headBefore) moved = command;
+      const parts = [res.timedOut ? "Timed out and was stopped." : `Exit code ${res.exitCode ?? "none"}.`, res.outputTail.trim() || "(no output)"];
+      if (!gate) {
+        const after = snapshotDirty(paths.root);
+        const outside = changedBetween(before, after).filter((f) => after.has(f) && !guard.check(f).ok);
+        // What had changes of its own before the command cannot be undone by going back to the last commit.
+        for (const f of outside) if (!before.has(f)) strays.set(f, after.get(f));
+        if (outside.length) parts.push(`This changed files outside your writes contract: ${outside.join(", ")}. The task fails if they stay. Undo them: git restore <file> for a file that was there before, rm <file> for a new one.`);
+      }
+      return { text: parts.join("\n\n"), isError: false };
+    };
+    // One at a time, so what each command changed can be told.
+    let turn: Promise<unknown> = Promise.resolve();
+    const inTurn: Shell = (command, o) => {
+      const next = turn.then(() => runShell(command, o));
+      turn = next.catch(() => {});
+      return next;
+    };
+
     const run = await agents.worker({
       role,
       ...(opts.agent ? { as: opts.agent.name } : {}),
@@ -368,18 +439,11 @@ async function runWorkInner(
             limit: gateRunLimit,
             run: async (command) => {
               opts.onEvent?.(`${nameOf(role)} runs gate: ${command}`);
-              const before = snapshotDirty(paths.root);
-              const res = await agents.command(command, paths.root, config.work.gateTimeoutSec * 1000, opts.signal);
-              const after = snapshotDirty(paths.root);
-              for (const f of changedBetween(before, after)) {
-                // A path the agent had already changed stays the agent's, whatever the gate did to it.
-                if (agentFiles.has(f) || before.get(f) !== snap.get(f)) continue;
-                agentGateFiles.set(f, after.get(f));
-              }
-              return res;
+              return runGate(command);
             },
           }
         : undefined,
+      shell: shell ? inTurn : undefined,
       recall: memory?.recall,
       signal: opts.signal,
     });
@@ -393,7 +457,8 @@ async function runWorkInner(
       agent: role,
       changed,
       ...run.output,
-      denied: run.denied,
+      denied: [...run.denied, ...denied],
+      ...(ran.length ? { commands: ran } : {}),
       costUsd: run.costUsd,
       turns: run.turns,
       durationMs: run.durationMs,
@@ -401,6 +466,7 @@ async function runWorkInner(
     };
     record.attempts.push(attempt);
     save();
+    if (moved !== null) throw new GateSetupError(`${nameOf(role)} ran a command that moved the branch or made a commit (${moved}), so its change can no longer be told apart. Look at git log and git reflog.`);
     return attempt;
   };
 

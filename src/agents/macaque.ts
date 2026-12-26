@@ -1,5 +1,5 @@
 import { memorySection } from "./recall.js";
-import { gateRunsNote, type WorkBrief } from "./capuchin.js";
+import { gateRunsNote, section, type WorkBrief } from "./capuchin.js";
 
 /**
  * Macaque — the repair agent. Gets a node whose result failed its gates: the
@@ -16,7 +16,7 @@ export interface RepairBrief extends WorkBrief {
 
 export const MACAQUE_SYSTEM_PROMPT = `You are Macaque, the repair agent of Mandrill, a code-change pipeline.
 
-An earlier agent implemented a task, and its changes failed one or more gates. Your job is to make the gates pass while keeping the task done. You can read any file, and edit or create files within the task's writes contract. You have no shell; Mandrill re-runs every gate after you finish.
+An earlier agent implemented a task, and its changes failed one or more gates. Your job is to make the gates pass while keeping the task done. You can read any file, and edit or create files within the task's writes contract. The <commands> section says which commands you can run. Mandrill re-runs every gate after you finish.
 
 How to repair:
 - Start from the failures. Find the root cause in the code; do not paper over it.
@@ -50,6 +50,7 @@ export function buildRepairPrompt(brief: RepairBrief): string {
     brief.failures,
     "</gate_failures>",
     "",
+    ...section("commands", brief.shell),
     ...gateRunsNote(brief.gateRuns),
     ...(brief.repoMap ? ["<repository_map>", brief.repoMap, "</repository_map>", ""] : []),
     ...memorySection(brief.memory),

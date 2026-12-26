@@ -18,12 +18,16 @@ import type { WriteGuard } from "../work/contract.js";
  * - Edit/Write: only for agents that write, and only within the writes contract.
  * - StructuredOutput: the SDK's own tool for returning the final report; always allowed.
  * - run_gates: only for workers given the tool; it runs the node's own gate commands, never the agent's.
+ * - bash: only for workers given the tool; which command may run is decided in src/work/shell.ts, where the user is asked.
  * - recall: only for agents given the project memory; it searches Mandrill's own notes, never files.
  * - Anything else: refused.
  */
 
 /** The in-process tool worker.ts gives Capuchin and Macaque (server "mandrill", tool "run_gates"). */
 export const GATE_TOOL = "mcp__mandrill__run_gates";
+
+/** The in-process shell worker.ts gives Capuchin and Macaque. */
+export const SHELL_TOOL = "mcp__mandrill__bash";
 
 /** The in-process tool that searches the project memory (src/agents/recall.ts). */
 export const RECALL_TOOL = "mcp__mandrill__recall";
@@ -40,6 +44,8 @@ export interface PolicyOptions {
   maxRangeLines?: number;
   /** The worker has the run_gates tool (src/agents/worker.ts). */
   gateTool?: boolean;
+  /** The worker has the bash tool. */
+  shellTool?: boolean;
   /** The agent has the recall tool. */
   recallTool?: boolean;
 }
@@ -78,6 +84,8 @@ export function decideToolCall(guard: WriteGuard, toolName: string, input: Recor
       return { allow: true };
     case GATE_TOOL:
       return opts.allowWrites && opts.gateTool ? { allow: true } : refuse(`${toolName} is not available to this agent`);
+    case SHELL_TOOL:
+      return opts.allowWrites && opts.shellTool ? { allow: true } : refuse(`${toolName} is not available to this agent`);
     case RECALL_TOOL:
       return opts.recallTool ? { allow: true } : refuse(`${toolName} is not available to this agent`);
     case "Read": {

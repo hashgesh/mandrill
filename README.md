@@ -4,10 +4,24 @@
 
 Powerful CLI companion for developers — automate · streamline · boost productivity.
 
+<div align="center">
+  <img src="assets/mascot.gif" alt="The mandrill mascot scratches its head, thinks it over and smiles" width="200"/>
+</div>
+
 ## Quick start
 
+Needs Node 22.12 or later and git.
+
 ```bash
-npm install && npm run build
+npm install -g mandrill-cli       # the command is mandrill
+mandrill update                   # later: the latest version (/update in the TUI, which says when there is one)
+```
+
+`mandrill update` installs over the copy you run, wherever npm put it. The TUI asks npm for the latest
+version at most once a day; `NO_UPDATE_NOTIFIER=1` turns that off. From source: `npm install && npm run build`,
+then `npx mandrill`.
+
+```bash
 npx mandrill init                 # creates .mandrill/ (config.json, review-rules.md)
 npx mandrill describe             # Chimp reads the code and writes what the project is; add your own words after it
 npx mandrill index --dry-run      # what Tarsier would summarize (no model calls)
@@ -46,7 +60,7 @@ failures up to `work.maxRepairs` times. It needs a clean working tree (or
 `work.format` holds formatter commands, e.g. `["npx prettier --write --ignore-unknown {files}"]`:
 Mandrill runs them on the files the agent changed, before the gates, so formatting
 does not cost a repair.
-Agents have no shell; a single tool policy, enforced on every call, limits reads
+A single tool policy, enforced on every call, limits reads
 to the repository (no secrets, no `.git/`) and writes to the `-w` contract.
 With `work.agentGateRuns` above 0, Capuchin and Macaque get one more tool,
 `run_gates`: it runs the node's own command gates (never a command the agent
@@ -55,6 +69,27 @@ chooses), at most that many times per agent session. With `work.contextBytes` ab
 bytes; `mandrill do -r <glob>` does the same for a single run. Files are packed by
 glob specificity, not alphabetically, and large files and secrets are only named,
 never included.
+
+### Commands agents run
+
+Capuchin and Macaque have a shell and ask as Claude Code does. The gate commands and plain reads (`git diff`,
+`tail`, …) run at once; for anything else you are shown the command and answer yes, yes from now on
+(`npm run lint *`, for this project), or no and what to do instead. In a plan, nodes ask one at a time and the
+others go on. Where nobody can be asked (a pipe, CI) such a command is not run.
+
+```json
+{ "work": { "shell": { "mode": "ask", "allow": ["npm run lint *"], "deny": ["npm publish *"], "timeoutSec": 300 } } }
+```
+
+- `"allow"` as the mode runs every command without asking, `"off"` gives no shell. `npm test` in a list is that
+  command only; `npm test *` takes any arguments. In a line with `&&`, `;` or `|` every part must be allowed.
+- What you allow from now on is kept outside the repository; `/config` in the TUI shows it and the file it is in.
+- Never run, whatever is allowed: `sudo`, git commands that change anything, commands that name a secret-looking file.
+- Commands get your environment without variables named like keys, tokens or passwords.
+- The writes contract still holds: a file a command changes outside it fails the task unless the agent undoes it.
+- This is not a sandbox. A command you allow can do what you can, including read files and use the network.
+
+### Plans
 
 `mandrill plan` asks Silverback (read-only) for a decision-complete plan: a brief
 (TL;DR, scope, what it must not do, the decisions taken, risks, success criteria)

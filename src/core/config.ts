@@ -84,6 +84,20 @@ export const ConfigSchema = z.object({
       gateTimeoutSec: z.number().int().positive().default(900),
       /** Times Capuchin and Macaque may run the command gates themselves (run_gates tool), per agent session; 0 = no tool. */
       agentGateRuns: z.number().int().min(0).max(10).default(0),
+      /**
+       * The shell Capuchin and Macaque have (src/work/shell.ts). The node's gates and plain reads always run; "ask" asks
+       * the user about any other command, "allow" runs them all, "off" gives no shell. Rules: "npm test", or "npm test *"
+       * for any arguments. What the user allows for good is kept outside the repository.
+       */
+      shell: z
+        .object({
+          mode: z.enum(["ask", "allow", "off"]).default("ask"),
+          allow: z.array(z.string().trim().min(1)).default([]),
+          deny: z.array(z.string().trim().min(1)).default([]),
+          /** Longest a command may take; an agent may ask for less. */
+          timeoutSec: z.number().int().positive().default(300),
+        })
+        .prefault({}),
       /** Run Howler as the last gate. */
       review: z.boolean().default(true),
       /** Files larger than this (bytes) are read in ranges of at most maxRangeLines lines. */

@@ -111,6 +111,10 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    düğüme bölünüyordu (artık tek düğüm); Mandrill boş bir kadro taslağı gönderip ikinci kez çağrılmıştı (şema
    artık boş atamayı oturum içinde geri çevirir); plan yorum metnini dikte edince eksik kelime "major" oldu.
    *Beklemede (kullanıcı kararı, 2026-12-25):* ölçümler bu seviyede bırakıldı. Dönülürse: aynı 2 koşu (≈ $3-4).
+0. **Ajanlara terminal ve npm'den güncelleme (2026-12-26): yazıldı, gerçek modelle denenmedi.** Capuchin ve Macaque
+   komut çalıştırabiliyor (`src/work/shell.ts`): gate'ler ve düz okumalar hemen, gerisi kullanıcıya sorularak
+   (`work.shell`). Paket adı `mandrill-cli`; `mandrill update` yerel bir npm kaydıyla baştan sona denendi.
+   *Sıradaki:* gerçek modelle `do` ve `bench/criteria.ts` ölçütleri.
 0. **TUI yenilendi, mod seçimi kalktı (2026-12-25): yazıldı, yönlendirme gerçek modelle denenmedi.** Düz yazı
    Bonobo'ya gider (`mandrill ask`): cevaplar ya da o an mümkün olan işlerden birini seçer (`intentsFor`), işi
    kod başlatır. Grafik: dolgulu kartlar, adım başına bir satır, birleşmeyen çizgilere ayrı yol, yere göre

@@ -29,16 +29,16 @@ export interface ContractGateResult {
 
 export type GateResult = CommandGateResult | ReviewGateResult | ContractGateResult;
 
-export type CommandRunner = (command: string, cwd: string, timeoutMs: number, signal?: AbortSignal) => Promise<CommandGateResult>;
+export type CommandRunner = (command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, env?: NodeJS.ProcessEnv) => Promise<CommandGateResult>;
 
 const TAIL_BYTES = 8_000;
 export const KILL_GRACE_MS = 5_000;
 
 /** `graceMs`: how long a gate gets after SIGTERM before SIGKILL. */
 export function makeCommandRunner(graceMs = KILL_GRACE_MS): CommandRunner {
-  return (command, cwd, timeoutMs, signal) => new Promise((resolve) => {
+  return (command, cwd, timeoutMs, signal, env) => new Promise((resolve) => {
     const started = Date.now();
-    const child = spawn(command, { cwd, shell: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    const child = spawn(command, { cwd, ...(env ? { env } : {}), shell: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     let out = "";
     const append = (chunk: Buffer) => {
       out += chunk.toString("utf8");

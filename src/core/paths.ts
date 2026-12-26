@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import path from "node:path";
 
 /** Layout of the `.mandrill/` state directory (see VISION.md → "Durum düzeni"). */
@@ -55,4 +57,11 @@ export const STATE_DIRS = [".mandrill/reviews/", ".mandrill/graphs/", ".mandrill
 
 export function isStatePath(rel: string): boolean {
   return STATE_DIRS.some((d) => rel.startsWith(d));
+}
+
+/** What is this user's and not the repository's: sessions, prompt history, commands allowed for good. */
+export function sessionsDir(root: string): string {
+  const state = process.env.XDG_STATE_HOME || path.join(homedir(), ".local", "state");
+  const id = createHash("sha256").update(path.resolve(root)).digest("hex").slice(0, 8);
+  return path.join(state, "mandrill", "sessions", `${path.basename(root) || "root"}-${id}`);
 }

@@ -9,6 +9,7 @@ import { loadIndex } from "../index/store.js";
 import { describedOn, loadDescription, loadNotes } from "../memory/store.js";
 import { readLedger } from "../obs/ledger.js";
 import { aggregate, renderStats } from "../obs/stats.js";
+import { permissions, permissionsFile } from "../work/shell.js";
 import { duration, usd, wrapRow, type Snapshot } from "./data.js";
 
 /**
@@ -102,9 +103,12 @@ function statusRows(p: PanelInput, config: MandrillConfig | null, problem: strin
   ];
 }
 
+const SHELL_MODE = { ask: "asks you before a command it does not know", allow: "runs every command without asking", off: "none" };
+
 function configRows(p: PanelInput, config: MandrillConfig | null, problem: string | null): PanelRow[] {
   const yes = (on: boolean) => (on ? "yes" : "no");
   const list = (l: string[]) => l.join(" · ") || "none";
+  const own = permissions(p.paths.root, null).rules();
   return [
     { kind: "set", id: "verbose", label: "Verbose", value: p.verbose ? "on" : "off" },
     { kind: "set", id: "model", label: "Model", value: p.model },
@@ -115,6 +119,10 @@ function configRows(p: PanelInput, config: MandrillConfig | null, problem: strin
       : [
           fact("Gates", list(config.work.gates)),
           fact("Format", list(config.work.format)),
+          fact("Agents' shell", SHELL_MODE[config.work.shell.mode]),
+          ...(config.work.shell.mode === "ask" ? [fact("Allowed", list([...config.work.shell.allow, ...own]))] : []),
+          ...(config.work.shell.deny.length ? [fact("Refused", list(config.work.shell.deny))] : []),
+          ...(own.length ? [fact("", `Those you allowed for good are in ${permissionsFile(p.paths.root)}`)] : []),
           fact("Howler reviews", `${yes(config.work.review)}, fails on ${config.review.failOn} or worse`),
           fact("Repairs", `${config.work.maxRepairs} per change`),
           fact("Plan review", config.plan.reviewRounds ? `up to ${some(config.plan.reviewRounds, "round")}` : "off"),

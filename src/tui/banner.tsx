@@ -47,7 +47,7 @@ const NOT_REPO = "Not a git repository. Mandrill keeps every change in git; type
 /** The header's rows: the line, a warning outside git, a blank. */
 export const headerRows = (isRepo: boolean): number => (isRepo ? 2 : 3);
 
-export function Header({ version, root, model, isRepo, width }: { version: string; root: string; model: string; isRepo: boolean; width: number }) {
+export function Header({ version, latest, root, model, isRepo, width }: { version: string; latest?: string | null; root: string; model: string; isRepo: boolean; width: number }) {
   return (
     <Box flexDirection="column" width={width} height={headerRows(isRepo)} paddingX={1}>
       <Box justifyContent="space-between" height={1}>
@@ -65,6 +65,7 @@ export function Header({ version, root, model, isRepo, width }: { version: strin
         <Box flexShrink={0} paddingLeft={2}>
           <Text color={MUTED}>
             {model} · v{version}
+            {latest && <Text color={ACCENT}> · {latest} is out: /update</Text>}
           </Text>
         </Box>
       </Box>

@@ -10,7 +10,7 @@ const READ_PROTECTED = [".git", ".git/**"];
 /** Paths no worker may write, whatever the node's `writes` says. */
 export const PROTECTED_PATHS = [".git/**", ".mandrill/**", ...SECRET_EXCLUDE];
 
-export type WriteCheck = { ok: true; rel: string } | { ok: false; reason: string };
+export type WriteCheck = { ok: true; rel: string } | { ok: false; reason: string; /** Not in the repository at all. */ outside?: true };
 
 /**
  * Enforces a node's `writes` contract. A path is writable when it resolves inside
@@ -77,7 +77,7 @@ export class WriteGuard {
   /** Reads: anywhere inside the repository except secret-looking files. */
   checkRead(filePath: string): WriteCheck {
     const rel = this.relative(filePath);
-    if (rel === null) return { ok: false, reason: `${filePath} is outside the repository` };
+    if (rel === null) return { ok: false, reason: `${filePath} is outside the repository`, outside: true };
     if (rel !== "" && this.isSecret(rel)) return { ok: false, reason: `${rel} looks like a secret` };
     if (this.isReadProtected(rel)) return { ok: false, reason: `${rel} is git internals` };
     return { ok: true, rel };

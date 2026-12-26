@@ -2,7 +2,7 @@ import type { SessionEntry } from "./session.js";
 
 /** The conversation with verbose off: agents' tool calls as one line each, with what they changed still named. */
 
-const CALL = /^\s*(\S+) › (Read|Grep|Glob|recall|run_gates|Edit|Write)(?: (.*))?$/;
+const CALL = /^\s*(\S+) › (Read|Grep|Glob|recall|run_gates|Bash|Edit|Write)(?: (.*))?$/;
 
 const count = (n: number, one: string, many: string) => (n === 1 ? one : many.replace("#", String(n)));
 
@@ -14,6 +14,7 @@ function told(calls: { tool: string; on: string }[]): string {
   const searches = of("Grep", "Glob").length;
   const recalls = of("recall").length;
   const gates = of("run_gates").length;
+  const ran = [...new Set(of("Bash").map((c) => c.on))];
   const written = of("Write");
   const edited = of("Edit").filter((e) => !written.some((w) => w.on === e.on));
   return [
@@ -22,6 +23,7 @@ function told(calls: { tool: string; on: string }[]): string {
     recalls && "looked in the project memory",
     written.length && `wrote ${names(written)}`,
     edited.length && `edited ${names(edited)}`,
+    ran.length && `shell: ${ran.slice(0, 3).join(", ")}${ran.length > 3 ? ` and ${ran.length - 3} more` : ""}`,
     gates && count(gates, "ran the gates", "ran the gates # times"),
   ]
     .filter(Boolean)

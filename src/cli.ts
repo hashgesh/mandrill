@@ -45,13 +45,16 @@ import { renderReport } from "./review/render.js";
 import { ReviewInputError, runReview } from "./review/review.js";
 import { runCommandGate } from "./work/gates.js";
 import { renderRun } from "./work/render.js";
+import { permissions } from "./work/shell.js";
+import { asker } from "./cli-ask.js";
+import { update, UpdateError } from "./core/update.js";
 import { dirtyPaths, runWork, WorkInputError } from "./work/run.js";
 
 /** Exit codes: 0 = ok / gate passed, 1 = gate failed, 2 = usage or runtime error. */
 const EXIT_GATE_FAILED = 1;
 const EXIT_ERROR = 2;
 
-const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
+const { name: packageName, version } = createRequire(import.meta.url)("../package.json") as { name: string; version: string };
 
 /** Finds the repository; for commands that run agents, also starts recording to the ledger. */
 function repoPaths(command?: Ctx["command"]): MandrillPaths {
@@ -295,7 +298,7 @@ program
       const { record, recordPath } = await runWork(
         paths,
         config,
-        { worker: runWorker, reviewer: howler, command: runCommandGate },
+        { worker: runWorker, reviewer: howler, command: runCommandGate, permissions: permissions(paths.root, asker()) },
         {
           goal: task.join(" "),
           writes: flags.writes,
@@ -432,7 +435,7 @@ program
       ac.abort();
     });
     const runConfig = flags.concurrency ? { ...config, run: { ...config.run, concurrency: flags.concurrency } } : config;
-    const result = await runGraph(paths, runConfig, graph, { worker: runWorker, reviewer: howler, command: runCommandGate, explorer: gibbon, staffer: mandrill, rescuer: mandrillRescue }, {
+    const result = await runGraph(paths, runConfig, graph, { worker: runWorker, reviewer: howler, command: runCommandGate, permissions: permissions(paths.root, asker()), explorer: gibbon, staffer: mandrill, rescuer: mandrillRescue }, {
       allowDirty: flags.allowDirty,
       signal: ac.signal,
       onEvent: (e) => {
@@ -539,7 +542,7 @@ async function openTui(planId: string | undefined, continueLast = false): Promis
   if (planId) loadGraph(paths, planId); // fail here, with the usual message, on an unknown id
   // Loaded only here, so other commands don't pay for React.
   const { runTui } = await import("./tui/app.js");
-  await runTui({ paths, version, model: loadConfig(paths.config).model, initialPlan: planId, continueLast });
+  await runTui({ paths, packageName, version, model: loadConfig(paths.config).model, initialPlan: planId, continueLast });
 }
 
 program
@@ -556,6 +559,14 @@ program
     if (program.args.length) throw new UsageError(`unknown command "${program.args[0]}". See mandrill --help.`);
     if (process.stdin.isTTY && process.stdout.isTTY) await openTui(undefined, flags.continue);
     else program.outputHelp();
+  });
+
+program
+  .command("update")
+  .description("Install the latest version from npm.")
+  .option("--check", "only say whether there is a newer version")
+  .action(async (flags: { check?: boolean }) => {
+    console.log(await update({ name: packageName, current: version, packageDir: path.dirname(createRequire(import.meta.url).resolve("../package.json")), checkOnly: flags.check }));
   });
 
 program
@@ -627,7 +638,7 @@ try {
     process.exitCode = err.exitCode === 0 ? 0 : EXIT_ERROR;
     process.exit();
   }
-  const known = [UsageError, ConfigError, DiffError, ReviewInputError, AgentError, IndexStoreError, ScanError, WorkInputError, PlanError, GraphStoreError, GitError, StatsInputError].some((E) => err instanceof E);
+  const known = [UsageError, ConfigError, DiffError, ReviewInputError, AgentError, IndexStoreError, ScanError, WorkInputError, PlanError, GraphStoreError, GitError, StatsInputError, UpdateError].some((E) => err instanceof E);
   console.error(`mandrill: ${known ? (err as Error).message : (err as Error).stack ?? String(err)}`);
   if (err instanceof PlanError) for (const p of err.problems) console.error(`  - ${p}`);
   process.exitCode = EXIT_ERROR;

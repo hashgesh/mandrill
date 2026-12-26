@@ -11,7 +11,9 @@ import { answerMenu, argHint, atToken, ghostFor, intentsFor, menuItems as menuFo
 import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
 import { at as textAt, edit, EMPTY, insert, verticalMove } from "../src/tui/editor.js";
 import { gradient, headerRows } from "../src/tui/banner.js";
+import { MASCOT_COLS, MASCOT_ROWS, POSES } from "../src/tui/mascot.js";
 import { activeAgents, agentsIn, doSnapshot, FAST_DO_ID, graphLines, graphText, shortPhase, type Segment } from "../src/tui/graph.js";
+import { answerOf, Permit, permitHeight } from "../src/tui/permit.js";
 import { condense } from "../src/tui/condense.js";
 import { CARD, LINE } from "../src/tui/theme.js";
 import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loadSettings, saveSettings, sessionsDir } from "../src/tui/session.js";
@@ -767,6 +769,28 @@ describe("View", () => {
     expect(small).not.toContain("Last plan");
     expect(small.split("\n")).toHaveLength(16);
   });
+
+  it("seats the mascot in the bottom right corner without taking a row, and leaves it out where the input needs the room", () => {
+    const face = POSES[0]!.rows[1]!.map((r) => r.text).join("").trim();
+    for (const entries of [[], props().entries]) {
+      const lines = draw(props({ entries, width: 100, height: 30 })).split("\n");
+      expect(lines).toHaveLength(30);
+      const row = lines.findIndex((l) => l.includes(face));
+      expect(row).toBe(30 - MASCOT_ROWS + 1);
+      expect(lines[row]!.indexOf(face)).toBeGreaterThan(100 - MASCOT_COLS - 1);
+      expect(lines[row]).toContain("╭"); // beside the input
+    }
+    expect(draw(props({ width: 79 }))).not.toContain(face);
+  });
+
+  it("draws every mascot pose the same size, with no more colours in a character than it can show", () => {
+    for (const { px, rows } of POSES) {
+      expect(rows).toHaveLength(MASCOT_ROWS);
+      for (const r of rows) expect(r.map((x) => x.text).join("")).toHaveLength(MASCOT_COLS);
+      for (let y = 0; y < px.length; y += 2)
+        for (let x = 0; x < px[y]!.length; x += 2) expect(new Set(px[y]!.slice(x, x + 2) + px[y + 1]!.slice(x, x + 2)).size).toBeLessThanOrEqual(2);
+    }
+  });
 });
 
 describe("/model", () => {
@@ -807,5 +831,34 @@ describe("/model", () => {
     } finally {
       delete process.env.MANDRILL_MODEL;
     }
+  });
+});
+
+describe("a command to allow", () => {
+  const question = { agent: "Capuchin", command: "npm run lint -- --fix", why: "check the style", rules: ["npm run lint *"] };
+  const permit = { id: 1, question, picked: 0, note: "", since: 0 };
+
+  it("answers as picked, with what was typed on the no row", () => {
+    expect([0, 1, 2].map((picked) => answerOf({ ...permit, picked, note: " use npm test " }))).toEqual([{ allow: true }, { allow: true, remember: true }, { allow: false, note: "use npm test" }]);
+    expect(answerOf({ ...permit, question: { ...question, rules: null }, picked: 1 })).toEqual({ allow: false });
+  });
+
+  it("shows the command whole, or says that some of it does not fit", () => {
+    const shown = (q: typeof question, body: number) => {
+      const height = permitHeight(q, 60, body);
+      return { height, text: renderToString(createElement(Permit, { permit: { ...permit, question: q }, width: 60, height }), { columns: 60 }) };
+    };
+    const small = shown(question, 30);
+    expect(small.text).toContain("npm run lint -- --fix");
+    expect(small.text).toContain("don't ask again for npm run lint *");
+    expect(small.text).toContain("esc says no");
+    const long = shown({ ...question, command: Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n") }, 20);
+    expect(long.height).toBe(20);
+    expect(long.text).toMatch(/3\d more row\(s\) that do not fit/);
+    expect(long.text).toContain("3. No");
+  });
+
+  it("names an agent's commands in its line", () => {
+    expect(condense([{ kind: "out", text: "  Capuchin › Bash npm test\n  Capuchin › Bash npm run lint" }])[0]!.text).toBe("Capuchin › shell: npm test, npm run lint");
   });
 });

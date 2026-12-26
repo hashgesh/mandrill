@@ -18,7 +18,7 @@ Commands, layout, invariants and test rules are in AGENTS.md; edit them there, n
   supplies the executor. Each work node is a `runWork` call, the same code as `mandrill do`, in
   its own worktree branched from `mandrill/<plan>`; a passed node is committed and merged back
   there. The user's checkout is never touched.
-- **One node** (`src/work/run.ts`): Capuchin edits, then gates run in order (writes contract,
+- **One node** (`src/work/run.ts`): Capuchin edits and may run commands (`shell.ts`), then gates run in order (writes contract,
   commands, Howler; `work.format` runs on its files after the contract check); Macaque repairs failures up to `work.maxRepairs` times.
 - **Explore nodes**: Gibbon proposes new nodes mid-run; `applyExpansion` (`expand.ts`)
   validates them and grafts them onto the graph.

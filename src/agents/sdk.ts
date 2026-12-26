@@ -69,7 +69,8 @@ export function traceTools(sink: ((line: string) => void) | null): void {
 
 /** One tool call as a line: the tool and what it works on, e.g. "Read src/a.ts" or "Bash npm test". */
 export function toolLine(name: string, input: Record<string, unknown>, cwd = process.cwd()): string {
-  const tool = name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
+  const own = name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
+  const tool = own === "bash" ? "Bash" : own;
   const raw = input.file_path ?? input.notebook_path ?? input.command ?? input.pattern ?? input.url ?? input.description;
   if (typeof raw !== "string") return tool;
   const arg = path.isAbsolute(raw) && raw.startsWith(cwd) ? path.relative(cwd, raw) : raw;

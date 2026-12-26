@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
+
+export { sessionsDir } from "../core/paths.js";
 
 /**
  * TUI sessions and prompt history, Claude Code style: kept outside the
@@ -27,12 +27,6 @@ export interface SessionInfo {
 }
 
 const HISTORY_KEEP = 500;
-
-export function sessionsDir(root: string): string {
-  const state = process.env.XDG_STATE_HOME || path.join(homedir(), ".local", "state");
-  const id = createHash("sha256").update(path.resolve(root)).digest("hex").slice(0, 8);
-  return path.join(state, "mandrill", "sessions", `${path.basename(root) || "root"}-${id}`);
-}
 
 export const newSessionId = (now = new Date()): string => `${now.toISOString().replace(/[:.]/g, "-")}-${Math.random().toString(16).slice(2, 8)}`;
 

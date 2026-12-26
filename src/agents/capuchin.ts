@@ -15,13 +15,15 @@ export interface WorkBrief {
   contextFiles?: string;
   /** Notes from the project memory about these files. */
   memory?: string;
+  /** What the worker may do in the shell (shellNote). */
+  shell?: string;
   /** run_gates calls allowed per session; 0 or absent = no tool. */
   gateRuns?: number;
 }
 
 export const CAPUCHIN_SYSTEM_PROMPT = `You are Capuchin, the worker of Mandrill, a code-change pipeline.
 
-You implement one task in the repository in your working directory. You can read any file, and edit or create files within the task's writes contract. You have no shell; after you finish, Mandrill runs the task's gates (commands such as tests, and a code review) on your changes.
+You implement one task in the repository in your working directory. You can read any file, and edit or create files within the task's writes contract. The <commands> section says which commands you can run. After you finish, Mandrill runs the task's gates (commands such as tests, and a code review) on your changes.
 
 How to work:
 - Read the relevant code before changing it. Follow the conventions you find.
@@ -49,13 +51,31 @@ export function withExpertise(systemPrompt: string, agent: AgentSpec | undefined
   ].join("\n");
 }
 
-function section(tag: string, body: string | undefined): string[] {
+export function section(tag: string, body: string | undefined): string[] {
   return body ? [`<${tag}>`, body, `</${tag}>`, ""] : [];
 }
 
 /** Tells a worker it may check its change with run_gates; empty when it may not. */
 export function gateRunsNote(n: number | undefined): string[] {
   return n ? [`You can run the command gates above yourself with the run_gates tool, at most ${n} time(s). Use it when your change is complete, to check it before you finish.`, ""] : [];
+}
+
+/** What a worker is told about its shell. */
+export function shellNote(shell: { asks: boolean; mode: "ask" | "allow"; rules: string[] } | null): string {
+  if (!shell) return "You have no shell.";
+  const free = `the gate commands, reads such as git diff or tail${shell.rules.length ? `, ${shell.rules.join(", ")}` : ""}`;
+  return [
+    "You can run shell commands with the bash tool, to check what you wrote or to find something out.",
+    shell.mode === "allow"
+      ? "Commands run without asking."
+      : shell.asks
+        ? `These run at once: ${free}. Any other command is put to the user first, who may say no. Do not look for another way to do what was refused; go on without it.`
+        : `Only these run: ${free}. Nobody can be asked about others now, so do not try them.`,
+    "- Change files with Edit and Write, not with commands.",
+    "- A file a command changes outside the writes contract makes the task fail. The result names such files; undo them.",
+    "- Leave commits, branches and the index to Mandrill, and do not start anything that keeps running.",
+    "- Mandrill runs every gate after you finish, so do not run one again when nothing has changed.",
+  ].join("\n");
 }
 
 export function buildWorkPrompt(brief: WorkBrief): string {
@@ -72,6 +92,7 @@ export function buildWorkPrompt(brief: WorkBrief): string {
     brief.gates.length ? brief.gates.map((g) => `- ${g}`).join("\n") : "(none)",
     "</gates>",
     "",
+    ...section("commands", brief.shell),
     ...gateRunsNote(brief.gateRuns),
     ...section("repository_map", brief.repoMap),
     ...section("context_files", brief.contextFiles),

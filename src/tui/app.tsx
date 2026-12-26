@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
 import { Box, render, Text, useAnimation, useApp, useInput, usePaste, useStdin, useWindowSize } from "ink";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -29,6 +29,7 @@ import {
 import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
 import { Gradient, gradient, Header, headerRows, Welcome } from "./banner.js";
+import { Mascot, MASCOT_COLS } from "./mascot.js";
 import { activeAgents, AGENTS, agentsIn, doSnapshot, FAST_DO_ID, graphLines, SPINNER, stopsOf, type DoStep, type Segment } from "./graph.js";
 import {
   appendEntry,
@@ -46,12 +47,16 @@ import {
 import { condense } from "./condense.js";
 import { layRows, panelRows, panelSize, TABS, type Tab } from "./panel.js";
 import { Panel, type PanelState } from "./panelview.js";
+import { answerOf, choices, Permit, permitHeight, type PermitState } from "./permit.js";
+import { ASK_ENV, type PermissionMessage, type PermissionReply } from "../cli-ask.js";
+import { updateNotice } from "../core/update.js";
 import { ACCENT, INK, MUTED, RUN_COLOR, SHELL_COLOR, STATUS_COLOR, SURFACE } from "./theme.js";
 
 const TICK_MS = 1000;
 const MAX_SUGGESTIONS = 8;
 const CTRL_C_WINDOW_MS = 2000;
 const WHEEL_LINES = 3;
+const PERMIT_GUARD_MS = 600;
 // SGR mouse reporting (buttons and wheel); terminals then select with shift+drag.
 const MOUSE_ON = "\x1b[?1000h\x1b[?1006h";
 const MOUSE_OFF = "\x1b[?1000l\x1b[?1006l";
@@ -133,6 +138,10 @@ export interface ViewProps {
   files: string[];
   /** /status, in place of the input; null when closed. */
   panel: PanelState | null;
+  /** A command an agent wants to run, in place of the input and any panel. */
+  permit?: PermitState | null;
+  /** A newer version than this one, when there is one. */
+  latest?: string | null;
   /** Transcript lines scrolled up from the bottom. */
   scroll: number;
   /** The highlighted row of the menu under the input. */
@@ -571,7 +580,7 @@ function Activity({ busy, active, now, frame, width }: { busy: Busy | null; acti
 }
 
 export function View(p: ViewProps) {
-  const menu = p.search || p.panel
+  const menu = p.search || p.panel || p.permit
     ? []
     : [...answerMenu(asking(p.planning), p.editor.text), ...menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files })];
   const ghost = menu.length || p.search || p.editor.cursor !== p.editor.text.length ? "" : ghostFor(p.editor.text, p.history);
@@ -580,13 +589,17 @@ export function View(p: ViewProps) {
   const top = headerRows(p.isRepo);
   const body = p.height - top;
   const size = panelSize(body - 1);
-  const fixed = 1 + (p.panel ? size.height : inputRows + 1 + sugg); // activity, then the panel, or input box, status line and menu
+  const permitRows = p.permit ? permitHeight(p.permit.question, p.width, body - 1) : 0;
+  const fixed = 1 + (p.permit ? permitRows : p.panel ? size.height : inputRows + 1 + sugg); // activity, then the panel, or input box, status line and menu
   const rows = Math.max(0, body - fixed);
   const all = transcriptLines(p.entries, p.width, p.verbose);
   const scroll = Math.min(p.scroll, Math.max(0, all.length - rows));
   // When scrolled up, the last row says how much is below.
   const shown = scroll > 0 ? all.slice(all.length - scroll - rows + 1, all.length - scroll) : rows ? all.slice(-rows) : [];
   const executing = p.busy?.label === "run";
+  // The mascot sits in the corner beside the activity row, the input and the status line: just its height, so it takes no rows.
+  const mascot = !p.permit && !p.panel && p.width >= MASCOT_MIN_WIDTH;
+  const wide = mascot ? p.width - MASCOT_COLS - 1 : p.width;
   // While a fast-do change is at work the graph is its steps; otherwise the plan shown.
   const graphSnap = p.fastDo?.steps.length && p.busy ? doSnapshot(p.fastDo.task, p.fastDo.steps) : p.snap;
   const graphOn = p.graphShown && graphSnap !== null && !(p.fastDo && p.busy && !p.fastDo.steps.length);
@@ -595,7 +608,7 @@ export function View(p: ViewProps) {
   const last = p.snap && `Last plan: ${p.snap.graph.id} (${p.snap.state ? `${summarize(p.snap.state).passed}/${p.snap.graph.nodes.length} passed` : "not run yet"}). ctrl+g shows its graph.`;
   return (
     <Box flexDirection="column" width={p.width} height={p.height}>
-      <Header version={p.version} root={p.root} model={p.model} isRepo={p.isRepo} width={p.width} />
+      <Header version={p.version} latest={p.latest} root={p.root} model={p.model} isRepo={p.isRepo} width={p.width} />
       <Box flexDirection="column" width={p.width} height={body}>
         {rows === 0 ? null : graphOn ? (
           <PlanPanel
@@ -616,20 +629,30 @@ export function View(p: ViewProps) {
         ) : (
           <Welcome width={p.width} height={rows} plan={last ?? undefined} />
         )}
-        <Activity busy={p.busy} active={atWork} now={p.now} frame={p.frame} width={p.width} />
-        {p.panel ? (
-          <Panel panel={p.panel} width={p.width} height={size.height} room={size.room} />
-        ) : (
-          <>
-            <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={placeholder(p.planning)} search={p.search} history={p.history} width={p.width} />
-            {sugg > 0 && <Suggestions items={menu} selected={p.menuIdx} />}
-            <StatusLine planning={p.planning} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={p.width} />
-          </>
-        )}
+        <Box width={p.width} alignItems="flex-end" justifyContent="space-between">
+          <Box flexDirection="column" width={wide}>
+            <Activity busy={p.busy} active={atWork} now={p.now} frame={p.frame} width={wide} />
+            {p.permit ? (
+              <Permit permit={p.permit} width={p.width} height={permitRows} />
+            ) : p.panel ? (
+              <Panel panel={p.panel} width={p.width} height={size.height} room={size.room} />
+            ) : (
+              <>
+                <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={placeholder(p.planning)} search={p.search} history={p.history} width={wide} />
+                {sugg > 0 && <Suggestions items={menu} selected={p.menuIdx} />}
+                <StatusLine planning={p.planning} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={wide} />
+              </>
+            )}
+          </Box>
+          {mascot && <Mascot />}
+        </Box>
       </Box>
     </Box>
   );
 }
+
+/** Narrower than this, the input needs the mascot's room. */
+const MASCOT_MIN_WIDTH = 80;
 
 /** What a command does, in words, for its step in the conversation; null = it speaks for itself. */
 export function stepLabel(args: string[]): string | null {
@@ -642,6 +665,7 @@ export function stepLabel(args: string[]): string | null {
   if (command === "describe") return "Describing the project";
   if (command === "index") return "Summarizing the repository";
   if (command === "run") return `Running plan ${rest.at(-1)}`;
+  if (command === "update") return "Updating Mandrill";
   if (command === "merge") return `Merging plan ${rest.at(-1)}`;
   return `mandrill ${args.join(" ")}`;
 }
@@ -679,6 +703,7 @@ const HELP = [
 
 export interface LiveProps {
   paths: MandrillPaths;
+  packageName: string;
   version: string;
   model: string;
   initialPlan?: string;
@@ -686,7 +711,7 @@ export interface LiveProps {
   continueLast?: boolean;
 }
 
-function Live({ paths, version, model: configModel, initialPlan, continueLast }: LiveProps) {
+function Live({ paths, packageName, version, model: configModel, initialPlan, continueLast }: LiveProps) {
   const { exit } = useApp();
   const { columns, rows } = useWindowSize();
   const dir = sessionsDir(paths.root);
@@ -723,6 +748,9 @@ function Live({ paths, version, model: configModel, initialPlan, continueLast }:
   const [panel, setPanel] = useState<PanelState | null>(null);
   const panelRef = useRef(panel);
   panelRef.current = panel;
+  const [permit, setPermit] = useState<PermitState | null>(null);
+  const [latest, setLatest] = useState<string | null>(null);
+  useEffect(() => void updateNotice(packageName, version).then(setLatest), [packageName, version]);
   const startedAt = useRef(Date.now());
   const [menuIdx, setMenuIdx] = useState(0);
   const [isRepo, setIsRepo] = useState(true);
@@ -836,7 +864,12 @@ function Live({ paths, version, model: configModel, initialPlan, continueLast }:
     if (busyLabel === "run") setGraphShown(true); // a plan at work shows its graph
     setNow(started);
     setScroll(0);
-    const proc = spawn(command, args, { cwd: paths.root, env: { ...process.env, NO_COLOR: "1", [MODEL_ENV]: model } });
+    // Mandrill's own commands ask over the channel when an agent wants to run something.
+    const own = command === process.execPath;
+    const proc = spawn(command, args, { cwd: paths.root, env: { ...process.env, NO_COLOR: "1", [MODEL_ENV]: model, ...(own ? { [ASK_ENV]: "1" } : {}) }, stdio: ["pipe", "pipe", "pipe", ...(own ? (["ipc"] as const) : [])] }) as ChildProcessWithoutNullStreams;
+    proc.on("message", (m: PermissionMessage) => {
+      if (m?.type === "permission") setPermit({ id: m.id, question: m.question, picked: 0, note: "", since: Date.now() });
+    });
     child.current = proc;
     let stdout = "";
     for (const stream of [proc.stdout, proc.stderr]) {
@@ -866,6 +899,7 @@ function Live({ paths, version, model: configModel, initialPlan, continueLast }:
     }
     proc.on("close", (code, signal) => {
       child.current = null;
+      setPermit(null);
       setBusy(null);
       setCrew([]);
       files.current = null;
@@ -1217,7 +1251,16 @@ function Live({ paths, version, model: configModel, initialPlan, continueLast }:
   };
   const page = Math.max(1, rows - 10);
 
+  const settlePermit = (p: PermitState) => {
+    const answer = answerOf(p);
+    setPermit(null);
+    child.current?.send?.({ type: "permission", id: p.id, answer } satisfies PermissionReply, () => {}); // it may be gone already
+    const command = p.question.command.split("\n")[0]!;
+    add({ kind: "info", text: answer.allow ? `Allowed${answer.remember ? ` from now on (${p.question.rules!.join(", ")})` : ""}: ${command}` : `Not allowed: ${command}${answer.note ? `\nInstead: ${answer.note}` : ""}` });
+  };
+
   usePaste((text) => {
+    if (permit) return setPermit((p) => p && { ...p, picked: choices(p.question).length - 1, note: p.note + text.replace(/\s+/g, " ") });
     if (search) setSearch((s) => s && { query: s.query + text.replace(/\s+/g, " "), back: 0 });
     else setEditor((s) => insert(s, text.replace(/\r\n?/g, "\n")));
   });
@@ -1225,6 +1268,23 @@ function Live({ paths, version, model: configModel, initialPlan, continueLast }:
   useInput((ch, key) => {
     if (key.pageUp) return scrollBy.current(page);
     if (key.pageDown) return scrollBy.current(-page);
+    if (permit) {
+      if (key.ctrl && ch === "c") return void child.current?.kill("SIGINT");
+      // Keys meant for the input when the question appeared must not answer it.
+      if (Date.now() - permit.since < PERMIT_GUARD_MS) return;
+      const no = choices(permit.question).length - 1;
+      if (key.escape) return settlePermit({ ...permit, picked: no, note: "" });
+      if (key.return) return settlePermit(permit);
+      if (key.upArrow || key.downArrow) return setPermit({ ...permit, picked: Math.min(no, Math.max(0, permit.picked + (key.upArrow ? -1 : 1))) });
+      if (permit.picked === no && (key.backspace || key.delete)) return setPermit({ ...permit, note: permit.note.slice(0, -1) });
+      if (key.ctrl || key.meta || key.tab || !ch) return;
+      if (permit.picked !== no && /^[1-9]$/.test(ch)) {
+        const picked = Number(ch) - 1;
+        if (picked > no) return;
+        return picked === no ? setPermit({ ...permit, picked }) : settlePermit({ ...permit, picked });
+      }
+      return setPermit((p) => p && { ...p, picked: no, note: p.note + ch.replace(/[\r\n]+/g, " ") });
+    }
     if (panel) {
       if (key.escape || (key.ctrl && ch === "c") || ch === "q") return setPanel(null);
       const settings = panel.rows.filter((r) => r.kind === "set");
@@ -1353,6 +1413,8 @@ function Live({ paths, version, model: configModel, initialPlan, continueLast }:
       history={history.current}
       files={mentionFiles()}
       panel={panel}
+      permit={permit}
+      latest={latest}
       scroll={scroll}
       menuIdx={menuIdx}
       isRepo={isRepo}

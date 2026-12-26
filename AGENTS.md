@@ -56,11 +56,15 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   normalizes failures, and is the only ledger recorder. Orchestrators take injectable
   `*Runner` types so tests can fake them; don't call the SDK directly.
 - Tool access is enforced in code, not prompts: `decideToolCall` allows Read/Grep/Glob,
-  contract-bounded Edit/Write, and the optional in-process `run_gates`; everything else
+  contract-bounded Edit/Write, and the in-process `bash`, `run_gates` and `recall`; everything else
   is refused. Add a new tool there and to that agent's `tools` list, or it cannot be used.
-- `WriteGuard` (`src/work/contract.ts`) owns the writes contract. Agents have no shell;
-  gates are fixed commands Mandrill runs, and changed files are measured from git, not
+- `WriteGuard` (`src/work/contract.ts`) owns the writes contract. Gates are fixed commands Mandrill runs, and changed files are measured from git, not
   self-reported.
+- Only Capuchin and Macaque have a shell. `judgeCommand` (`src/work/shell.ts`) decides what runs, asks or is refused;
+  what it cannot parse is asked, never guessed. Git changes are always refused, since snapshots depend on HEAD.
+  The user is asked by `src/cli-ask.ts` (terminal, or IPC to the TUI); rules they keep live outside the repository.
+- The npm package is `mandrill-cli`, the command `mandrill`. Every published build gets its own version.
+  `.github/workflows/publish.yml` publishes when `main` gets a new version in `package.json`; so change it only to release.
 - Bonobo (`mandrill ask`) only picks among the intents it is offered (`intentsFor`, `src/tui/commands.ts`); code
   checks the pick and starts the work. Merging still asks the user.
 - Control flow is deterministic (`src/work/run.ts`, `src/graph/troop.ts`), not agents

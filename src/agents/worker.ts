@@ -12,7 +12,8 @@ import { recallTool, type Recall } from "./recall.js";
  * (repair). Each run is a fresh, single-use session. Reading is free; every
  * Edit/Write goes through the node's WriteGuard, so the `writes` contract is
  * enforced by code (src/agents/policy.ts), not by the prompt. Reads are limited
- * to the repository, secret-looking files excluded. There is no shell: gates run tests.
+ * to the repository, secret-looking files excluded. Commands go through
+ * src/work/shell.ts, which asks the user about any it does not know.
  */
 
 export type WorkerRole = "capuchin" | "macaque";
@@ -33,6 +34,8 @@ export interface WorkerRequest {
   maxRangeLines?: number;
   /** The run_gates tool; absent = the agent cannot run gates. */
   gateRuns?: GateRuns;
+  /** The bash tool; absent = no shell. */
+  shell?: Shell;
   /** The recall tool; absent = no project memory. */
   recall?: Recall;
   signal?: AbortSignal;
@@ -45,6 +48,9 @@ export interface GateRuns {
   limit: number;
   run: (command: string) => Promise<CommandGateResult>;
 }
+
+/** Runs a command if it may, and says what came of it. */
+export type Shell = (command: string, opts: { why?: string; timeoutMs?: number }) => Promise<{ text: string; isError: boolean }>;
 
 /** What run_gates does: the gates in order up to the first failure, at most `limit` times. */
 export function gateRunHandler(g: GateRuns): () => Promise<{ text: string; isError: boolean }> {
@@ -96,11 +102,29 @@ export const runWorker: WorkerRunner = async (req) => {
   const denied: string[] = [];
   const policy = enforcePolicy(
     req.guard,
-    { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines, gateTool: !!req.gateRuns, recallTool: !!req.recall },
+    { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines, gateTool: !!req.gateRuns, shellTool: !!req.shell, recallTool: !!req.recall },
     denied,
   );
   const handler = req.gateRuns && gateRunHandler(req.gateRuns);
+  const shell = req.shell;
   const tools = [
+    ...(shell
+      ? [
+          tool(
+            "bash",
+            "Runs a shell command in the repository root and returns the end of its output. Each call starts anew: no directory or variable carries over, and there is no input to type into.",
+            {
+              command: z.string().describe("The command"),
+              description: z.string().optional().describe("What it is for, in a few words; the user reads this when asked to allow it"),
+              timeout: z.number().int().positive().optional().describe("Milliseconds after which it is stopped"),
+            },
+            async ({ command, description, timeout }) => {
+              const r = await shell(command, { why: description, timeoutMs: timeout });
+              return { content: [{ type: "text" as const, text: r.text }], isError: r.isError };
+            },
+          ),
+        ]
+      : []),
     ...(handler
       ? [
           tool("run_gates", "Runs this task's gate commands in order, up to the first failure, and returns their output. Limited runs per session.", {}, async () => {

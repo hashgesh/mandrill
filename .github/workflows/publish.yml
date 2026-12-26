@@ -1,0 +1,72 @@
+name: Publish
+
+# Publishes to npm when main gets a version that is not there yet. npm knows this workflow as the package's
+# trusted publisher, so no token is stored. The package's first version is published by hand.
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: publish
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - id: version
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          status=$(curl -sS --retry 3 -o published.json -w '%{http_code}' "https://registry.npmjs.org/$name")
+          case "$status" in
+            404) echo "::notice::$name is not on npm yet; its first version is published by hand."; new=false ;;
+            200) new=$(node -p "!Object.hasOwn(JSON.parse(require('fs').readFileSync('published.json')).versions, '$version')") ;;
+            *) echo "::error::npm answered $status"; exit 1 ;;
+          esac
+          echo "$name $version, to publish: $new"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+      - if: steps.version.outputs.new == 'true'
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+          npm run bench -- --self-check --tasks add-slugify,fix-csv,rename-api,three-modules
+          mkdir package && npm pack --ignore-scripts --pack-destination package
+      - if: steps.version.outputs.new == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: package/*.tgz
+          if-no-files-found: error
+
+  # Alone with the right to publish: no dependency's code runs here.
+  publish:
+    needs: check
+    if: needs.check.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@11
+      - run: npm publish ./*.tgz --ignore-scripts

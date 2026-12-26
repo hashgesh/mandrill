@@ -1,6 +1,6 @@
 {
-  "name": "mandrill",
-  "version": "0.1.0",
+  "name": "mandrill-cli",
+  "version": "0.2.1",
   "description": "Contract-based, graph-driven agent orchestration CLI for developers",
   "repository": {
     "type": "git",
@@ -31,7 +31,7 @@
     "bench": "tsx bench/run.ts",
     "bench:review": "tsx bench/review.ts",
     "bench:report": "tsx bench/report.ts",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
   },
   "license": "Apache-2.0",
   "dependencies": {
