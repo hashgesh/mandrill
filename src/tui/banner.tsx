@@ -2,32 +2,11 @@ import { homedir } from "node:os";
 import { Box, Text } from "ink";
 import type { ReactNode } from "react";
 import { WORDMARK } from "./logo.js";
-import { ACCENT, MUTED } from "./theme.js";
+import { ACCENT, gradient, MUTED } from "./theme.js";
 
 /** The top of the TUI: one line with the name and the folder, and the big name only while there is nothing else to show. */
 
 const WORDMARK_COLS = Math.max(...WORDMARK.map((r) => r.length));
-/** Orange to red to blue across the letters: the mandrill's mane, nose and cheeks. */
-const STOPS = [
-  [243, 156, 18],
-  [232, 50, 60],
-  [59, 143, 232],
-];
-
-/** The colour at t (0 to 1) along the colour stops (the wordmark's by default), as #rrggbb. */
-export function gradient(t: number, stops: readonly (readonly number[])[] = STOPS): string {
-  const x = Math.min(1, Math.max(0, t)) * (stops.length - 1);
-  const i = Math.min(stops.length - 2, Math.floor(x));
-  const f = x - i;
-  return (
-    "#" +
-    stops[i]!.map((c, k) =>
-      Math.round(c + (stops[i + 1]![k]! - c) * f)
-        .toString(16)
-        .padStart(2, "0"),
-    ).join("")
-  );
-}
 
 /** Text in a gradient, `span` letters per colour step. */
 export const Gradient = ({ text, stops, span = 1, over = text.length }: { text: string; stops?: readonly (readonly number[])[]; span?: number; over?: number }) => (

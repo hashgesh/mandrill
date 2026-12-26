@@ -47,3 +47,25 @@ export function mix(a: string, b: string, t: number): string {
   const to = rgb(b);
   return `#${rgb(a).map((v, i) => Math.round(v + (to[i]! - v) * t).toString(16).padStart(2, "0")).join("")}`;
 }
+
+/** Orange to red to blue across the letters: the mandrill's mane, nose and cheeks. */
+const STOPS = [
+  [243, 156, 18],
+  [232, 50, 60],
+  [59, 143, 232],
+];
+
+/** The colour at t (0 to 1) along the colour stops (the wordmark's by default), as #rrggbb. */
+export function gradient(t: number, stops: readonly (readonly number[])[] = STOPS): string {
+  const x = Math.min(1, Math.max(0, t)) * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(x));
+  const f = x - i;
+  return (
+    "#" +
+    stops[i]!.map((c, k) =>
+      Math.round(c + (stops[i + 1]![k]! - c) * f)
+        .toString(16)
+        .padStart(2, "0"),
+    ).join("")
+  );
+}

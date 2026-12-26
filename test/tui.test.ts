@@ -6,16 +6,17 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { loadConfig } from "../src/core/config.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { openLines, parsePhase, planFacts, searchHistory, stepLabel, View, type ViewProps } from "../src/tui/app.js";
+import { openLines, searchHistory, View, type ViewProps } from "../src/tui/app.js";
+import { activeAgents, agentsIn, shortPhase } from "../src/tui/agents.js";
+import { parsePhase, planFacts, stepLabel } from "../src/tui/conversation.js";
 import { answerMenu, argHint, atToken, ghostFor, intentsFor, menuItems as menuFor, parseInput, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
 import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
 import { at as textAt, edit, EMPTY, insert, verticalMove } from "../src/tui/editor.js";
-import { gradient, headerRows } from "../src/tui/banner.js";
-import { MASCOT_COLS, MASCOT_ROWS, POSES } from "../src/tui/mascot.js";
-import { activeAgents, agentsIn, doSnapshot, FAST_DO_ID, graphLines, graphText, shortPhase, type Segment } from "../src/tui/graph.js";
+import { headerRows } from "../src/tui/banner.js";
+import { doSnapshot, FAST_DO_ID, graphLines, graphText, type Segment } from "../src/tui/graph.js";
 import { answerOf, Permit, permitHeight } from "../src/tui/permit.js";
 import { condense } from "../src/tui/condense.js";
-import { CARD, LINE } from "../src/tui/theme.js";
+import { CARD, gradient, LINE } from "../src/tui/theme.js";
 import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loadSettings, saveSettings, sessionsDir } from "../src/tui/session.js";
 
 const node = (id: string, dependsOn: string[] = [], kind: TaskNode["kind"] = "work"): TaskNode => ({
@@ -166,7 +167,7 @@ describe("graphLines", () => {
   });
 
   it("draws a running node, and the lines into it, in the colours of the agent at work on it", async () => {
-    const { AGENT_STOPS } = await import("../src/tui/graph.js");
+    const { AGENT_STOPS } = await import("../src/tui/agents.js");
     const lines = (agent: string, frame: number) => graphLines(graph, state, 0, frame, { wire: `${agent} is working` }, 48, 1).lines;
     const [dark, light] = [gradient(0, AGENT_STOPS.Capuchin), gradient(1, AGENT_STOPS.Capuchin)];
     expect(cellAt(lines("Capuchin", 0), 3, 36)?.color).toBe(light); // the arrowhead
@@ -450,7 +451,7 @@ describe("shortPhase and activeAgents", () => {
   });
 
   it("names crew agents too, at work, repairing or running a gate, each with colours", async () => {
-    const { stopsOf } = await import("../src/tui/graph.js");
+    const { stopsOf } = await import("../src/tui/agents.js");
     expect(shortPhase("colobus-css is repairing (attempt 1 of 2)")).toBe("colobus-css repairing 1/2");
     expect(activeAgents({ a: "colobus-css is working", b: "tamarin-db-2 runs gate: npm test", c: "Mandrill is staffing its nodes", d: "setup: npm-check working" })).toEqual([
       "Mandrill",
@@ -462,8 +463,7 @@ describe("shortPhase and activeAgents", () => {
   });
 
   it("gives every agent a gradient of its own", async () => {
-    const { AGENT_STOPS, AGENTS } = await import("../src/tui/graph.js");
-    const { gradient } = await import("../src/tui/banner.js");
+    const { AGENT_STOPS, AGENTS } = await import("../src/tui/agents.js");
     expect(AGENTS.every((a) => AGENT_STOPS[a]?.length === 2)).toBe(true);
     expect(new Set(AGENTS.map((a) => gradient(0, AGENT_STOPS[a]))).size).toBe(AGENTS.length);
     expect(gradient(0, AGENT_STOPS.Orangutan)).toBe("#c84614");
@@ -768,28 +768,6 @@ describe("View", () => {
     expect(small).not.toContain("███");
     expect(small).not.toContain("Last plan");
     expect(small.split("\n")).toHaveLength(16);
-  });
-
-  it("seats the mascot in the bottom right corner without taking a row, and leaves it out where the input needs the room", () => {
-    const face = POSES[0]!.rows[1]!.map((r) => r.text).join("").trim();
-    for (const entries of [[], props().entries]) {
-      const lines = draw(props({ entries, width: 100, height: 30 })).split("\n");
-      expect(lines).toHaveLength(30);
-      const row = lines.findIndex((l) => l.includes(face));
-      expect(row).toBe(30 - MASCOT_ROWS + 1);
-      expect(lines[row]!.indexOf(face)).toBeGreaterThan(100 - MASCOT_COLS - 1);
-      expect(lines[row]).toContain("╭"); // beside the input
-    }
-    expect(draw(props({ width: 79 }))).not.toContain(face);
-  });
-
-  it("draws every mascot pose the same size, with no more colours in a character than it can show", () => {
-    for (const { px, rows } of POSES) {
-      expect(rows).toHaveLength(MASCOT_ROWS);
-      for (const r of rows) expect(r.map((x) => x.text).join("")).toHaveLength(MASCOT_COLS);
-      for (let y = 0; y < px.length; y += 2)
-        for (let x = 0; x < px[y]!.length; x += 2) expect(new Set(px[y]!.slice(x, x + 2) + px[y + 1]!.slice(x, x + 2)).size).toBeLessThanOrEqual(2);
-    }
   });
 });
 

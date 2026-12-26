@@ -4,10 +4,6 @@
 
 Powerful CLI companion for developers — automate · streamline · boost productivity.
 
-<div align="center">
-  <img src="assets/mascot.gif" alt="The mandrill mascot scratches its head, thinks it over and smiles" width="200"/>
-</div>
-
 ## Quick start
 
 Needs Node 22.12 or later and git.
@@ -42,6 +38,37 @@ npx mandrill -c                   # the TUI, continuing the last conversation he
 npx mandrill stats [--since 7d] [--plan <id>]      # cost, tokens, gate and repair rates
 npx mandrill agents               # the agent roster
 ```
+
+### Desktop app
+
+The same conversation in a window: plans as a live graph beside it, commands agents want to run as a question with
+buttons, earlier conversations in the sidebar. It shares conversations, settings and plans with the TUI, and needs git and the same
+credentials. From source:
+
+```bash
+npm install && cd desktop && npm install
+npm start -- ~/code/my-project    # or without a folder, to pick one
+npm run dist                      # an installer for this system, in desktop/release/
+```
+
+Installers for macOS (Apple silicon), Windows and Linux are on the releases page, made by the Desktop workflow for each new
+version. The installed app looks there for a newer one, fetches it, and offers a restart; quitting installs it too. An unsigned
+macOS app cannot replace itself, so it only shows where the new version is.
+
+Claude Code, which the agents run on, is not in the installer: the app gets it from npm when it first starts, checks it against
+the hash fixed when the installer was made, and keeps it in its own folder. A new version of the app gets it again only when it
+needs a newer one. Models of other providers work without it.
+
+**Signing.** Without credentials the installers are unsigned, and macOS and Windows warn before the first start. The workflow
+signs once these are set in the repository (Settings, Secrets and variables, Actions); part of a set fails the build:
+
+| System | Secrets | Variables |
+|---|---|---|
+| macOS: a Developer ID Application certificate and an App Store Connect API key | `MAC_CERTIFICATE` (the `.p12` in base64), `MAC_CERTIFICATE_PASSWORD`, `APPLE_API_KEY` (the `.p8` file's text), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | |
+| Windows, with Azure Artifact Signing | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | `AZURE_SIGN_ENDPOINT`, `AZURE_SIGN_ACCOUNT`, `AZURE_SIGN_PROFILE`, `WIN_PUBLISHER_NAME` |
+| Windows, with a certificate file | `WIN_CERTIFICATE` (the `.pfx` in base64), `WIN_CERTIFICATE_PASSWORD` | `WIN_PUBLISHER_NAME` |
+
+`WIN_PUBLISHER_NAME` is the name in the certificate, exactly: installed apps then refuse an update signed by anyone else.
 
 `mandrill review` exits `0` when the gate passes, `1` when a finding at or above
 `--fail-on` (default `major`) is reported, and `2` on errors. Agents run on Claude unless

@@ -1,56 +1,22 @@
-import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
-import path from "node:path";
 import { Box, render, Text, useAnimation, useApp, useInput, usePaste, useStdin, useWindowSize } from "ink";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { AskOutput, Intent } from "../agents/bonobo.js";
-import { MODEL_ENV } from "../core/config.js";
-import { findRepoRoot, type MandrillPaths } from "../core/paths.js";
-import { currentBranch } from "../graph/merge.js";
-import { renderPlanMarkdown } from "../graph/render.js";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { MandrillPaths } from "../core/paths.js";
 import type { OpenPoint } from "../graph/open.js";
-import type { Graph, GraphState } from "../graph/schema.js";
+import type { GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
-import { supportedModels } from "../agents/sdk.js";
-import {
-  answerMenu,
-  argHint,
-  COMMANDS,
-  intentsFor,
-  menuItems,
-  atToken,
-  ghostFor,
-  parseInput,
-  talkOf,
-  withAnswers,
-  type AskedQuestion,
-  type MenuItem,
-  type ModelChoice,
-} from "./commands.js";
-import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
+import { activeAgents, AGENTS, stopsOf } from "./agents.js";
+import { answerMenu, argHint, atToken, ghostFor, menuItems, type MenuItem, type ModelChoice } from "./commands.js";
+import { asking, Conversation, helpText, type Busy, type Entry, type Planning } from "./conversation.js";
+import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
-import { Gradient, gradient, Header, headerRows, Welcome } from "./banner.js";
-import { Mascot, MASCOT_COLS } from "./mascot.js";
-import { activeAgents, AGENTS, agentsIn, doSnapshot, FAST_DO_ID, graphLines, SPINNER, stopsOf, type DoStep, type Segment } from "./graph.js";
-import {
-  appendEntry,
-  appendHistory,
-  listSessions,
-  loadHistory,
-  loadSession,
-  loadSettings,
-  newSessionId,
-  saveSettings,
-  sessionsDir,
-  type SessionEntry,
-  type SessionInfo,
-} from "./session.js";
+import { Gradient, Header, headerRows, Welcome } from "./banner.js";
+import { doSnapshot, FAST_DO_ID, graphLines, SPINNER, type DoStep, type Segment } from "./graph.js";
+import type { SessionInfo } from "./session.js";
 import { condense } from "./condense.js";
-import { layRows, panelRows, panelSize, TABS, type Tab } from "./panel.js";
+import { layRows, panelSize, TABS, type Tab } from "./panel.js";
 import { Panel, type PanelState } from "./panelview.js";
 import { answerOf, choices, Permit, permitHeight, type PermitState } from "./permit.js";
-import { ASK_ENV, type PermissionMessage, type PermissionReply } from "../cli-ask.js";
-import { updateNotice } from "../core/update.js";
-import { ACCENT, INK, MUTED, RUN_COLOR, SHELL_COLOR, STATUS_COLOR, SURFACE } from "./theme.js";
+import { ACCENT, gradient, INK, MUTED, RUN_COLOR, SHELL_COLOR, STATUS_COLOR, SURFACE } from "./theme.js";
 
 const TICK_MS = 1000;
 const MAX_SUGGESTIONS = 8;
@@ -60,43 +26,6 @@ const PERMIT_GUARD_MS = 600;
 // SGR mouse reporting (buttons and wheel); terminals then select with shift+drag.
 const MOUSE_ON = "\x1b[?1000h\x1b[?1006h";
 const MOUSE_OFF = "\x1b[?1000l\x1b[?1006l";
-
-export type Entry = SessionEntry;
-
-export interface Busy {
-  label: string;
-  since: number;
-}
-
-/**
- * Where an interactive conversation is: Silverback's questions being answered one by one (before a plan
- * or a fast-do change), a plan under review, or a fast-do change that follow-ups keep changing.
- */
-export type Planning =
-  | { stage: "answering"; for: "plan" | "do"; goal: string; questions: AskedQuestion[]; answers: string[]; round: number }
-  | { stage: "confirming"; goal: string }
-  | { stage: "approving"; draftId: string }
-  | { stage: "reviewing"; planId: string }
-  | { stage: "following"; task: string }
-  | { stage: "merging"; planId: string; into: string }
-  | null;
-
-/** The question waiting for an answer: Silverback's next one, whether to plan or write a plan, or whether to merge a finished one. */
-const asking = (p: Planning): AskedQuestion | undefined =>
-  p?.stage === "answering"
-    ? p.questions[p.answers.length]
-    : p?.stage === "confirming"
-      ? { question: "Plan this?", options: ["yes, plan it", "no, stop"] }
-      : p?.stage === "approving"
-        ? { question: `Write plan ${p.draftId}?`, options: ["yes, write it", "no, keep it as a draft"] }
-        : p?.stage === "merging"
-          ? { question: `Merge mandrill/${p.planId} into ${p.into}?`, options: [`yes, merge it into ${p.into}`, "no, keep the branch for now"] }
-          : undefined;
-
-/** Interview rounds before planning: questions, then follow-ups the answers opened. */
-const INTERVIEW_ROUNDS = 3;
-const YES = /^\s*(y|yes|e|evet)\b/i;
-const NO = /^\s*(n|no|h|hay[ıi]r)\b/i;
 
 /** ctrl+r: a search back through the prompt history. */
 export interface Search {
@@ -154,18 +83,6 @@ export interface ViewProps {
   frame: number;
   width: number;
   height: number;
-}
-
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
-
-/** A progress line of mandrill run ("  [node] Capuchin is working…", "final review: …") or of mandrill do ("gate: npm test"). */
-export function parsePhase(line: string): { node: string | null; text: string } | null {
-  const node = /^\s*\[([^\]]+)\] (.+?)…?$/.exec(line);
-  if (node) return { node: node[1]!, text: node[2]! };
-  const plan = /^final review: (.+)$/.exec(line.trim());
-  if (plan) return { node: null, text: `final review: ${plan[1]}` };
-  const step = /^((?:Capuchin|Macaque) is .+?|gate: .+?|\w+ runs gate: .+?)…?$/.exec(line.trim());
-  return step ? { node: null, text: step[1]! } : null;
 }
 
 /** History entries matching a ctrl+r query, newest first, each once. */
@@ -597,9 +514,6 @@ export function View(p: ViewProps) {
   // When scrolled up, the last row says how much is below.
   const shown = scroll > 0 ? all.slice(all.length - scroll - rows + 1, all.length - scroll) : rows ? all.slice(-rows) : [];
   const executing = p.busy?.label === "run";
-  // The mascot sits in the corner beside the activity row, the input and the status line: just its height, so it takes no rows.
-  const mascot = !p.permit && !p.panel && p.width >= MASCOT_MIN_WIDTH;
-  const wide = mascot ? p.width - MASCOT_COLS - 1 : p.width;
   // While a fast-do change is at work the graph is its steps; otherwise the plan shown.
   const graphSnap = p.fastDo?.steps.length && p.busy ? doSnapshot(p.fastDo.task, p.fastDo.steps) : p.snap;
   const graphOn = p.graphShown && graphSnap !== null && !(p.fastDo && p.busy && !p.fastDo.steps.length);
@@ -629,77 +543,22 @@ export function View(p: ViewProps) {
         ) : (
           <Welcome width={p.width} height={rows} plan={last ?? undefined} />
         )}
-        <Box width={p.width} alignItems="flex-end" justifyContent="space-between">
-          <Box flexDirection="column" width={wide}>
-            <Activity busy={p.busy} active={atWork} now={p.now} frame={p.frame} width={wide} />
-            {p.permit ? (
-              <Permit permit={p.permit} width={p.width} height={permitRows} />
-            ) : p.panel ? (
-              <Panel panel={p.panel} width={p.width} height={size.height} room={size.room} />
-            ) : (
-              <>
-                <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={placeholder(p.planning)} search={p.search} history={p.history} width={wide} />
-                {sugg > 0 && <Suggestions items={menu} selected={p.menuIdx} />}
-                <StatusLine planning={p.planning} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={wide} />
-              </>
-            )}
-          </Box>
-          {mascot && <Mascot />}
-        </Box>
+        <Activity busy={p.busy} active={atWork} now={p.now} frame={p.frame} width={p.width} />
+        {p.permit ? (
+          <Permit permit={p.permit} width={p.width} height={permitRows} />
+        ) : p.panel ? (
+          <Panel panel={p.panel} width={p.width} height={size.height} room={size.room} />
+        ) : (
+          <>
+            <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={placeholder(p.planning)} search={p.search} history={p.history} width={p.width} />
+            {sugg > 0 && <Suggestions items={menu} selected={p.menuIdx} />}
+            <StatusLine planning={p.planning} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={p.width} />
+          </>
+        )}
       </Box>
     </Box>
   );
 }
-
-/** Narrower than this, the input needs the mascot's room. */
-const MASCOT_MIN_WIDTH = 80;
-
-/** What a command does, in words, for its step in the conversation; null = it speaks for itself. */
-export function stepLabel(args: string[]): string | null {
-  const [command, ...rest] = args;
-  if (command === "ask") return null;
-  if (args.includes("--questions")) return command === "plan" ? "Work for a plan: seeing what to ask first" : "One change: seeing what to ask first";
-  if (command === "plan") return args.includes("--save") ? "Writing the plan" : args.includes("--revise") ? "Changing the plan" : "Planning";
-  if (command === "do") return args.includes("--allow-dirty") ? "Going on with the change" : "Making the change";
-  if (command === "review") return "Reviewing the uncommitted changes";
-  if (command === "describe") return "Describing the project";
-  if (command === "index") return "Summarizing the repository";
-  if (command === "run") return `Running plan ${rest.at(-1)}`;
-  if (command === "update") return "Updating Mandrill";
-  if (command === "merge") return `Merging plan ${rest.at(-1)}`;
-  return `mandrill ${args.join(" ")}`;
-}
-
-/** The plan on screen, for Bonobo: agents cannot read .mandrill/ themselves. */
-export function planFacts({ graph, state }: Pick<Snapshot, "graph" | "state">): string {
-  const first = (text: string) => text.split("\n")[0]!.slice(0, 200);
-  const review = state?.finalReview;
-  return [
-    `The plan on screen is ${graph.id}${state ? "" : " (not run yet)"}: ${first(graph.goal)}`,
-    ...graph.nodes.map((n) => {
-      const s = state?.nodes[n.id];
-      return `- ${n.id}: ${s ? `${s.status}${s.reason ? ` (${first(s.reason)})` : ""}, ` : ""}${first(n.goal)}${n.dependsOn.length ? ` (after ${n.dependsOn.join(", ")})` : ""}`;
-    }),
-    ...(review ? [`Final review: ${review.passed ? "passed" : "failed"}`] : []),
-  ].join("\n");
-}
-
-const HELP = [
-  "Type what you want and press enter. Bonobo reads it and works out what it asks for: it answers questions from the code, and hands work on:",
-  "  one change      Capuchin makes it and the gates check it; keep typing to change it further",
-  "  a bigger goal   Silverback plans it as a graph with you, then the plan runs",
-  "  a look          Howler reviews the uncommitted changes",
-  "/do, /plan and /review say it yourself instead.",
-  "Planning is a conversation: Silverback asks what it needs, one question at a time, plans, then revises the plan as you say until you /run it.",
-  "Commands:",
-  ...COMMANDS.map((c) => `  /${`${c.name}${c.args ? ` ${c.args}` : ""}`.padEnd(18)}${c.description}`),
-  "  !<command>          run a shell command in the repository, e.g. !git status",
-  "/status opens a panel over the input: ←→ its tabs, esc closes it.",
-  "/run, /open, /resume and /model list what to pick from; type to narrow the list.",
-  "Editing: ←→ move · alt+b/f by word · ctrl+a/e line start/end · ctrl+w/u/k delete · \\ then enter or alt+enter for a new line",
-  "Keys: ↑↓ history · ctrl+g graph or conversation · ctrl+o more or less detail · ctrl+r search history · PgUp/PgDn or the wheel scroll (shift+drag selects) · esc interrupt · ctrl+c clear, twice to quit",
-  "Start with mandrill -c to continue the last conversation.",
-].join("\n");
 
 export interface LiveProps {
   paths: MandrillPaths;
@@ -711,105 +570,84 @@ export interface LiveProps {
   continueLast?: boolean;
 }
 
+const HELP = helpText([
+  "/status opens a panel over the input: ←→ its tabs, esc closes it.",
+  "/run, /open, /resume and /model list what to pick from; type to narrow the list.",
+  "Editing: ←→ move · alt+b/f by word · ctrl+a/e line start/end · ctrl+w/u/k delete · \\ then enter or alt+enter for a new line",
+  "Keys: ↑↓ history · ctrl+g graph or conversation · ctrl+o more or less detail · ctrl+r search history · PgUp/PgDn or the wheel scroll (shift+drag selects) · esc interrupt · ctrl+c clear, twice to quit",
+  "Start with mandrill -c to continue the last conversation.",
+]);
+
 function Live({ paths, packageName, version, model: configModel, initialPlan, continueLast }: LiveProps) {
   const { exit } = useApp();
   const { columns, rows } = useWindowSize();
-  const dir = sessionsDir(paths.root);
-  const [model, setModel] = useState(() => loadSettings(dir).model ?? configModel);
-  const [verbose, setVerbose] = useState(() => loadSettings(dir).verbose ?? false);
-  const [models, setModels] = useState<ModelChoice[] | undefined>(undefined);
-  const [busy, setBusy] = useState<Busy | null>(null);
-  const [snap, setSnap] = useState<Snapshot | null>(null);
-  const [phases, setPhases] = useState<Record<string, string>>({});
-  const [planPhase, setPlanPhase] = useState<string | null>(null);
-  const [crew, setCrew] = useState<string[]>([]);
-  // Read when an "@" mention starts, and again after each command (it may have added files).
-  const files = useRef<string[] | null>(null);
-  const mentionFiles = () => (atToken(editor.text) === null ? [] : (files.current ??= repoFiles(paths.root)));
-  const [graphShown, setGraphShown] = useState(false);
-  const [fastDo, setFastDo] = useState<{ task: string; steps: DoStep[] } | null>(null);
+  const onPanel = useRef((_: Tab) => {});
+  const [talk] = useState(
+    () =>
+      new Conversation({
+        paths,
+        packageName,
+        version,
+        model: configModel,
+        // The CLI itself, as this process was started (node + its flags + cli.js).
+        cli: { command: process.execPath, args: [...process.execArgv, process.argv[1]!] },
+        initialPlan,
+        continueLast,
+        help: HELP,
+        onPanel: (tab) => onPanel.current(tab),
+        onQuit: () => exit(),
+      }),
+  );
+  const s = useSyncExternalStore(talk.subscribe, () => talk.state);
+  const { model, verbose, models, busy, snap, planning } = s;
+  const mentionFiles = () => (atToken(editor.text) === null ? [] : talk.mentionFiles());
   // Animate, and so redraw, only while something runs.
   const moving = busy !== null || Object.values(snap?.state?.nodes ?? {}).some((n) => n.status === "running");
   const { frame } = useAnimation({ interval: 100, isActive: moving });
-  const movingRef = useRef(moving);
-  movingRef.current = moving;
-  const [pinned, setPinned] = useState<string | null>(initialPlan ?? null);
-  const [plans, setPlans] = useState<PlanRow[]>([]);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [session, setSession] = useState<string>(() => (continueLast ? listSessions(dir)[0]?.id : undefined) ?? newSessionId());
-  const [entries, setEntries] = useState<Entry[]>(() => {
-    const last = continueLast ? listSessions(dir)[0] : undefined;
-    return last ? [...loadSession(dir, last.id), { kind: "info", text: `Continuing the conversation from ${new Date(last.updatedAt).toLocaleString()}.` }] : [];
-  });
   const [editor, setEditor] = useState<EditorState>(EMPTY);
-  const [planning, setPlanning] = useState<Planning>(null);
   const [search, setSearch] = useState<Search | null>(null);
   const [scroll, setScroll] = useState(0);
   const [panel, setPanel] = useState<PanelState | null>(null);
   const panelRef = useRef(panel);
   panelRef.current = panel;
-  const [permit, setPermit] = useState<PermitState | null>(null);
-  const [latest, setLatest] = useState<string | null>(null);
-  useEffect(() => void updateNotice(packageName, version).then(setLatest), [packageName, version]);
-  const startedAt = useRef(Date.now());
+  // The row picked and the words typed on it belong to one question.
+  const [choice, setChoice] = useState({ since: 0, picked: 0, note: "" });
+  const permit: PermitState | null = s.permit && { ...s.permit, ...(choice.since === s.permit.since ? choice : { picked: 0, note: "" }) };
+  const setPermit = (p: PermitState) => setChoice({ since: p.since, picked: p.picked, note: p.note });
   const [menuIdx, setMenuIdx] = useState(0);
-  const [isRepo, setIsRepo] = useState(true);
   const [quitArmed, setQuitArmed] = useState(false);
   const [now, setNow] = useState(Date.now());
-  const history = useRef<string[]>(loadHistory(dir));
-  const historyAt = useRef(history.current.length);
+  const history = talk.history;
+  const historyAt = useRef(history.length);
   const draft = useRef("");
-  const child = useRef<ChildProcess | null>(null);
-  const sessionRef = useRef(session);
-  sessionRef.current = session;
-
-  const add = (...e: Entry[]) => {
-    setEntries((all) => [...all, ...e]);
-    try {
-      for (const entry of e) appendEntry(dir, sessionRef.current, entry);
-    } catch {
-      // The conversation goes on without being saved; nothing else depends on it.
-    }
-  };
-
-  useEffect(() => {
-    // Set state only on change, so an idle screen is not redrawn.
-    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-    const tick = () => {
-      if (movingRef.current) setNow(Date.now()); // the clock only shows in running times
-      setIsRepo(findRepoRoot(paths.root) !== null); // !git init can change it
-      try {
-        const all = loadPlans(paths);
-        setPlans((old) => (same(old, all) ? old : all));
-        const id = pinned ?? all[0]?.id ?? null;
-        const next = id ? loadSnapshot(paths, id) : null;
-        setSnap((old) => (same(old, next) ? old : next));
-      } catch {
-        // A plan being written or removed; the next tick reads it.
-      }
-    };
-    tick();
-    const timer = setInterval(tick, TICK_MS);
-    return () => clearInterval(timer);
-  }, [paths, pinned]);
 
   useEffect(() => {
     process.stdout.write(MOUSE_ON);
     const off = () => process.stdout.write(MOUSE_OFF);
     process.once("exit", off); // also if the process dies, so the terminal is not left reporting the mouse
+    talk.start();
     return () => {
       off();
       process.off("exit", off);
-      child.current?.kill("SIGINT");
+      talk.stop();
     };
-  }, []);
+  }, [talk]);
+  // The clock only shows in running times.
+  useEffect(() => {
+    if (!moving) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), TICK_MS);
+    return () => clearInterval(timer);
+  }, [moving]);
+  useEffect(() => setScroll(0), [busy?.since, verbose]);
   // Up is towards the start: of the conversation, or of the panel when it is open.
   const scrollBy = useRef((_: number) => {});
   scrollBy.current = (up) => {
     if (!panelRef.current) return setScroll((s) => Math.max(0, s + up));
     setPanel((p) => {
       if (!p) return p;
-      const most = Math.max(0, layRows(p.rows, columns - 4).length - panelSize(rows - headerRows(isRepo) - 1).room);
+      const most = Math.max(0, layRows(p.rows, columns - 4).length - panelSize(rows - headerRows(s.isRepo) - 1).room);
       return { ...p, scroll: Math.min(most, Math.max(0, p.scroll - up)) };
     });
   };
@@ -830,437 +668,34 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   // The session list is read when the /resume picker opens, not every tick.
   const picking = editor.text.startsWith("/resume ");
   useEffect(() => {
-    if (picking) setSessions(listSessions(dir));
-  }, [picking, dir]);
-  // The model list, once, when /model opens: asked of the Agent SDK, which costs nothing.
+    if (picking) setSessions(talk.sessions());
+  }, [picking, talk]);
   const pickingModel = editor.text.startsWith("/model ");
   useEffect(() => {
-    if (!pickingModel || models) return;
-    supportedModels(paths.root).then(setModels, (err: Error) => {
-      setModels([]);
-      add({ kind: "bad", text: `Could not read the models: ${err.message}. /model <id> still sets one.` });
-    });
-  }, [pickingModel, models, paths.root]);
+    if (pickingModel) void talk.loadModels();
+  }, [pickingModel, talk]);
 
-  /** Runs a command and streams its output into the conversation; one at a time. `then` gets the exit code and stdout. */
-  const runProcess = (
-    label: string | null, // null: no step of its own in the conversation
-    busyLabel: string,
-    command: string,
-    args: string[],
-    then?: (code: number | null, stdout: string) => void,
-    echoStdout = true,
-    lead: string[] = [],
-    shown?: string, // the command as verbose shows it
-  ) => {
-    if (child.current) {
-      add({ kind: "info", text: "Busy with the last command; esc interrupts it." });
-      return;
-    }
-    const started = Date.now();
-    if (label) add({ kind: "step", text: label, ...(shown ? { command: shown } : {}) });
-    setBusy({ label: busyLabel, since: started });
-    setCrew(lead);
-    if (busyLabel === "run") setGraphShown(true); // a plan at work shows its graph
-    setNow(started);
-    setScroll(0);
-    // Mandrill's own commands ask over the channel when an agent wants to run something.
-    const own = command === process.execPath;
-    const proc = spawn(command, args, { cwd: paths.root, env: { ...process.env, NO_COLOR: "1", [MODEL_ENV]: model, ...(own ? { [ASK_ENV]: "1" } : {}) }, stdio: ["pipe", "pipe", "pipe", ...(own ? (["ipc"] as const) : [])] }) as ChildProcessWithoutNullStreams;
-    proc.on("message", (m: PermissionMessage) => {
-      if (m?.type === "permission") setPermit({ id: m.id, question: m.question, picked: 0, note: "", since: Date.now() });
-    });
-    child.current = proc;
-    let stdout = "";
-    for (const stream of [proc.stdout, proc.stderr]) {
-      let rest = "";
-      stream.setEncoding("utf8");
-      stream.on("data", (chunk: string) => {
-        if (stream === proc.stdout) stdout += chunk;
-        if (stream === proc.stdout && !echoStdout) return;
-        const parts = (rest + chunk).split(/\r?\n/);
-        rest = parts.pop() ?? "";
-        for (const line of parts) {
-          // A plan run's nodes work in parallel; who is at work there comes from each node's phase.
-          const named = busyLabel === "run" ? null : agentsIn(line);
-          if (named) setCrew(named);
-          const ph = parsePhase(line);
-          if (ph?.node) setPhases((all) => ({ ...all, [ph.node!]: ph.text }));
-          else if (ph) {
-            setPlanPhase(ph.text);
-            // A gate Capuchin runs while it works is part of its step, not a step of its own.
-            if (!/ runs gate: /.test(ph.text)) setFastDo((f) => f && (f.steps.at(-1)?.text === ph.text ? f : { ...f, steps: [...f.steps, { text: ph.text, at: Date.now() }] }));
-          }
-        }
-        const text = parts.filter((l, i) => l.trim() || (i > 0 && parts[i - 1]!.trim())).join("\n");
-        if (text.trim()) add({ kind: "out", text });
-      });
-      stream.on("end", () => rest.trim() && (stream !== proc.stdout || echoStdout) && add({ kind: "out", text: rest }));
-    }
-    proc.on("close", (code, signal) => {
-      child.current = null;
-      setPermit(null);
-      setBusy(null);
-      setCrew([]);
-      files.current = null;
-      setPhases({});
-      setPlanPhase(null);
-      if (busyLabel === "run") setGraphShown(false); // back to the conversation, where the result is
-      const took = duration(Date.now() - started);
-      if (code !== 0) add({ kind: "bad", text: signal || code === 130 ? `interrupted after ${took}` : `exited with ${code} after ${took}` });
-      else if (label) add({ kind: "ok", text: `done in ${took}` });
-      then?.(code, stdout);
-    });
-    proc.on("error", (err) => add({ kind: "bad", text: err.message }));
-  };
-
-  // The CLI itself, as this process was started (node + its flags + cli.js); the crew bar shows the agent it starts with.
-  const AT_WORK: Record<string, string> = { plan: "planning", review: "reviewing", index: "indexing", describe: "reading the project", do: "working" };
-  const LEAD: Record<string, string> = { plan: "Silverback", review: "Howler", index: "Tarsier", describe: "Chimp", do: "Capuchin", ask: "Bonobo" };
-  const runCli = (args: string[], then?: (code: number | null, stdout: string) => void, echoStdout = true) =>
-    runProcess(
-      stepLabel(args),
-      args.includes("--questions") ? "seeing what to ask" : args.includes("--save") ? "writing the plan" : args[0] === "ask" ? "reading your message" : (AT_WORK[args[0]!] ?? args[0]!),
-      process.execPath,
-      [...process.execArgv, process.argv[1]!, ...args],
-      then,
-      echoStdout,
-      args.includes("--questions") ? ["Silverback"] : args.includes("--save") || !LEAD[args[0]!] ? [] : [LEAD[args[0]!]!],
-      ["mandrill", ...args].map((a) => (/^[\w./=-]+$/.test(a) ? a : JSON.stringify(a))).join(" "),
-    );
-
-  // Interactive planning: questions in rounds, a brief to approve, a reviewed draft to write, then revisions until /run.
-  const reviewPlan = (id: string) => (code: number | null) => {
-    if (code !== 0) return;
-    setPinned(null);
-    setPlanning({ stage: "reviewing", planId: id });
-    setGraphShown(true);
-    add({ kind: "info", text: "Review the plan (ctrl+g switches between its graph and this conversation). Say what to change and Silverback revises it, or run it." });
-  };
-  // A draft from mandrill plan --json: shown in full, with the reviewers' verdict, then offered for writing.
-  const offerDraft = (code: number | null, stdout: string) => {
-    let graph: Graph | undefined;
-    try {
-      graph = code === 0 ? (JSON.parse(stdout) as Graph) : undefined;
-    } catch {
-      // Not a plan; the error is already in the conversation.
-    }
-    if (!graph) return setPlanning(null);
-    add({ kind: "answer", text: renderPlanMarkdown(graph) });
-    const verdict = !graph.review
-      ? "The plan was not reviewed."
-      : graph.review.approved
-        ? `Orangutan and Baboon approved the plan (${graph.review.rounds} round(s)).`
-        : `Orangutan and Baboon did not approve it after ${graph.review.rounds} round(s); their last findings are under Plan review.`;
-    setPlanning({ stage: "approving", draftId: graph.id });
-    add({ kind: "ask", text: `${verdict} Write it as plan ${graph.id}?` });
-  };
-  const draftPlan = (goal: string) => runCli(["plan", "--json", "--", goal], offerDraft, false);
-  // fast-do: one change; afterwards follow-ups keep changing it (its result is uncommitted, so --allow-dirty).
-  const doTask = (task: string, followUp = false) => {
-    if (!child.current) {
-      setFastDo({ task, steps: [] }); // its steps show as a graph while it works
-      setGraphShown(true);
-    }
-    runCli(["do", ...(followUp ? ["--allow-dirty"] : []), "--", task], (code) => {
-      setFastDo(null);
-      setGraphShown(false);
-      if (code !== 0 && code !== 1) return setPlanning(null); // 1: a gate failed, the change is still there to follow up
-      setPlanning({ stage: "following", task });
-      add({ kind: "info", text: "The change is in your working tree, uncommitted (!git diff shows it). Say what to change next, or start something else." });
-    });
-  };
-  // After a run: a finished plan whose final review did not fail is offered for merging into the branch checked out.
-  const offerMerge = (planId: string) => {
-    let state: GraphState | null;
-    try {
-      state = loadSnapshot(paths, planId).state;
-    } catch {
-      return;
-    }
-    if (!state || !summarize(state).done || state.finalReview?.passed === false) return;
-    const into = currentBranch(paths.root);
-    if (!into || into === `mandrill/${planId}`) {
-      return add({ kind: "info", text: `The plan is done. Check out the branch to merge it into, then /merge ${planId}.` });
-    }
-    setPlanning({ stage: "merging", planId, into });
-    add({ kind: "ask", text: `The plan is done and checked. Merge mandrill/${planId} into ${into}?` });
-  };
-  const ask = (q: AskedQuestion, n: number, of: number) => add({ kind: "ask", text: `Silverback asks (${n}/${of}): ${q.question}` });
-  // First Silverback's questions, one at a time; then the plan or the change.
-  const startInterview = (work: "plan" | "do", goal: string, round = 1) =>
-    runCli(
-      [work, "--questions", "--json", "--", goal],
-      (code, stdout) => {
-        if (code !== 0) return setPlanning(null);
-        let interview: { questions?: AskedQuestion[]; brief?: string } = {};
-        try {
-          interview = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}") as typeof interview;
-        } catch {
-          // No questions to show; go straight on.
-        }
-        const questions = interview.questions ?? [];
-        if (!questions.length) return work === "plan" ? confirmPlan(goal, interview.brief ?? "") : doTask(goal);
-        setPlanning({ stage: "answering", for: work, goal, questions, answers: [], round });
-        ask(questions[0]!, 1, questions.length);
-      },
-      false,
-    );
-  // Silverback's brief (what it understood and will plan); the plan is made only once the user agrees.
-  const confirmPlan = (goal: string, brief: string) => {
-    setPlanning({ stage: "confirming", goal });
-    add({ kind: "ask", text: brief ? `Silverback's brief:\n${brief}\n\nPlan this?` : "Plan this?" });
-  };
-  const answer = (p: Extract<Planning, { stage: "answering" }>, text: string) => {
-    const answers = [...p.answers, text];
-    const next = p.questions[answers.length];
-    if (next) {
-      setPlanning({ ...p, answers });
-      ask(next, answers.length + 1, p.questions.length);
-      return;
-    }
-    setPlanning(null);
-    const task = withAnswers(p.goal, p.questions, answers);
-    if (p.for === "do") return doTask(task);
-    // The answers may open follow-ups; after the last round Silverback plans with what it has.
-    if (p.round < INTERVIEW_ROUNDS) startInterview("plan", task, p.round + 1);
-    else confirmPlan(task, "");
-  };
-
-  const revisePlan = (id: string, change: string) => runCli(["plan", "--revise", id, "--json", "--", change], offerDraft, false);
-  const runPlanNow = (args: string[]) => {
-    setPlanning(null); // planning is over; the screen shows the run
-    runCli(args, () => offerMerge(args.at(-1)!));
-  };
-  /** Plain text: Bonobo answers it, or says what it asks for and code starts that. */
-  const askBonobo = (text: string) => {
-    const intents = intentsFor({ stage: planning?.stage, state: snap?.state, hasPlan: !!snap });
-    const situation = [
-      snap && planFacts(snap),
-      planning?.stage === "reviewing" && "The user is reviewing that plan before it runs.",
-      planning?.stage === "following" && `A change was just made and is uncommitted: ${planning.task.split("\n")[0]}`,
-    ].filter(Boolean).join("\n");
-    const talk = talkOf(entries);
-    const args = ["ask", "--json", `--intents=${intents.join(",")}`, ...(situation ? [`--situation=${situation}`] : []), ...(talk ? [`--conversation=${talk}`] : []), "--", text];
-    runCli(
-      args,
-      (code, stdout) => {
-        if (code !== 0) return;
-        let said: AskOutput | undefined;
-        try {
-          said = JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as AskOutput;
-        } catch {
-          // Handled with an intent that was not offered.
-        }
-        if (!said || !intents.includes(said.intent)) return add({ kind: "bad", text: "Could not tell what that asks for. /do, /plan or /review say it directly." });
-        // The user's own words go on; what they point back to is added, never put in their place.
-        startWork(said.intent, said.context ? `${text}\n\nWhat this refers to, from the conversation: ${said.context}` : text, said.answer);
-      },
-      false,
-    );
-  };
-  const startWork = (intent: Intent, task: string, reply: string) => {
-    switch (intent) {
-      case "answer":
-        return add({ kind: "answer", text: reply });
-      case "review":
-        return runCli(["review", `--goal=${task}`]);
-      case "run":
-        return runPlanNow(["run", "--yes", snap!.graph.id]);
-      case "merge":
-        return offerMerge(snap!.graph.id);
-      case "revise":
-        return planning?.stage === "reviewing" ? revisePlan(planning.planId, task) : undefined;
-      case "continue":
-        return planning?.stage === "following" ? doTask(`${planning.task}\n\nThen, after looking at the result, the user asked: ${task}`, true) : undefined;
-      case "plan":
-      case "do":
-        if (intent === "plan") setPinned(null);
-        setPlanning(null);
-        return startInterview(intent, task);
-    }
-  };
-
-  // Everything is kept either way, so switching also changes what is already on screen.
-  const switchVerbose = (on: boolean) => {
-    setVerbose(on);
-    setScroll(0);
-    try {
-      saveSettings(dir, { ...loadSettings(dir), verbose: on });
-    } catch {
-      // Used for this session even if it cannot be kept.
-    }
-  };
-
-  const openPanel = (tab: Tab, now: { verbose?: boolean } = {}) => {
-    const input = {
-      paths,
-      version,
-      model,
-      picked: loadSettings(dir).model === model,
-      verbose: now.verbose ?? verbose,
-      isRepo,
-      session: { id: session, title: entries.find((e) => e.kind === "user")?.text ?? null, startedAt: startedAt.current },
-      snap,
-      now: Date.now(),
-    };
-    setPanel({ tab, rows: panelRows(tab, input), scroll: 0, picked: 0 });
-  };
+  const openPanel = (tab: Tab) => setPanel({ tab, rows: talk.panel(tab), scroll: 0, picked: 0 });
+  onPanel.current = openPanel;
 
   const submit = (text: string) => {
     setEditor(EMPTY);
     setScroll(0);
     draft.current = "";
-    if (!text.trim()) return;
-    if (history.current.at(-1) !== text) {
-      history.current.push(text);
-      try {
-        appendHistory(dir, text);
-      } catch {
-        // History is a convenience; a write error must not stop the command.
-      }
-    }
-    historyAt.current = history.current.length;
-    const action = parseInput(text, snap?.graph.id ?? null);
-    if (!action) return;
-    if (action.kind === "panel") return openPanel(action.tab); // looked at and closed; nothing for the conversation
-    const shell = action.kind === "shell";
-    add({ kind: "user", text: shell ? text.trim().slice(1).trim() : text, ...(shell ? { shell } : {}) });
-    setGraphShown(false); // what follows is said in the conversation; work that has a graph shows it again
-    // Plain text answers what is being asked; anything else goes to Bonobo.
-    if (planning && !text.startsWith("/") && !shell) {
-      if (planning.stage === "answering") return answer(planning, text);
-      if (planning.stage === "confirming") {
-        setPlanning(null);
-        if (YES.test(text)) return draftPlan(planning.goal);
-        if (NO.test(text)) return add({ kind: "info", text: "Stopped; nothing was planned." });
-        // A correction to the brief: Silverback takes it in, may ask once more, and briefs again.
-        return startInterview("plan", `${planning.goal}\n\nThe user added, after reading Silverback's brief: ${text.trim()}`, INTERVIEW_ROUNDS);
-      }
-      if (planning.stage === "approving") {
-        setPlanning(null);
-        if (YES.test(text)) return runCli(["plan", "--save", planning.draftId], reviewPlan(planning.draftId));
-        if (NO.test(text)) return add({ kind: "info", text: `Not written; the draft stays. mandrill plan --save ${planning.draftId} writes it later.` });
-        return runCli(["plan", "--revise", planning.draftId, "--json", "--", text.trim()], offerDraft, false);
-      }
-      if (planning.stage === "merging") {
-        setPlanning(null);
-        if (YES.test(text)) return runCli(["merge", planning.planId]);
-        return add({ kind: "info", text: `Kept mandrill/${planning.planId}. /merge merges it later.` });
-      }
-    }
-    switch (action.kind) {
-      case "ask":
-        return askBonobo(action.text);
-      case "shell":
-        runProcess(action.command, "shell", process.env.SHELL || "/bin/sh", ["-c", action.command]);
-        return;
-      case "cli":
-        if (action.args[0] === "plan" || action.args[0] === "do") {
-          if (action.args[0] === "plan") setPinned(null);
-          setPlanning(null);
-          startInterview(action.args[0], action.args[1]!);
-          return;
-        }
-        if (action.args[0] === "run") {
-          return runPlanNow(action.args);
-        }
-        if (action.args[0] === "describe") return runCli(action.args, (code, stdout) => code === 0 && add({ kind: "answer", text: stdout.trim() }), false);
-        runCli(action.args);
-        return;
-      case "quit":
-        exit();
-        return;
-      case "clear":
-        // A new session; the old one stays on disk for /resume.
-        setSession(newSessionId());
-        setEntries([]);
-        setPlanning(null);
-        return;
-      case "resume": {
-        const found = listSessions(dir).find((s) => s.id.startsWith(action.target));
-        if (!found) {
-          add({ kind: "bad", text: `No conversation ${action.target}; type /resume and a space to see them.` });
-          return;
-        }
-        setSession(found.id);
-        sessionRef.current = found.id;
-        setEntries([...loadSession(dir, found.id), { kind: "info", text: `Resumed "${found.title}".` }]);
-        return;
-      }
-      case "model": {
-        if (!action.target) {
-          add({ kind: "info", text: `Model: ${model}. Type /model and a space to pick another.` });
-          return;
-        }
-        setModel(action.target);
-        try {
-          saveSettings(dir, { ...loadSettings(dir), model: action.target });
-        } catch {
-          // Used for this session even if it cannot be kept.
-        }
-        add({ kind: "info", text: `Model: ${action.target}, for every agent from the next command on (a model set per agent in .mandrill/config.json still wins).` });
-        return;
-      }
-      case "verbose": {
-        const on = action.on ?? !verbose;
-        switchVerbose(on);
-        add({ kind: "info", text: on ? "Verbose on: every tool call and the commands behind the steps are shown." : "Verbose off: a line for each agent." });
-        return;
-      }
-      case "help":
-        add({ kind: "info", text: HELP });
-        return;
-      case "follow":
-        setPinned(null);
-        add({ kind: "info", text: "Showing the newest plan." });
-        return;
-      case "plans": {
-        const all = loadPlans(paths);
-        add({
-          kind: "info",
-          text: all.length
-            ? all.map((p, i) => `${String(i + 1).padStart(3)}  ${planMark(p)} ${planTime(p.createdAt)}  ${`${p.passed}/${p.nodes}`.padEnd(5)} ${p.id}  ${p.goal.split("\n")[0]}`).join("\n")
-            : "No plans yet.",
-        });
-        return;
-      }
-      case "open": {
-        const all = loadPlans(paths);
-        const n = Number(action.target);
-        const found = Number.isInteger(n) && n >= 1 ? all[n - 1] : all.find((p) => p.id.startsWith(action.target));
-        if (!found) add({ kind: "bad", text: `No plan ${action.target}; see /plans.` });
-        else {
-          setPinned(found.id);
-          setGraphShown(true);
-          add({ kind: "info", text: `Showing plan ${found.id}: ${found.goal.split("\n")[0]}. /follow shows the newest again.` });
-        }
-        return;
-      }
-      case "error":
-        add({ kind: "bad", text: action.message });
-        return;
-    }
+    talk.submit(text);
+    historyAt.current = history.length;
   };
 
   const recall = (step: -1 | 1) => {
-    const h = history.current;
-    if (historyAt.current === h.length) draft.current = editor.text; // keep what was being typed
-    historyAt.current = Math.min(h.length, Math.max(0, historyAt.current + step));
-    setEditor(at(historyAt.current === h.length ? draft.current : h[historyAt.current]!));
+    if (historyAt.current === history.length) draft.current = editor.text; // keep what was being typed
+    historyAt.current = Math.min(history.length, Math.max(0, historyAt.current + step));
+    setEditor(at(historyAt.current === history.length ? draft.current : history[historyAt.current]!));
   };
   const page = Math.max(1, rows - 10);
-
-  const settlePermit = (p: PermitState) => {
-    const answer = answerOf(p);
-    setPermit(null);
-    child.current?.send?.({ type: "permission", id: p.id, answer } satisfies PermissionReply, () => {}); // it may be gone already
-    const command = p.question.command.split("\n")[0]!;
-    add({ kind: "info", text: answer.allow ? `Allowed${answer.remember ? ` from now on (${p.question.rules!.join(", ")})` : ""}: ${command}` : `Not allowed: ${command}${answer.note ? `\nInstead: ${answer.note}` : ""}` });
-  };
+  const settlePermit = (p: PermitState) => talk.settlePermit(answerOf(p));
 
   usePaste((text) => {
-    if (permit) return setPermit((p) => p && { ...p, picked: choices(p.question).length - 1, note: p.note + text.replace(/\s+/g, " ") });
+    if (permit) return setPermit({ ...permit, picked: choices(permit.question).length - 1, note: permit.note + text.replace(/\s+/g, " ") });
     if (search) setSearch((s) => s && { query: s.query + text.replace(/\s+/g, " "), back: 0 });
     else setEditor((s) => insert(s, text.replace(/\r\n?/g, "\n")));
   });
@@ -1269,7 +704,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
     if (key.pageUp) return scrollBy.current(page);
     if (key.pageDown) return scrollBy.current(-page);
     if (permit) {
-      if (key.ctrl && ch === "c") return void child.current?.kill("SIGINT");
+      if (key.ctrl && ch === "c") return talk.interrupt();
       // Keys meant for the input when the question appeared must not answer it.
       if (Date.now() - permit.since < PERMIT_GUARD_MS) return;
       const no = choices(permit.question).length - 1;
@@ -1283,7 +718,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
         if (picked > no) return;
         return picked === no ? setPermit({ ...permit, picked }) : settlePermit({ ...permit, picked });
       }
-      return setPermit((p) => p && { ...p, picked: no, note: p.note + ch.replace(/[\r\n]+/g, " ") });
+      return setPermit({ ...permit, picked: no, note: permit.note + ch.replace(/[\r\n]+/g, " ") });
     }
     if (panel) {
       if (key.escape || (key.ctrl && ch === "c") || ch === "q") return setPanel(null);
@@ -1299,8 +734,8 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       const set = settings[panel.picked];
       if (set && (key.return || ch === " ")) {
         if (set.id === "verbose") {
-          switchVerbose(!verbose);
-          return openPanel("Config", { verbose: !verbose });
+          talk.setVerbose(!verbose);
+          return openPanel("Config");
         }
         setPanel(null);
         setEditor(at("/model "));
@@ -1309,7 +744,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
     }
 
     if (search) {
-      const matches = searchHistory(history.current, search.query);
+      const matches = searchHistory(history, search.query);
       if (key.ctrl && ch === "r") setSearch({ ...search, back: Math.min(search.back + 1, Math.max(0, matches.length - 1)) });
       else if (key.return || key.tab || key.rightArrow) {
         if (matches[search.back] !== undefined) setEditor(at(matches[search.back]!));
@@ -1320,12 +755,12 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       return;
     }
     if (key.ctrl && ch === "r") return setSearch({ query: "", back: 0 });
-    if (key.ctrl && ch === "o") return switchVerbose(!verbose);
-    if (key.ctrl && ch === "g") return setGraphShown((g) => !g);
+    if (key.ctrl && ch === "o") return talk.setVerbose(!verbose);
+    if (key.ctrl && ch === "g") return talk.showGraph(!s.graphShown);
 
     if (key.ctrl && ch === "c") {
       if (editor.text) setEditor(EMPTY);
-      else if (child.current) child.current.kill("SIGINT");
+      else if (talk.working) talk.interrupt();
       else if (quitArmed) exit();
       else {
         setQuitArmed(true);
@@ -1333,9 +768,9 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       }
       return;
     }
-    const menu = [...answerMenu(asking(planning), editor.text), ...menuItems(editor.text, { plans, sessions, shownPlan: snap?.graph.id ?? null, session, model, models, files: mentionFiles() })];
+    const menu = [...answerMenu(asking(planning), editor.text), ...menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, models, files: mentionFiles() })];
     const picked = menu[Math.min(menuIdx, menu.length - 1)];
-    const ghost = menu.length || editor.cursor !== editor.text.length ? "" : ghostFor(editor.text, history.current);
+    const ghost = menu.length || editor.cursor !== editor.text.length ? "" : ghostFor(editor.text, history);
     if (key.tab) {
       if (key.shift) return;
       if (picked) setEditor(at(picked.complete));
@@ -1352,22 +787,9 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       return submit(editor.text);
     }
     if (key.escape) {
-      if (child.current) child.current.kill("SIGINT");
+      if (talk.working) talk.interrupt();
       else if (editor.text) setEditor(at(""));
-      else if (planning) {
-        setPlanning(null);
-        add({
-          kind: "info",
-          text:
-            planning.stage === "following"
-              ? "Done with this change. Commit it when it is right: !git commit -am \"…\""
-              : planning.stage === "merging"
-                ? `Kept mandrill/${planning.planId}. /merge merges it later.`
-                : planning.stage === "approving"
-                  ? `Not written; the draft stays. mandrill plan --save ${planning.draftId} writes it later.`
-                : "Stopped. Anything made so far stays; describe a new goal or task.",
-        });
-      }
+      else talk.leave();
       return;
     }
     if ((key.upArrow || key.downArrow) && menu.length) {
@@ -1396,28 +818,28 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       model={model}
       verbose={verbose}
       snap={snap}
-      phases={phases}
-      planPhase={planPhase}
-      crew={crew}
-      plans={plans}
+      phases={s.phases}
+      planPhase={s.planPhase}
+      crew={s.crew}
+      plans={s.plans}
       sessions={sessions}
-      session={session}
+      session={s.session}
       models={models}
-      following={pinned === null}
-      graphShown={graphShown}
-      fastDo={fastDo}
-      entries={entries}
+      following={s.pinned === null}
+      graphShown={s.graphShown}
+      fastDo={s.fastDo}
+      entries={s.entries}
       editor={editor}
       planning={planning}
       search={search}
-      history={history.current}
+      history={history}
       files={mentionFiles()}
       panel={panel}
       permit={permit}
-      latest={latest}
+      latest={s.latest}
       scroll={scroll}
       menuIdx={menuIdx}
-      isRepo={isRepo}
+      isRepo={s.isRepo}
       busy={busy}
       quitArmed={quitArmed}
       now={now}

@@ -54,6 +54,9 @@ import { dirtyPaths, runWork, WorkInputError } from "./work/run.js";
 const EXIT_GATE_FAILED = 1;
 const EXIT_ERROR = 2;
 
+// The desktop app runs this file with its own program as Node; what gates and agents start must not become Node too.
+delete process.env.ELECTRON_RUN_AS_NODE;
+
 const { name: packageName, version } = createRequire(import.meta.url)("../package.json") as { name: string; version: string };
 
 /** Finds the repository; for commands that run agents, also starts recording to the ledger. */
@@ -631,7 +634,8 @@ program
   });
 
 try {
-  await program.parseAsync();
+  // "node" said outright: run by the desktop app, commander would take it for an Electron program and miscount the arguments.
+  await program.parseAsync(process.argv, { from: "node" });
 } catch (err) {
   if (err instanceof CommanderError) {
     // Help and version output exit 0; commander already printed any usage error.

@@ -60,6 +60,10 @@ const inProcessTools = (options: Options): AgentTool[] =>
     })),
   );
 
+/** Names Claude Code's program where the Agent SDK's own copy is not installed, as in the desktop app. */
+export const CLAUDE_ENV = "MANDRILL_CLAUDE_PATH";
+const claudePath = (): Options => (process.env[CLAUDE_ENV] ? { pathToClaudeCodeExecutable: process.env[CLAUDE_ENV] } : {});
+
 let toolSink: ((line: string) => void) | null = null;
 
 /** Where each agent's tool calls go as they happen ("Capuchin › Edit src/a.ts"); null for nowhere. */
@@ -109,7 +113,7 @@ export function usageOf(result: SDKResultMessage | undefined): Usage {
  * that never sends a message, answers the request, and is closed.
  */
 export async function supportedModels(cwd: string): Promise<ModelInfo[]> {
-  const q = query({ prompt: (async function* () { await new Promise(() => {}); })(), options: { cwd, settingSources: [] } });
+  const q = query({ prompt: (async function* () { await new Promise(() => {}); })(), options: { cwd, settingSources: [], ...claudePath() } });
   try {
     return await q.supportedModels();
   } finally {
@@ -187,7 +191,7 @@ async function queryOnce(
     // strictMcpConfig: without it the account's claude.ai connectors (Gmail, …) load into every agent, tens of thousands of tokens each.
     const stream = ext
       ? externalQuery({ prompt, options: { ...options, abortController }, provider: ext.provider, model: ext.id, tools: inProcessTools(options) })
-      : query({ prompt, options: { ...options, strictMcpConfig: true, abortController } });
+      : query({ prompt, options: { ...options, ...claudePath(), strictMcpConfig: true, abortController } });
     for await (const message of stream) {
       if (message.type === "result") result = message;
       else if (message.type === "assistant")

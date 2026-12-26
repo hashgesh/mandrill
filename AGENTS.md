@@ -23,6 +23,8 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   Don't run it unsolicited; only `--self-check` is free. The same goes for `npm run bench:review`.
   Judge runs by the fixed criteria in `bench/criteria.ts`, not by feature on against off. Replay tasks need network and
   `npm ci` for their fixtures.
+- The desktop app is a package of its own in `desktop/` (`npm install` there first): `npm start -- <folder>` runs it from source, `npm test`
+  runs its own tests (`desktop/test/`; the root ones must not need its packages), then opens it and uses it (no model calls; on a machine without a screen under `xvfb-run -a`), `npm run dist` makes this system's installer.
 - Agent commands need Claude credentials (`ANTHROPIC_API_KEY` or a Claude Code login);
   tests and self-check need none. Models named `<provider>/<id>` need that provider's key instead. `MANDRILL_MODEL` overrides the config's default model
   for one process (the TUI's `/model` sets it); per-agent config models still win.
@@ -37,8 +39,10 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   file tools) runs the same agents on other providers, which `src/core/providers.ts` defines.
 - `src/review/`, `src/index/`, `src/work/`, `src/graph/` — one stage each; `src/graph/`
   also holds plan validation, the deterministic Troop scheduler, and git worktree/merge.
-- `src/tui/` — Ink app (`graph.ts` draws plans, `theme.ts` holds the colours; it runs the CLI itself, never a pipeline of its own); `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
+- `src/tui/` — `conversation.ts` holds a conversation without a screen (it runs the CLI itself, never a pipeline of its own); the Ink app draws it (`graph.ts` draws plans, `theme.ts` holds the colours); `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
   (zod), paths, init. Build output and `bench/results/` are gitignored.
+- `desktop/` — Electron app over the same `Conversation`. `src/main.ts` holds it, `src/window/` only draws what it is sent; `src/shared.ts` is all
+  that passes between them. `build.mjs` puts the app and the packed CLI together in `desktop/app/`. The window's code may import from `src/tui/` only files free of Node.
 - Defaults live in the zod schema in `src/core/config.ts`; `.mandrill/config.json` is
   this repo's own snapshot, not the definition. `mandrill init` writes schema defaults.
 - `.mandrill/` mixes tracked files (`config.json`, `review-rules.md`, `.gitignore`) with
@@ -51,6 +55,9 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 
 - A config is as untrusted as its repository: it may never name the variable a key is read from, nor send a
   built-in provider's key to another address (`src/core/providers.ts`).
+- The desktop window is sandboxed and gets no Node: it may only make the named calls in `desktop/src/main.ts`, which checks what they are given.
+- The desktop installers never hold Anthropic's `claude` program: `desktop/build.mjs` takes it out and pins its npm package by hash, and the app
+  fetches that on first start (`desktop/src/claude.ts`) and names it to the CLI in `MANDRILL_CLAUDE_PATH`.
 - `files.ts` tools keep the SDK tools' names and inputs, since the policy judges by them.
 - Every model call goes through `runQuery` (`src/agents/sdk.ts`): it links cancellation,
   normalizes failures, and is the only ledger recorder. Orchestrators take injectable
@@ -65,6 +72,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   The user is asked by `src/cli-ask.ts` (terminal, or IPC to the TUI); rules they keep live outside the repository.
 - The npm package is `mandrill-cli`, the command `mandrill`. Every published build gets its own version.
   `.github/workflows/publish.yml` publishes when `main` gets a new version in `package.json`; so change it only to release.
+  `desktop.yml` releases the desktop installers for the same version; installed apps update from that release.
 - Bonobo (`mandrill ask`) only picks among the intents it is offered (`intentsFor`, `src/tui/commands.ts`); code
   checks the pick and starts the work. Merging still asks the user.
 - Control flow is deterministic (`src/work/run.ts`, `src/graph/troop.ts`), not agents

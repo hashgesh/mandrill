@@ -91,6 +91,16 @@ describe("runQuery", () => {
     expect(sink.entries[0]).toMatchObject({ agent: "capuchin", as: "colobus-css" });
   });
 
+  it("runs the Claude Code named in the environment, else the Agent SDK's own", async () => {
+    messages = [result()];
+    await runQuery("howler", "p", { model: "m" });
+    expect(lastOptions).not.toHaveProperty("pathToClaudeCodeExecutable");
+    vi.stubEnv("MANDRILL_CLAUDE_PATH", "/apps/claude");
+    await runQuery("howler", "p", { model: "m" });
+    vi.unstubAllEnvs();
+    expect(lastOptions.pathToClaudeCodeExecutable).toBe("/apps/claude");
+  });
+
   it("always loads Mandrill's own tools, since agents have no tool search to find them with", () => {
     expect(sdk.mandrillServer([])).toEqual({ mandrill: { name: "mandrill", tools: [], alwaysLoad: true } });
   });

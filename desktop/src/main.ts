@@ -1,0 +1,356 @@
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, session, shell, type MenuItemConstructorOptions } from "electron";
+import updater from "electron-updater";
+import { loadConfig } from "mandrill-cli/dist/core/config.js";
+import { findRepoRoot, mandrillPaths } from "mandrill-cli/dist/core/paths.js";
+import { agentFor } from "mandrill-cli/dist/graph/crew.js";
+import { menuItems } from "mandrill-cli/dist/tui/commands.js";
+import { asking, Conversation, helpText } from "mandrill-cli/dist/tui/conversation.js";
+import { doSnapshot } from "mandrill-cli/dist/tui/graph.js";
+import { TABS, type Tab } from "mandrill-cli/dist/tui/panel.js";
+import type { SessionInfo } from "mandrill-cli/dist/tui/session.js";
+import { CLAUDE_ENV } from "mandrill-cli/dist/agents/sdk.js";
+import { ClaudeProgram, type ClaudePackage } from "./claude.js";
+import { shellEnv } from "./env.js";
+import type { Entry, PermissionAnswer, Project, Said } from "./shared.js";
+import { Updates } from "./update.js";
+
+/** The main process: a window for each folder, and the conversation it shows. */
+
+const load = createRequire(import.meta.url);
+const CLI = load.resolve("mandrill-cli/dist/cli.js");
+const { name: packageName, version } = load("mandrill-cli/package.json") as { name: string; version: string };
+const PAGE = path.join(import.meta.dirname, "window", "index.html");
+
+const HELP = helpText([
+  "Keys: enter sends, shift+enter starts a new line · ↑↓ history · ctrl+g plan · ctrl+o more or less detail · esc interrupts",
+]);
+
+/** How long changes gather before a window is told. */
+const TELL_MS = 40;
+const MAX_RECENT = 12;
+
+class Desk {
+  talk: Conversation | null = null;
+  private sent: Entry[] = [];
+  private session = "";
+  private sessions: SessionInfo[] = [];
+  private telling: NodeJS.Timeout | null = null;
+  private off = () => {};
+
+  constructor(readonly window: BrowserWindow) {}
+
+  open(folder: string): void {
+    const paths = mandrillPaths(findRepoRoot(folder) ?? folder);
+    const model = loadConfig(paths.config).model; // fails here, before anything is replaced, on a config that cannot be read
+    this.close();
+    const talk = new Conversation({
+      paths,
+      packageName,
+      version,
+      model,
+      cli: { command: process.execPath, args: [CLI], env: { ELECTRON_RUN_AS_NODE: "1" } },
+      ownInstaller: true,
+      help: HELP,
+      onPanel: (tab) => this.send("panel", tab),
+      onQuit: () => this.window.close(),
+    });
+    this.talk = talk;
+    this.sessions = talk.sessions();
+    this.off = talk.subscribe(() => (this.telling ??= setTimeout(() => this.tell(), TELL_MS)));
+    talk.start();
+    this.window.setTitle(path.basename(paths.root));
+    remember(paths.root);
+    this.tell(true);
+  }
+
+  close(): void {
+    this.off();
+    if (this.telling) clearTimeout(this.telling);
+    this.telling = null;
+    this.talk?.stop();
+    this.talk = null;
+  }
+
+  send(channel: string, value: unknown): void {
+    if (!this.window.isDestroyed()) this.window.webContents.send(channel, value);
+  }
+
+  /** Tells the window what is new; `all` after it was loaded or given another folder. */
+  tell(all = false): void {
+    if (this.telling) clearTimeout(this.telling);
+    this.telling = null;
+    if (!this.talk) return;
+    const { entries, session: id, snap, fastDo, planning, busy, ...s } = this.talk.state;
+    const from = all || id !== this.session || entries.length < this.sent.length ? 0 : this.sent.length;
+    if (all || from < entries.length || id !== this.session) this.send("said", { from, entries: entries.slice(from) } satisfies Said);
+    // Listing conversations reads them all; only a new one changes what the list shows.
+    if (id !== this.session || (entries.length > 0 && !this.sessions.some((x) => x.id === id))) this.sessions = this.talk.sessions();
+    this.sent = entries;
+    this.session = id;
+    const shown = fastDo?.steps.length && busy ? { ...doSnapshot(fastDo.task, fastDo.steps), steps: true } : snap && { ...snap, steps: false };
+    const { root } = this.talk.o.paths;
+    this.send("project", {
+      root,
+      name: path.basename(root) || root,
+      model: s.model,
+      verbose: s.verbose,
+      models: s.models,
+      busy,
+      phases: s.phases,
+      planPhase: s.planPhase,
+      crew: s.crew,
+      graphShown: s.graphShown,
+      permit: s.permit,
+      isRepo: s.isRepo,
+      session: id,
+      plans: s.plans,
+      sessions: this.sessions,
+      graph: shown && { ...shown, workers: Object.fromEntries(shown.graph.nodes.map((n) => [n.id, agentFor(shown.graph, n.id)?.name ?? ""])) },
+      asking: asking(planning) ?? null,
+      stage: planning?.stage === "reviewing" || planning?.stage === "following" ? planning.stage : null,
+    } satisfies Project);
+  }
+}
+
+const desks = new Map<number, Desk>();
+
+// ---- updates --------------------------------------------------------------------
+
+const { updates: how, claude: claudePackage } = load(path.join(app.getAppPath(), "package.json")) as { updates: "install" | "page"; claude?: ClaudePackage };
+const updates = new Updates(updater.autoUpdater, how, (update) => {
+  for (const desk of desks.values()) desk.send("update", update);
+});
+
+function update(): void {
+  const ready = updates.found;
+  if (!ready) return;
+  if (ready.how === "page") return void shell.openExternal(`https://github.com/hashgesh/mandrill/releases/tag/v${encodeURIComponent(ready.version)}`);
+  if ([...desks.values()].some((d) => d.talk?.working)) {
+    const stay = dialog.showMessageBoxSync({
+      type: "question",
+      message: "Mandrill is still working.",
+      detail: "Restarting stops it. Left alone, the new version is installed when you quit.",
+      buttons: ["Keep working", "Stop and restart"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (stay === 0) return;
+  }
+  for (const desk of desks.values()) desk.close(); // else its window would ask again and hold up the restart
+  updates.install();
+}
+
+/** Asked for from the menu, so it answers whatever it finds. */
+async function lookForUpdate(): Promise<void> {
+  const said = await updates.look();
+  if (updates.found) {
+    const { version: newer, how } = updates.found;
+    const { response } = await dialog.showMessageBox({ message: `Mandrill ${newer} is ${how === "install" ? "ready to install" : "available"}.`, buttons: [how === "install" ? "Restart now" : "Show it", "Later"], defaultId: 0, cancelId: 1 });
+    if (response === 0) update();
+  } else await dialog.showMessageBox({ message: said });
+}
+
+// ---- Claude Code's program ----------------------------------------------------------
+
+const claude = new ClaudeProgram(path.join(app.getPath("userData"), "claude"), claudePackage, (url, init) => net.fetch(url, init), (state) => {
+  tellPath();
+  for (const desk of desks.values()) desk.send("claude", state);
+});
+/** The CLI, and the Agent SDK in this process, read it from the environment. */
+const tellPath = () => claude.path && (process.env[CLAUDE_ENV] = claude.path);
+
+// ---- folders opened before -----------------------------------------------------
+
+const recentFile = () => path.join(app.getPath("userData"), "recent.json");
+function recent(): string[] {
+  try {
+    const all: unknown = JSON.parse(readFileSync(recentFile(), "utf8"));
+    return Array.isArray(all) ? all.filter((f): f is string => typeof f === "string" && existsSync(f)) : [];
+  } catch {
+    return [];
+  }
+}
+function remember(folder: string): void {
+  try {
+    mkdirSync(path.dirname(recentFile()), { recursive: true });
+    writeFileSync(recentFile(), JSON.stringify([folder, ...recent().filter((f) => f !== folder)].slice(0, MAX_RECENT)));
+  } catch {
+    // The list is a convenience.
+  }
+}
+
+const isFolder = (p: string) => statSync(p, { throwIfNoEntry: false })?.isDirectory() ?? false;
+
+async function openFolder(desk: Desk, folder?: string): Promise<string | null> {
+  const picked = folder ?? (await dialog.showOpenDialog(desk.window, { title: "Open a project folder", properties: ["openDirectory", "createDirectory"] })).filePaths[0];
+  if (!picked) return null;
+  if (!isFolder(picked)) return `There is no folder ${picked}.`;
+  // Work under way keeps its window.
+  if (desk.talk?.working) {
+    newWindow(picked);
+    return "";
+  }
+  try {
+    desk.open(picked);
+    return "";
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
+
+// ---- what a window may ask for --------------------------------------------------
+
+const text = (v: unknown): string => {
+  if (typeof v !== "string") throw new Error("expected text");
+  return v;
+};
+const answer = (v: unknown): PermissionAnswer => {
+  const a = v as { allow?: unknown; remember?: unknown; note?: unknown } | null;
+  if (a?.allow === true) return { allow: true, ...(a.remember === true ? { remember: true } : {}) };
+  return { allow: false, ...(typeof a?.note === "string" && a.note.trim() ? { note: a.note.trim() } : {}) }; // anything unclear is a no
+};
+const tab = (v: unknown): Tab => {
+  const t = TABS.find((x) => x === v);
+  if (!t) throw new Error("no such panel");
+  return t;
+};
+
+const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
+  version: () => version,
+  recent: () => recent(),
+  open: (d, v) => openFolder(d, v === undefined ? undefined : text(v)),
+  submit: (d, v) => d.talk?.submit(text(v)),
+  interrupt: (d) => d.talk?.interrupt(),
+  leave: (d) => d.talk?.leave(),
+  settle: (d, v) => d.talk?.settlePermit(answer(v)),
+  setVerbose: (d, v) => d.talk?.setVerbose(v === true),
+  showGraph: (d, v) => d.talk?.showGraph(v === true),
+  showPlan: (d, v) => {
+    d.talk?.pin(text(v));
+    d.talk?.showGraph(true);
+  },
+  loadModels: (d) => (claude.state.state === "ready" ? d.talk?.loadModels() : undefined),
+  getClaude: () => claude.get(),
+  menu: (d, v) => {
+    if (!d.talk) return [];
+    const { plans, snap, session: current, model, models } = d.talk.state;
+    const typed = text(v);
+    const mention = /(?:^|\s)@\S*$/.test(typed);
+    const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, models, files: mention ? d.talk.mentionFiles() : [] });
+    return items.filter((i) => i.key !== "update").slice(0, 50);
+  },
+  history: (d) => d.talk?.history ?? [],
+  panel: (d, v) => d.talk?.panel(tab(v)) ?? [],
+  update: () => update(),
+};
+
+ipcMain.handle("mandrill", (event, name: unknown, value: unknown) => {
+  const desk = desks.get(event.sender.id);
+  const call = typeof name === "string" && Object.hasOwn(calls, name) ? calls[name] : undefined;
+  // Only the page this app loaded, never a frame in it.
+  if (!desk || !call || event.senderFrame !== event.sender.mainFrame) throw new Error("not allowed");
+  return call(desk, value);
+});
+
+// ---- windows ----------------------------------------------------------------------
+
+function newWindow(folder?: string): void {
+  const window = new BrowserWindow({
+    width: 1240,
+    height: 820,
+    minWidth: 640,
+    minHeight: 480,
+    title: "Mandrill",
+    icon: process.platform === "linux" ? path.join(import.meta.dirname, "window", "icon.png") : undefined,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#17171c" : "#f7f7f9",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    webPreferences: { preload: path.join(import.meta.dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+  });
+  const { webContents } = window;
+  const id = webContents.id;
+  const desk = new Desk(window);
+  desks.set(id, desk);
+
+  webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  webContents.on("will-navigate", (e) => e.url !== pathToFileURL(PAGE).href && e.preventDefault());
+  webContents.on("did-finish-load", () => {
+    desk.send("claude", claude.state);
+    if (updates.found) desk.send("update", updates.found);
+    if (desk.talk) desk.tell(true); // the page was reloaded
+    else if (folder) {
+      void openFolder(desk, folder).then((problem) => problem && dialog.showErrorBox("Mandrill could not open the folder", problem));
+      folder = undefined;
+    }
+  });
+  window.on("page-title-updated", (e) => e.preventDefault());
+  window.on("close", (e) => {
+    if (!desk.talk?.working) return;
+    const stay = dialog.showMessageBoxSync(window, {
+      type: "question",
+      message: "Mandrill is still working here.",
+      detail: "Closing the window stops it. What was finished stays, and a plan goes on where it stopped when you run it again.",
+      buttons: ["Keep working", "Stop and close"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (stay === 0) e.preventDefault();
+  });
+  window.on("closed", () => {
+    desk.close();
+    desks.delete(id);
+  });
+  void window.loadFile(PAGE);
+}
+
+const focused = (): Desk | undefined => desks.get(BrowserWindow.getFocusedWindow()?.webContents.id ?? -1);
+
+function menu(): Menu {
+  const mac = process.platform === "darwin";
+  const template: MenuItemConstructorOptions[] = [
+    ...(mac ? [{ role: "appMenu" } as const] : []),
+    {
+      label: "File",
+      submenu: [
+        { label: "New Conversation", accelerator: "CmdOrCtrl+N", click: () => { const d = focused(); if (d?.talk && !d.talk.working) d.talk.submit("/clear"); } },
+        { label: "Open Folder…", accelerator: "CmdOrCtrl+Shift+O", click: () => { const d = focused(); if (d) void openFolder(d).then((problem) => problem && dialog.showErrorBox("Mandrill could not open the folder", problem)); else newWindow(); } },
+        { label: "New Window", accelerator: "CmdOrCtrl+Shift+N", click: () => newWindow() },
+        { type: "separator" },
+        mac ? { role: "close" } : { role: "quit" },
+      ],
+    },
+    { role: "editMenu" },
+    { label: "View", submenu: [{ role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" }, ...(app.isPackaged ? [] : [{ role: "toggleDevTools" } as const])] },
+    { role: "windowMenu" },
+    { role: "help", submenu: [{ label: "Check for Updates…", click: () => void lookForUpdate() }] },
+  ];
+  return Menu.buildFromTemplate(template);
+}
+
+/** A folder named on the command line, as in: mandrill-desktop ~/code/app */
+const folderIn = (argv: string[], cwd: string): string | undefined =>
+  argv.slice(1).filter((a) => !a.startsWith("-")).map((a) => path.resolve(cwd, a)).find((a) => a !== app.getAppPath() && isFolder(a));
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance", (_, argv, cwd) => newWindow(folderIn(argv, cwd)));
+  app.on("window-all-closed", () => process.platform !== "darwin" && app.quit());
+  // Not awaited here: Electron is only ready once this module has run to its end.
+  void app.whenReady().then(async () => {
+    Object.assign(process.env, await shellEnv());
+    tellPath();
+    app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && newWindow());
+    session.defaultSession.setSpellCheckerEnabled(false); // else a dictionary is fetched from Google
+    session.defaultSession.setPermissionRequestHandler((_contents, _permission, allow) => allow(false));
+    Menu.setApplicationMenu(menu());
+    newWindow(folderIn(process.argv, process.cwd()));
+    void claude.get();
+    updates.start();
+  });
+}

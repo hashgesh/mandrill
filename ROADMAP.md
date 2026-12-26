@@ -111,6 +111,13 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    düğüme bölünüyordu (artık tek düğüm); Mandrill boş bir kadro taslağı gönderip ikinci kez çağrılmıştı (şema
    artık boş atamayı oturum içinde geri çevirir); plan yorum metnini dikte edince eksik kelime "major" oldu.
    *Beklemede (kullanıcı kararı, 2026-12-25):* ölçümler bu seviyede bırakıldı. Dönülürse: aynı 2 koşu (≈ $3-4).
+0. **Masaüstü uygulaması (2026-12-26): yazıldı, gerçek modelle ve macOS/Windows'ta denenmedi.** `desktop/`, Electron. Sohbet
+   mantığı TUI'den ayrıldı (`src/tui/conversation.ts`), ikisi de onu gösterir. Maskot kullanıcının klibinden kesildi: boştayken göz
+   kırpar, ajanlar çalışırken kafasını kaşır, iş bitince gülümser. Linux paketi üretildi ve `desktop/smoke.mjs` ile denendi (132 MB).
+   Claude'un programı pakette yok; uygulama ilk açılışta npm'den indirir ve hash'ini denetler (`desktop/src/claude.ts`). Kendini GitHub
+   Releases'tan günceller (Linux'ta uçtan uca denendi; depo herkese açılınca çalışır). İmza hazır, sertifika bekliyor: README, "Signing".
+   İmzasız macOS sürümü kendini değiştiremez, yalnız yeni sürümün sayfasını gösterir. *Sıradaki:* Desktop iş akışını çalıştırıp macOS ve
+   Windows kurulumlarını denemek.
 0. **Ajanlara terminal ve npm'den güncelleme (2026-12-26): yazıldı, gerçek modelle denenmedi.** Capuchin ve Macaque
    komut çalıştırabiliyor (`src/work/shell.ts`): gate'ler ve düz okumalar hemen, gerisi kullanıcıya sorularak
    (`work.shell`). Paket adı `mandrill-cli`; `mandrill update` yerel bir npm kaydıyla baştan sona denendi.

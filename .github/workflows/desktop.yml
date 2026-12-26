@@ -1,0 +1,133 @@
+name: Desktop
+
+# Tries the desktop app where it or the conversation it shows changes. When a push to main changes the version, makes
+# the installers and releases them; installed apps update themselves from there. Run by hand it makes the installers
+# and keeps them with the run. Signing: see README.md.
+on:
+  push:
+    branches: [main]
+    paths: [desktop/**, src/tui/**, package.json, .github/workflows/desktop.yml]
+  pull_request:
+    paths: [desktop/**, src/tui/**, .github/workflows/desktop.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: desktop-${{ github.ref }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          release=false
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            before= # nothing before the first push to a new repository
+            if [[ "$BEFORE" =~ [1-9a-f] ]]; then
+              git fetch --quiet --depth=1 origin "$BEFORE"
+              before=$(git show "$BEFORE:package.json" | node -p "JSON.parse(require('fs').readFileSync(0)).version")
+            fi
+            releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+            if [ "$version" != "$before" ] && ! grep -qxF "v$version" <<< "$releases"; then release=true; fi
+          fi
+          echo "$version, to release: $release"
+          printf 'version=%s\nrelease=%s\n' "$version" "$release" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run typecheck
+        working-directory: desktop
+      - run: xvfb-run -a npm test
+        working-directory: desktop
+
+  installer:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' || needs.check.outputs.release == 'true'
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      # Each system gets only its own credentials. One that is not set reads as empty, and the installer stays unsigned.
+      - if: runner.os == 'macOS'
+        working-directory: desktop
+        env:
+          CSC_LINK: ${{ secrets.MAC_CERTIFICATE }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_TEXT: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if [ -n "$APPLE_API_KEY_TEXT" ]; then
+            export APPLE_API_KEY="$RUNNER_TEMP/apple-api-key.p8"
+            (umask 077 && printf '%s\n' "$APPLE_API_KEY_TEXT" > "$APPLE_API_KEY")
+          fi
+          npm run dist
+      - if: runner.os == 'Windows'
+        working-directory: desktop
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGN_ENDPOINT: ${{ vars.AZURE_SIGN_ENDPOINT }}
+          AZURE_SIGN_ACCOUNT: ${{ vars.AZURE_SIGN_ACCOUNT }}
+          AZURE_SIGN_PROFILE: ${{ vars.AZURE_SIGN_PROFILE }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CERTIFICATE }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CERTIFICATE_PASSWORD }}
+          WIN_PUBLISHER_NAME: ${{ vars.WIN_PUBLISHER_NAME }}
+        run: npm run dist
+      - if: runner.os == 'Linux'
+        working-directory: desktop
+        run: npm run dist
+      # The .yml files tell installed apps what is new; a .blockmap lets them fetch only what changed.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mandrill-${{ matrix.os }}
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            desktop/release/*.exe
+            desktop/release/*.AppImage
+            desktop/release/*.blockmap
+            desktop/release/latest*.yml
+          if-no-files-found: error
+
+  # Alone with the right to release: no dependency's code runs here. Needs all three installers, or none is released.
+  release:
+    needs: [check, installer]
+    if: needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Mandrill $VERSION" --generate-notes release/*

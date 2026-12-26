@@ -1,0 +1,699 @@
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { AskOutput, Intent } from "../agents/bonobo.js";
+import { supportedModels } from "../agents/sdk.js";
+import { ASK_ENV, type PermissionMessage, type PermissionReply } from "../cli-ask.js";
+import { MODEL_ENV } from "../core/config.js";
+import { findRepoRoot, type MandrillPaths } from "../core/paths.js";
+import { updateNotice } from "../core/update.js";
+import { currentBranch } from "../graph/merge.js";
+import { renderPlanMarkdown } from "../graph/render.js";
+import type { Graph, GraphState } from "../graph/schema.js";
+import { summarize } from "../graph/troop.js";
+import type { PermissionAnswer, PermissionQuestion } from "../work/shell.js";
+import { agentsIn } from "./agents.js";
+import { COMMANDS, intentsFor, parseInput, talkOf, withAnswers, type AskedQuestion, type ModelChoice } from "./commands.js";
+import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, type PlanRow, type Snapshot } from "./data.js";
+import type { DoStep } from "./graph.js";
+import { panelRows, type PanelRow, type Tab } from "./panel.js";
+import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loadSettings, newSessionId, saveSettings, sessionsDir, type SessionEntry, type SessionInfo } from "./session.js";
+
+/**
+ * A conversation with Mandrill, without a screen: what was said, what is at work, what waits for an answer. The TUI and
+ * the desktop app both show one. It runs the CLI itself for all work, never a pipeline of its own.
+ */
+
+const TICK_MS = 1000;
+
+export type Entry = SessionEntry;
+
+export interface Busy {
+  label: string;
+  since: number;
+}
+
+/**
+ * Where an interactive conversation is: Silverback's questions being answered one by one (before a plan
+ * or a fast-do change), a plan under review, or a fast-do change that follow-ups keep changing.
+ */
+export type Planning =
+  | { stage: "answering"; for: "plan" | "do"; goal: string; questions: AskedQuestion[]; answers: string[]; round: number }
+  | { stage: "confirming"; goal: string }
+  | { stage: "approving"; draftId: string }
+  | { stage: "reviewing"; planId: string }
+  | { stage: "following"; task: string }
+  | { stage: "merging"; planId: string; into: string }
+  | null;
+
+/** The question waiting for an answer: Silverback's next one, whether to plan or write a plan, or whether to merge a finished one. */
+export const asking = (p: Planning): AskedQuestion | undefined =>
+  p?.stage === "answering"
+    ? p.questions[p.answers.length]
+    : p?.stage === "confirming"
+      ? { question: "Plan this?", options: ["yes, plan it", "no, stop"] }
+      : p?.stage === "approving"
+        ? { question: `Write plan ${p.draftId}?`, options: ["yes, write it", "no, keep it as a draft"] }
+        : p?.stage === "merging"
+          ? { question: `Merge mandrill/${p.planId} into ${p.into}?`, options: [`yes, merge it into ${p.into}`, "no, keep the branch for now"] }
+          : undefined;
+
+/** Interview rounds before planning: questions, then follow-ups the answers opened. */
+const INTERVIEW_ROUNDS = 3;
+const YES = /^\s*(y|yes|e|evet)\b/i;
+const NO = /^\s*(n|no|h|hay[ıi]r)\b/i;
+
+/** A progress line of mandrill run ("  [node] Capuchin is working…", "final review: …") or of mandrill do ("gate: npm test"). */
+export function parsePhase(line: string): { node: string | null; text: string } | null {
+  const node = /^\s*\[([^\]]+)\] (.+?)…?$/.exec(line);
+  if (node) return { node: node[1]!, text: node[2]! };
+  const plan = /^final review: (.+)$/.exec(line.trim());
+  if (plan) return { node: null, text: `final review: ${plan[1]}` };
+  const step = /^((?:Capuchin|Macaque) is .+?|gate: .+?|\w+ runs gate: .+?)…?$/.exec(line.trim());
+  return step ? { node: null, text: step[1]! } : null;
+}
+
+/** What a command does, in words, for its step in the conversation; null = it speaks for itself. */
+export function stepLabel(args: string[]): string | null {
+  const [command, ...rest] = args;
+  if (command === "ask") return null;
+  if (args.includes("--questions")) return command === "plan" ? "Work for a plan: seeing what to ask first" : "One change: seeing what to ask first";
+  if (command === "plan") return args.includes("--save") ? "Writing the plan" : args.includes("--revise") ? "Changing the plan" : "Planning";
+  if (command === "do") return args.includes("--allow-dirty") ? "Going on with the change" : "Making the change";
+  if (command === "review") return "Reviewing the uncommitted changes";
+  if (command === "describe") return "Describing the project";
+  if (command === "index") return "Summarizing the repository";
+  if (command === "run") return `Running plan ${rest.at(-1)}`;
+  if (command === "update") return "Updating Mandrill";
+  if (command === "merge") return `Merging plan ${rest.at(-1)}`;
+  return `mandrill ${args.join(" ")}`;
+}
+
+/** The plan on screen, for Bonobo: agents cannot read .mandrill/ themselves. */
+export function planFacts({ graph, state }: Pick<Snapshot, "graph" | "state">): string {
+  const first = (text: string) => text.split("\n")[0]!.slice(0, 200);
+  const review = state?.finalReview;
+  return [
+    `The plan on screen is ${graph.id}${state ? "" : " (not run yet)"}: ${first(graph.goal)}`,
+    ...graph.nodes.map((n) => {
+      const s = state?.nodes[n.id];
+      return `- ${n.id}: ${s ? `${s.status}${s.reason ? ` (${first(s.reason)})` : ""}, ` : ""}${first(n.goal)}${n.dependsOn.length ? ` (after ${n.dependsOn.join(", ")})` : ""}`;
+    }),
+    ...(review ? [`Final review: ${review.passed ? "passed" : "failed"}`] : []),
+  ].join("\n");
+}
+
+/** /help: what can be typed, then the keys of the screen it is typed in. */
+export const helpText = (keys: string[]): string =>
+  [
+    "Type what you want and press enter. Bonobo reads it and works out what it asks for: it answers questions from the code, and hands work on:",
+    "  one change      Capuchin makes it and the gates check it; keep typing to change it further",
+    "  a bigger goal   Silverback plans it as a graph with you, then the plan runs",
+    "  a look          Howler reviews the uncommitted changes",
+    "/do, /plan and /review say it yourself instead.",
+    "Planning is a conversation: Silverback asks what it needs, one question at a time, plans, then revises the plan as you say until you /run it.",
+    "Commands:",
+    ...COMMANDS.map((c) => `  /${`${c.name}${c.args ? ` ${c.args}` : ""}`.padEnd(18)}${c.description}`),
+    "  !<command>          run a shell command in the repository, e.g. !git status",
+    ...keys,
+  ].join("\n");
+
+export interface ConversationState {
+  model: string;
+  /** Every tool call and command, rather than a line for each agent. */
+  verbose: boolean;
+  /** For the /model list; undefined until read. */
+  models?: ModelChoice[];
+  busy: Busy | null;
+  snap: Snapshot | null;
+  /** What each running node is doing, from the run's own progress lines. */
+  phases: Record<string, string>;
+  /** Plan-wide progress, e.g. the final review. */
+  planPhase: string | null;
+  /** The agents the running command's output last named at work. */
+  crew: string[];
+  /** The graph rather than the conversation is what to look at. */
+  graphShown: boolean;
+  /** A fast-do change at work: its task and the steps so far. */
+  fastDo: { task: string; steps: DoStep[] } | null;
+  /** The plan shown; null follows the newest. */
+  pinned: string | null;
+  plans: PlanRow[];
+  session: string;
+  entries: Entry[];
+  planning: Planning;
+  /** A command an agent wants to run, waiting for the user's word. */
+  permit: { id: number; question: PermissionQuestion; since: number } | null;
+  /** A newer version than this one, when there is one. */
+  latest: string | null;
+  isRepo: boolean;
+}
+
+export interface ConversationOptions {
+  paths: MandrillPaths;
+  packageName: string;
+  version: string;
+  model: string;
+  /** How to start the CLI: the program and what comes before the CLI's own arguments. */
+  cli: { command: string; args: string[]; env?: NodeJS.ProcessEnv };
+  initialPlan?: string;
+  /** Continue the most recent session. */
+  continueLast?: boolean;
+  /** Installed another way than from npm: no notice of a new version there, and no /update. */
+  ownInstaller?: boolean;
+  /** What /help says; the TUI's keys are not the desktop app's. */
+  help: string;
+  onPanel: (tab: Tab) => void;
+  onQuit: () => void;
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const AT_WORK: Record<string, string> = { plan: "planning", review: "reviewing", index: "indexing", describe: "reading the project", do: "working" };
+/** The agent a command starts with, shown until its output names one. */
+const LEAD: Record<string, string> = { plan: "Silverback", review: "Howler", index: "Tarsier", describe: "Chimp", do: "Capuchin", ask: "Bonobo" };
+
+export class Conversation {
+  readonly dir: string;
+  readonly startedAt = Date.now();
+  readonly history: string[];
+  state: ConversationState;
+  private child: ChildProcess | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private listeners = new Set<() => void>();
+  private told = false;
+  /** Read when an "@" mention starts, and again after each command (it may have added files). */
+  private files: string[] | null = null;
+
+  constructor(readonly o: ConversationOptions) {
+    this.dir = sessionsDir(o.paths.root);
+    this.history = loadHistory(this.dir);
+    const settings = loadSettings(this.dir);
+    const last = o.continueLast ? listSessions(this.dir)[0] : undefined;
+    this.state = {
+      model: settings.model ?? o.model,
+      verbose: settings.verbose ?? false,
+      busy: null,
+      snap: null,
+      phases: {},
+      planPhase: null,
+      crew: [],
+      graphShown: false,
+      fastDo: null,
+      pinned: o.initialPlan ?? null,
+      plans: [],
+      session: last?.id ?? newSessionId(),
+      entries: last ? [...loadSession(this.dir, last.id), { kind: "info", text: `Continuing the conversation from ${new Date(last.updatedAt).toLocaleString()}.` }] : [],
+      planning: null,
+      permit: null,
+      latest: null,
+      isRepo: true,
+    };
+  }
+
+  /** Starts watching the folder; stop() ends it, and the work under way with it. */
+  start(): void {
+    this.tick();
+    this.timer = setInterval(() => this.tick(), TICK_MS);
+    if (!this.o.ownInstaller) void updateNotice(this.o.packageName, this.o.version).then((latest) => this.set({ latest }));
+  }
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.interrupt();
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  };
+
+  /** Listeners hear once of changes made together. */
+  private set(change: Partial<ConversationState>): void {
+    this.state = { ...this.state, ...change };
+    if (this.told) return;
+    this.told = true;
+    queueMicrotask(() => {
+      this.told = false;
+      for (const l of this.listeners) l();
+    });
+  }
+
+  private add(...e: Entry[]): void {
+    this.set({ entries: [...this.state.entries, ...e] });
+    try {
+      for (const entry of e) appendEntry(this.dir, this.state.session, entry);
+    } catch {
+      // The conversation goes on without being saved; nothing else depends on it.
+    }
+  }
+  private info = (text: string) => this.add({ kind: "info", text });
+  private bad = (text: string) => this.add({ kind: "bad", text });
+
+  /** Reads what the run writes. Sets state only on change, so an idle screen is not redrawn. */
+  private tick(): void {
+    const { paths } = this.o;
+    const change: Partial<ConversationState> = {};
+    const isRepo = findRepoRoot(paths.root) !== null; // !git init can change it
+    if (isRepo !== this.state.isRepo) change.isRepo = isRepo;
+    try {
+      const plans = loadPlans(paths);
+      if (!same(this.state.plans, plans)) change.plans = plans;
+      const id = this.state.pinned ?? plans[0]?.id ?? null;
+      const snap = id ? loadSnapshot(paths, id) : null;
+      if (!same(this.state.snap, snap)) change.snap = snap;
+    } catch {
+      // A plan being written or removed; the next tick reads it.
+    }
+    if (Object.keys(change).length) this.set(change);
+  }
+
+  /** The repository's files, for "@" mentions. */
+  mentionFiles = (): string[] => (this.files ??= repoFiles(this.o.paths.root));
+  sessions = (): SessionInfo[] => listSessions(this.dir);
+
+  /** The model list, once: asked of the Agent SDK, which costs nothing. */
+  async loadModels(): Promise<void> {
+    if (this.state.models) return;
+    try {
+      this.set({ models: await supportedModels(this.o.paths.root) });
+    } catch (err) {
+      this.set({ models: [] });
+      this.bad(`Could not read the models: ${(err as Error).message}. /model <id> still sets one.`);
+    }
+  }
+
+  panel(tab: Tab): PanelRow[] {
+    const { model, verbose, isRepo, session, entries, snap } = this.state;
+    return panelRows(tab, {
+      paths: this.o.paths,
+      version: this.o.version,
+      model,
+      picked: loadSettings(this.dir).model === model,
+      verbose,
+      isRepo,
+      session: { id: session, title: entries.find((e) => e.kind === "user")?.text ?? null, startedAt: this.startedAt },
+      snap,
+      now: Date.now(),
+    });
+  }
+
+  get working(): boolean {
+    return this.child !== null;
+  }
+  interrupt(): void {
+    this.child?.kill("SIGINT");
+  }
+
+  showGraph(on: boolean): void {
+    this.set({ graphShown: on });
+  }
+
+  /** Everything is kept either way, so switching also changes what is already on screen. */
+  setVerbose(verbose: boolean): void {
+    this.set({ verbose });
+    this.keep({ verbose });
+  }
+  private keep(change: { verbose?: boolean; model?: string }): void {
+    try {
+      saveSettings(this.dir, { ...loadSettings(this.dir), ...change });
+    } catch {
+      // Used for this session even if it cannot be kept.
+    }
+  }
+
+  /** The user's word on the command an agent wants to run. */
+  settlePermit(answer: PermissionAnswer): void {
+    const p = this.state.permit;
+    if (!p) return;
+    this.set({ permit: null });
+    this.child?.send?.({ type: "permission", id: p.id, answer } satisfies PermissionReply, () => {}); // it may be gone already
+    const command = p.question.command.split("\n")[0]!;
+    this.info(answer.allow ? `Allowed${answer.remember ? ` from now on (${p.question.rules!.join(", ")})` : ""}: ${command}` : `Not allowed: ${command}${answer.note ? `\nInstead: ${answer.note}` : ""}`);
+  }
+
+  /** Leaves what is being asked or followed up, when nothing runs. */
+  leave(): void {
+    const { planning } = this.state;
+    if (!planning) return;
+    this.set({ planning: null });
+    this.info(
+      planning.stage === "following"
+        ? 'Done with this change. Commit it when it is right: !git commit -am "…"'
+        : planning.stage === "merging"
+          ? `Kept mandrill/${planning.planId}. /merge merges it later.`
+          : planning.stage === "approving"
+            ? `Not written; the draft stays. mandrill plan --save ${planning.draftId} writes it later.`
+            : "Stopped. Anything made so far stays; describe a new goal or task.",
+    );
+  }
+
+  /** Runs a command and streams its output into the conversation; one at a time. `then` gets the exit code and stdout. */
+  private runProcess(p: {
+    /** null: no step of its own in the conversation. */
+    label: string | null;
+    busy: string;
+    command: string;
+    args: string[];
+    /** Mandrill's own command: it asks over the channel when an agent wants to run something. */
+    own?: boolean;
+    then?: (code: number | null, stdout: string) => void;
+    echoStdout?: boolean;
+    lead?: string[];
+    /** The command as verbose shows it. */
+    shown?: string;
+  }): void {
+    if (this.child) return this.info("Busy with the last command; esc interrupts it.");
+    const echo = p.echoStdout ?? true;
+    const run = p.busy === "run";
+    const started = Date.now();
+    if (p.label) this.add({ kind: "step", text: p.label, ...(p.shown ? { command: p.shown } : {}) });
+    this.set({ busy: { label: p.busy, since: started }, crew: p.lead ?? [], ...(run ? { graphShown: true } : {}) }); // a plan at work shows its graph
+    const proc = spawn(p.command, p.args, {
+      cwd: this.o.paths.root,
+      env: { ...process.env, NO_COLOR: "1", [MODEL_ENV]: this.state.model, ...(p.own ? { ...this.o.cli.env, [ASK_ENV]: "1" } : {}) },
+      stdio: ["pipe", "pipe", "pipe", ...(p.own ? (["ipc"] as const) : [])],
+    }) as ChildProcessWithoutNullStreams;
+    proc.on("message", (m: PermissionMessage) => {
+      if (m?.type === "permission") this.set({ permit: { id: m.id, question: m.question, since: Date.now() } });
+    });
+    this.child = proc;
+    let stdout = "";
+    for (const stream of [proc.stdout, proc.stderr]) {
+      let rest = "";
+      stream.setEncoding("utf8");
+      stream.on("data", (chunk: string) => {
+        if (stream === proc.stdout) stdout += chunk;
+        if (stream === proc.stdout && !echo) return;
+        const parts = (rest + chunk).split(/\r?\n/);
+        rest = parts.pop() ?? "";
+        for (const line of parts) this.progress(line, run);
+        const text = parts.filter((l, i) => l.trim() || (i > 0 && parts[i - 1]!.trim())).join("\n");
+        if (text.trim()) this.add({ kind: "out", text });
+      });
+      stream.on("end", () => rest.trim() && (stream !== proc.stdout || echo) && this.add({ kind: "out", text: rest }));
+    }
+    proc.on("close", (code, signal) => {
+      this.child = null;
+      this.files = null;
+      this.set({ permit: null, busy: null, crew: [], phases: {}, planPhase: null, ...(run ? { graphShown: false } : {}) }); // back to the conversation, where the result is
+      const took = duration(Date.now() - started);
+      if (code !== 0) this.bad(signal || code === 130 ? `interrupted after ${took}` : `exited with ${code} after ${took}`);
+      else if (p.label) this.add({ kind: "ok", text: `done in ${took}` });
+      p.then?.(code, stdout);
+    });
+    proc.on("error", (err) => this.bad(err.message));
+  }
+
+  /** Who is at work and on what, from a line of a command's output. */
+  private progress(line: string, run: boolean): void {
+    // A plan run's nodes work in parallel; who is at work there comes from each node's phase.
+    const named = run ? null : agentsIn(line);
+    if (named) this.set({ crew: named });
+    const ph = parsePhase(line);
+    if (ph?.node) this.set({ phases: { ...this.state.phases, [ph.node]: ph.text } });
+    else if (ph) {
+      const { fastDo } = this.state;
+      // A gate Capuchin runs while it works is part of its step, not a step of its own.
+      const step = fastDo && !/ runs gate: /.test(ph.text) && fastDo.steps.at(-1)?.text !== ph.text;
+      this.set({ planPhase: ph.text, ...(step ? { fastDo: { ...fastDo, steps: [...fastDo.steps, { text: ph.text, at: Date.now() }] } } : {}) });
+    }
+  }
+
+  private runCli(args: string[], then?: (code: number | null, stdout: string) => void, echoStdout = true): void {
+    const [name] = args as [string];
+    this.runProcess({
+      label: stepLabel(args),
+      busy: args.includes("--questions") ? "seeing what to ask" : args.includes("--save") ? "writing the plan" : name === "ask" ? "reading your message" : (AT_WORK[name] ?? name),
+      command: this.o.cli.command,
+      args: [...this.o.cli.args, ...args],
+      own: true,
+      then,
+      echoStdout,
+      lead: args.includes("--questions") ? ["Silverback"] : args.includes("--save") || !LEAD[name] ? [] : [LEAD[name]!],
+      shown: ["mandrill", ...args].map((a) => (/^[\w./=-]+$/.test(a) ? a : JSON.stringify(a))).join(" "),
+    });
+  }
+
+  // Interactive planning: questions in rounds, a brief to approve, a reviewed draft to write, then revisions until /run.
+  private reviewPlan = (id: string) => (code: number | null) => {
+    if (code !== 0) return;
+    this.set({ pinned: null, planning: { stage: "reviewing", planId: id }, graphShown: true });
+    this.info("Review the plan (ctrl+g switches between its graph and this conversation). Say what to change and Silverback revises it, or run it.");
+  };
+  /** A draft from mandrill plan --json: shown in full, with the reviewers' verdict, then offered for writing. */
+  private offerDraft = (code: number | null, stdout: string) => {
+    let graph: Graph | undefined;
+    try {
+      graph = code === 0 ? (JSON.parse(stdout) as Graph) : undefined;
+    } catch {
+      // Not a plan; the error is already in the conversation.
+    }
+    if (!graph) return this.set({ planning: null });
+    this.add({ kind: "answer", text: renderPlanMarkdown(graph) });
+    const verdict = !graph.review
+      ? "The plan was not reviewed."
+      : graph.review.approved
+        ? `Orangutan and Baboon approved the plan (${graph.review.rounds} round(s)).`
+        : `Orangutan and Baboon did not approve it after ${graph.review.rounds} round(s); their last findings are under Plan review.`;
+    this.set({ planning: { stage: "approving", draftId: graph.id } });
+    this.add({ kind: "ask", text: `${verdict} Write it as plan ${graph.id}?` });
+  };
+  /** fast-do: one change; afterwards follow-ups keep changing it (its result is uncommitted, so --allow-dirty). */
+  private doTask(task: string, followUp = false): void {
+    if (!this.child) this.set({ fastDo: { task, steps: [] }, graphShown: true }); // its steps show as a graph while it works
+    this.runCli(["do", ...(followUp ? ["--allow-dirty"] : []), "--", task], (code) => {
+      this.set({ fastDo: null, graphShown: false });
+      if (code !== 0 && code !== 1) return this.set({ planning: null }); // 1: a gate failed, the change is still there to follow up
+      this.set({ planning: { stage: "following", task } });
+      this.info("The change is in your working tree, uncommitted (!git diff shows it). Say what to change next, or start something else.");
+    });
+  }
+  /** After a run: a finished plan whose final review did not fail is offered for merging into the branch checked out. */
+  private offerMerge(planId: string): void {
+    const { paths } = this.o;
+    let state: GraphState | null;
+    try {
+      state = loadSnapshot(paths, planId).state;
+    } catch {
+      return;
+    }
+    if (!state || !summarize(state).done || state.finalReview?.passed === false) return;
+    const into = currentBranch(paths.root);
+    if (!into || into === `mandrill/${planId}`) return this.info(`The plan is done. Check out the branch to merge it into, then /merge ${planId}.`);
+    this.set({ planning: { stage: "merging", planId, into } });
+    this.add({ kind: "ask", text: `The plan is done and checked. Merge mandrill/${planId} into ${into}?` });
+  }
+  private ask(q: AskedQuestion, n: number, of: number): void {
+    this.add({ kind: "ask", text: `Silverback asks (${n}/${of}): ${q.question}` });
+  }
+  /** First Silverback's questions, one at a time; then the plan or the change. */
+  private startInterview(work: "plan" | "do", goal: string, round = 1): void {
+    this.runCli(
+      [work, "--questions", "--json", "--", goal],
+      (code, stdout) => {
+        if (code !== 0) return this.set({ planning: null });
+        let interview: { questions?: AskedQuestion[]; brief?: string } = {};
+        try {
+          interview = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}") as typeof interview;
+        } catch {
+          // No questions to show; go straight on.
+        }
+        const questions = interview.questions ?? [];
+        if (!questions.length) return work === "plan" ? this.confirmPlan(goal, interview.brief ?? "") : this.doTask(goal);
+        this.set({ planning: { stage: "answering", for: work, goal, questions, answers: [], round } });
+        this.ask(questions[0]!, 1, questions.length);
+      },
+      false,
+    );
+  }
+  /** Silverback's brief (what it understood and will plan); the plan is made only once the user agrees. */
+  private confirmPlan(goal: string, brief: string): void {
+    this.set({ planning: { stage: "confirming", goal } });
+    this.add({ kind: "ask", text: brief ? `Silverback's brief:\n${brief}\n\nPlan this?` : "Plan this?" });
+  }
+  private answer(p: Extract<Planning, { stage: "answering" }>, text: string): void {
+    const answers = [...p.answers, text];
+    const next = p.questions[answers.length];
+    if (next) {
+      this.set({ planning: { ...p, answers } });
+      return this.ask(next, answers.length + 1, p.questions.length);
+    }
+    this.set({ planning: null });
+    const task = withAnswers(p.goal, p.questions, answers);
+    if (p.for === "do") return this.doTask(task);
+    // The answers may open follow-ups; after the last round Silverback plans with what it has.
+    if (p.round < INTERVIEW_ROUNDS) this.startInterview("plan", task, p.round + 1);
+    else this.confirmPlan(task, "");
+  }
+  private revisePlan(id: string, change: string): void {
+    this.runCli(["plan", "--revise", id, "--json", "--", change], this.offerDraft, false);
+  }
+  private runPlanNow(args: string[]): void {
+    this.set({ planning: null }); // planning is over; the screen shows the run
+    this.runCli(args, () => this.offerMerge(args.at(-1)!));
+  }
+
+  /** Plain text: Bonobo answers it, or says what it asks for and code starts that. */
+  private askBonobo(text: string): void {
+    const { planning, snap, entries } = this.state;
+    const intents = intentsFor({ stage: planning?.stage, state: snap?.state, hasPlan: !!snap });
+    const situation = [
+      snap && planFacts(snap),
+      planning?.stage === "reviewing" && "The user is reviewing that plan before it runs.",
+      planning?.stage === "following" && `A change was just made and is uncommitted: ${planning.task.split("\n")[0]}`,
+    ].filter(Boolean).join("\n");
+    const talk = talkOf(entries);
+    this.runCli(
+      ["ask", "--json", `--intents=${intents.join(",")}`, ...(situation ? [`--situation=${situation}`] : []), ...(talk ? [`--conversation=${talk}`] : []), "--", text],
+      (code, stdout) => {
+        if (code !== 0) return;
+        let said: AskOutput | undefined;
+        try {
+          said = JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as AskOutput;
+        } catch {
+          // Handled with an intent that was not offered.
+        }
+        if (!said || !intents.includes(said.intent)) return this.bad("Could not tell what that asks for. /do, /plan or /review say it directly.");
+        // The user's own words go on; what they point back to is added, never put in their place.
+        this.startWork(said.intent, said.context ? `${text}\n\nWhat this refers to, from the conversation: ${said.context}` : text, said.answer, { planning, snap });
+      },
+      false,
+    );
+  }
+  /** `on`: the plan and the stage Bonobo was told of, which its pick is about. */
+  private startWork(intent: Intent, task: string, reply: string, on: Pick<ConversationState, "planning" | "snap">): void {
+    const { planning, snap } = on;
+    switch (intent) {
+      case "answer":
+        return this.add({ kind: "answer", text: reply });
+      case "review":
+        return this.runCli(["review", `--goal=${task}`]);
+      case "run":
+        return this.runPlanNow(["run", "--yes", snap!.graph.id]);
+      case "merge":
+        return this.offerMerge(snap!.graph.id);
+      case "revise":
+        return planning?.stage === "reviewing" ? this.revisePlan(planning.planId, task) : undefined;
+      case "continue":
+        return planning?.stage === "following" ? this.doTask(`${planning.task}\n\nThen, after looking at the result, the user asked: ${task}`, true) : undefined;
+      case "plan":
+      case "do":
+        this.set({ planning: null, ...(intent === "plan" ? { pinned: null } : {}) });
+        return this.startInterview(intent, task);
+    }
+  }
+
+  /** What was typed: an answer to what is asked, a /command, a !shell line, or something for Bonobo. */
+  submit(text: string): void {
+    if (!text.trim()) return;
+    if (this.history.at(-1) !== text) {
+      this.history.push(text);
+      try {
+        appendHistory(this.dir, text);
+      } catch {
+        // History is a convenience; a write error must not stop the command.
+      }
+    }
+    const action = parseInput(text, this.state.snap?.graph.id ?? null);
+    if (!action) return;
+    if (action.kind === "panel") return this.o.onPanel(action.tab); // looked at and closed; nothing for the conversation
+    const shell = action.kind === "shell";
+    this.add({ kind: "user", text: shell ? text.trim().slice(1).trim() : text, ...(shell ? { shell } : {}) });
+    this.set({ graphShown: false }); // what follows is said in the conversation; work that has a graph shows it again
+    const { planning } = this.state;
+    // Plain text answers what is being asked; anything else goes to Bonobo.
+    if (planning && !text.startsWith("/") && !shell && this.reply(planning, text)) return;
+    switch (action.kind) {
+      case "ask":
+        return this.askBonobo(action.text);
+      case "shell":
+        return this.runProcess({ label: action.command, busy: "shell", command: process.env.SHELL || "/bin/sh", args: ["-c", action.command] });
+      case "cli": {
+        const [name, arg] = action.args as [string, string];
+        if (name === "plan" || name === "do") {
+          this.set({ planning: null, ...(name === "plan" ? { pinned: null } : {}) });
+          return this.startInterview(name, arg);
+        }
+        if (name === "run") return this.runPlanNow(action.args);
+        if (name === "describe") return this.runCli(action.args, (code, stdout) => code === 0 && this.add({ kind: "answer", text: stdout.trim() }), false);
+        if (name === "update" && this.o.ownInstaller) return this.info("This copy came with its own installer; install the newer version over it.");
+        return this.runCli(action.args);
+      }
+      case "quit":
+        return this.o.onQuit();
+      case "clear":
+        // A new session; the old one stays on disk for /resume.
+        return this.set({ session: newSessionId(), entries: [], planning: null });
+      case "resume": {
+        const found = this.sessions().find((s) => s.id.startsWith(action.target));
+        if (!found) return this.bad(`No conversation ${action.target}; type /resume and a space to see them.`);
+        return this.set({ session: found.id, entries: [...loadSession(this.dir, found.id), { kind: "info", text: `Resumed "${found.title}".` }] });
+      }
+      case "model": {
+        if (!action.target) return this.info(`Model: ${this.state.model}. Type /model and a space to pick another.`);
+        this.set({ model: action.target });
+        this.keep({ model: action.target });
+        return this.info(`Model: ${action.target}, for every agent from the next command on (a model set per agent in .mandrill/config.json still wins).`);
+      }
+      case "verbose": {
+        const on = action.on ?? !this.state.verbose;
+        this.setVerbose(on);
+        return this.info(on ? "Verbose on: every tool call and the commands behind the steps are shown." : "Verbose off: a line for each agent.");
+      }
+      case "help":
+        return this.info(this.o.help);
+      case "follow":
+        this.pin(null);
+        return this.info("Showing the newest plan.");
+      case "plans": {
+        const all = loadPlans(this.o.paths);
+        return this.info(all.length ? all.map((p, i) => `${String(i + 1).padStart(3)}  ${planMark(p)} ${planTime(p.createdAt)}  ${`${p.passed}/${p.nodes}`.padEnd(5)} ${p.id}  ${p.goal.split("\n")[0]}`).join("\n") : "No plans yet.");
+      }
+      case "open": {
+        const all = loadPlans(this.o.paths);
+        const n = Number(action.target);
+        const found = Number.isInteger(n) && n >= 1 ? all[n - 1] : all.find((p) => p.id.startsWith(action.target));
+        if (!found) return this.bad(`No plan ${action.target}; see /plans.`);
+        this.pin(found.id);
+        this.showGraph(true);
+        return this.info(`Showing plan ${found.id}: ${found.goal.split("\n")[0]}. /follow shows the newest again.`);
+      }
+      case "error":
+        return this.bad(action.message);
+    }
+  }
+
+  /** Shows a plan, or the newest one with null. */
+  pin(id: string | null): void {
+    this.set({ pinned: id });
+    this.tick();
+  }
+
+  /** Whether the text answered what is being asked. */
+  private reply(planning: NonNullable<Planning>, text: string): boolean {
+    switch (planning.stage) {
+      case "answering":
+        this.answer(planning, text);
+        return true;
+      case "confirming":
+        this.set({ planning: null });
+        if (YES.test(text)) this.runCli(["plan", "--json", "--", planning.goal], this.offerDraft, false);
+        else if (NO.test(text)) this.info("Stopped; nothing was planned.");
+        // A correction to the brief: Silverback takes it in, may ask once more, and briefs again.
+        else this.startInterview("plan", `${planning.goal}\n\nThe user added, after reading Silverback's brief: ${text.trim()}`, INTERVIEW_ROUNDS);
+        return true;
+      case "approving":
+        this.set({ planning: null });
+        if (YES.test(text)) this.runCli(["plan", "--save", planning.draftId], this.reviewPlan(planning.draftId));
+        else if (NO.test(text)) this.info(`Not written; the draft stays. mandrill plan --save ${planning.draftId} writes it later.`);
+        else this.revisePlan(planning.draftId, text.trim());
+        return true;
+      case "merging":
+        this.set({ planning: null });
+        if (YES.test(text)) this.runCli(["merge", planning.planId]);
+        else this.info(`Kept mandrill/${planning.planId}. /merge merges it later.`);
+        return true;
+      default:
+        return false;
+    }
+  }
+}
