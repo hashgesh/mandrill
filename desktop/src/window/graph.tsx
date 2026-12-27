@@ -53,7 +53,7 @@ function curve(points: { x: number; y: number }[]): string {
   return d;
 }
 
-export function PlanView({ project, waiting, now, onRun, onClose }: { project: Project; waiting: boolean; now: number; onRun: (id: string) => void; onClose: () => void }) {
+export function PlanView({ project, waiting, now, onRun, onChanges, onMerge, onClose }: { project: Project; waiting: boolean; now: number; onRun: (id: string) => void; onChanges: (id: string) => void; onMerge: (id: string) => void; onClose: () => void }) {
   const { graph, state, steps, workers, open } = project.graph!;
   const [picked, setPicked] = useState<string | null>(null);
   const room = useRef<HTMLDivElement>(null);
@@ -95,6 +95,8 @@ export function PlanView({ project, waiting, now, onRun, onClose }: { project: P
           </p>
         </div>
         {!steps && !project.busy && !finished && <button className="primary" disabled={waiting} onClick={() => onRun(graph.id)}>{state ? "Continue run" : "Run plan"}</button>}
+        {!steps && project.branch && <button onClick={() => onChanges(graph.id)}>Changes</button>}
+        {!steps && project.branch?.into && <button className="primary" onClick={() => onMerge(graph.id)}>Merge into {project.branch.into}</button>}
         <button className="icon" onClick={onClose} aria-label="Hide the plan" title="Hide the plan (ctrl+g)">
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9m0-9l-9 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
         </button>

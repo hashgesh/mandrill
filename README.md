@@ -42,7 +42,8 @@ npx mandrill agents               # the agent roster
 ### Desktop app
 
 The same conversation in a window: plans as a live graph beside it, commands agents want to run as a question with
-buttons, earlier conversations in the sidebar. It shares conversations, settings and plans with the TUI, and needs git and the same
+buttons, earlier conversations in the sidebar. What changed is shown file by file and can be committed there; a finished plan has
+buttons for its changes and its merge. While its window is in the background it notifies you when an agent asks or the work ends. Files dropped on it are mentioned. It shares conversations, settings and plans with the TUI, and needs git and the same
 credentials. From source:
 
 ```bash

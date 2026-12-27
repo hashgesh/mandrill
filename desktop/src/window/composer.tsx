@@ -8,7 +8,7 @@ const { mandrill } = window;
 const free = (t: string) => /^[!/]/.test(t.trim()) && !/^\/(?:run|plan|do|review|describe|index)\b/.test(t.trim());
 
 /** Where the user types: a message, a /command with its menu, an @file, a !shell line. */
-export function Composer({ project, waiting, text, setText }: { project: Project; waiting: boolean; text: string; setText: (t: string) => void }) {
+export function Composer({ project, waiting, text, setText, onChanges }: { project: Project; waiting: boolean; text: string; setText: (t: string) => void; /** Shows what was just changed, when it is not shown already. */ onChanges: (() => void) | null }) {
   const box = useRef<HTMLTextAreaElement>(null);
   const [menu, setMenu] = useState<{ for: string; items: MenuItem[] }>({ for: "", items: [] });
   const [at, setAt] = useState(0);
@@ -101,6 +101,9 @@ export function Composer({ project, waiting, text, setText }: { project: Project
         <div className="options">
           {asking.options.map((o, i) => <button key={o} className={i ? "" : "primary"} onClick={() => send(o)}>{o[0]!.toUpperCase() + o.slice(1)}</button>)}
         </div>
+      )}
+      {!asking && !text && stage === "following" && !project.busy && onChanges && (
+        <div className="options"><button onClick={onChanges}>See the changes</button></div>
       )}
       <div className="box" data-shell={text.startsWith("!") || undefined}>
         <textarea ref={box} rows={1} value={text} placeholder={hint} aria-label="Message" spellCheck={false} onChange={(e) => { recall.current = null; setText(e.target.value); }} onKeyDown={onKeyDown} />

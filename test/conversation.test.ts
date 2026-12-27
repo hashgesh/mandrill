@@ -124,6 +124,7 @@ describe("Conversation", () => {
     expect(talk.state.session).not.toBe(first);
     talk.submit(`/resume ${first}`);
     expect(talk.state.entries.map((e) => e.text).slice(0, 2)).toEqual(["/help", "HELP"]);
+    expect(talk.sessions().map((s) => s.title)).toEqual(["/help"]); // going back leaves no conversation of its own behind
     talk.submit("/usage");
     expect(panels).toEqual(["Usage"]);
     talk.submit("/update");

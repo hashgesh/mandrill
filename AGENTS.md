@@ -41,7 +41,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   also holds plan validation, the deterministic Troop scheduler, and git worktree/merge.
 - `src/tui/` — `conversation.ts` holds a conversation without a screen (it runs the CLI itself, never a pipeline of its own); the Ink app draws it (`graph.ts` draws plans, `theme.ts` holds the colours); `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
   (zod), paths, init. Build output and `bench/results/` are gitignored.
-- `desktop/` — Electron app over the same `Conversation`. `src/main.ts` holds it, `src/window/` only draws what it is sent; `src/shared.ts` is all
+- `desktop/` — Electron app over the same `Conversation`. `src/main.ts` holds it, `src/window/` only draws what it is sent, `src/changes.ts` reads and commits changes with git; `src/shared.ts` is all
   that passes between them. `build.mjs` puts the app and the packed CLI together in `desktop/app/`. The window's code may import from `src/tui/` only files free of Node.
 - Defaults live in the zod schema in `src/core/config.ts`; `.mandrill/config.json` is
   this repo's own snapshot, not the definition. `mandrill init` writes schema defaults.

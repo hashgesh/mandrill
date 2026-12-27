@@ -15,6 +15,8 @@ export interface Project extends Pick<ConversationState, "model" | "verbose" | "
   sessions: SessionInfo[];
   /** The plan shown, or the steps of the change under way. */
   graph: (Snapshot & { steps: boolean; workers: Record<string, string> }) | null;
+  /** The shown plan's branch while there is one, and where it can be merged now: null when it cannot. */
+  branch: { into: string | null } | null;
   /** What waits for an answer in the conversation. */
   asking: AskedQuestion | null;
   /** What plain text goes on with: a plan under review, a change just made. */
@@ -25,6 +27,24 @@ export interface Project extends Pick<ConversationState, "model" | "verbose" | "
 export interface Said {
   from: number;
   entries: Entry[];
+}
+
+export interface ChangedFile {
+  path: string;
+  /** Its name before, when it was renamed. */
+  from?: string;
+  status: "added" | "changed" | "deleted" | "renamed";
+  added: number;
+  removed: number;
+  /** Its hunks as git writes them; null for what is not text, or too long to show. */
+  patch: string | null;
+  /** Lines of the patch left out at its end. */
+  more: number;
+}
+export interface Changes {
+  files: ChangedFile[];
+  /** Files left out of the list. */
+  hidden: number;
 }
 
 /** A newer version: "install" is downloaded and waits for a restart, "page" is only there to be fetched by hand. */
@@ -57,6 +77,17 @@ export interface Bridge {
   loadModels(): Promise<void>;
   menu(text: string): Promise<MenuItem[]>;
   history(): Promise<string[]>;
+  /** How many files have uncommitted changes. */
+  changed(): Promise<number>;
+  /** The uncommitted changes, or with a plan's id what its branch adds. */
+  changes(plan?: string): Promise<Changes>;
+  /** Commits these of the changed files; the commit's short name. */
+  commit(what: { message: string; files: string[] }): Promise<string>;
+  copy(text: string): Promise<void>;
+  /** The files dropped on the window, as the project's own paths; those outside it are left out. */
+  dropped(files: File[]): Promise<string[]>;
+  /** Opens the first folder among what was dropped. */
+  openDropped(files: File[]): Promise<string | null>;
   /** Restarts into the newer version, or shows where it is. */
   update(): Promise<void>;
   panel(tab: Tab): Promise<PanelRow[]>;

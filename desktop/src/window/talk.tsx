@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { agentsIn, AGENTS } from "../../../src/tui/agents.js";
@@ -8,11 +8,27 @@ import { Agent } from "./graph.js";
 
 /** The conversation: what was said reads as text, what agents did as a quiet log between. */
 
+/** Copies `text()`, and says so for a moment. */
+function Copy({ text }: { text: () => string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return <button className="copy" onClick={() => void window.mandrill.copy(text()).then(() => setCopied(true))}>{copied ? "Copied" : "Copy"}</button>;
+}
+
+function Code({ children }: { children?: React.ReactNode }) {
+  const pre = useRef<HTMLPreElement>(null);
+  return <div className="code"><pre ref={pre}>{children}</pre><Copy text={() => pre.current!.innerText.replace(/\n$/, "")} /></div>;
+}
+
 /** Links open in the browser; images would be fetched from anywhere, so only their text is shown. */
 const Prose = ({ text }: { text: string }) => (
   <Markdown
     remarkPlugins={[remarkGfm]}
-    components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>, img: ({ alt }) => <em>{alt}</em>, table: ({ children }) => <div className="table"><table>{children}</table></div> }}
+    components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>, pre: ({ children }) => <Code>{children}</Code>, img: ({ alt }) => <em>{alt}</em>, table: ({ children }) => <div className="table"><table>{children}</table></div> }}
   >
     {text}
   </Markdown>
@@ -35,7 +51,7 @@ const One = memo(function One({ entry: e, verbose }: { entry: Entry; verbose: bo
     case "user":
       return <div className="said user" data-shell={e.shell || undefined}>{e.text}</div>;
     case "answer":
-      return <div className="said answer"><Prose text={e.text} /></div>;
+      return <div className="said answer"><Prose text={e.text} /><Copy text={() => e.text} /></div>;
     case "ask":
       return <div className="said ask"><Prose text={e.text.replace(/^(Silverback asks \(\d+\/\d+\)): /, "**$1**\n\n")} /></div>;
     case "step":
