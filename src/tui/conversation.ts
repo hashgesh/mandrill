@@ -596,6 +596,13 @@ export class Conversation {
     const action = parseInput(text, this.state.snap?.graph.id ?? null);
     if (!action) return;
     if (action.kind === "panel") return this.o.onPanel(action.tab); // looked at and closed; nothing for the conversation
+    if (action.kind === "clear") return this.set({ session: newSessionId(), entries: [], planning: null }); // the old one stays on disk for /resume
+    if (action.kind === "resume") {
+      // Typed in the conversation being left, so it is not part of either.
+      const found = this.sessions().find((s) => s.id.startsWith(action.target));
+      if (!found) return this.bad(`No conversation ${action.target}; type /resume and a space to see them.`);
+      return this.set({ session: found.id, planning: null, entries: [...loadSession(this.dir, found.id), { kind: "info", text: `Resumed "${found.title}".` }] });
+    }
     const shell = action.kind === "shell";
     this.add({ kind: "user", text: shell ? text.trim().slice(1).trim() : text, ...(shell ? { shell } : {}) });
     this.set({ graphShown: false }); // what follows is said in the conversation; work that has a graph shows it again
@@ -614,20 +621,13 @@ export class Conversation {
           return this.startInterview(name, arg);
         }
         if (name === "run") return this.runPlanNow(action.args);
+        if (name === "merge" && planning?.stage === "merging") this.set({ planning: null }); // that was the answer
         if (name === "describe") return this.runCli(action.args, (code, stdout) => code === 0 && this.add({ kind: "answer", text: stdout.trim() }), false);
         if (name === "update" && this.o.ownInstaller) return this.info("This copy came with its own installer; install the newer version over it.");
         return this.runCli(action.args);
       }
       case "quit":
         return this.o.onQuit();
-      case "clear":
-        // A new session; the old one stays on disk for /resume.
-        return this.set({ session: newSessionId(), entries: [], planning: null });
-      case "resume": {
-        const found = this.sessions().find((s) => s.id.startsWith(action.target));
-        if (!found) return this.bad(`No conversation ${action.target}; type /resume and a space to see them.`);
-        return this.set({ session: found.id, entries: [...loadSession(this.dir, found.id), { kind: "info", text: `Resumed "${found.title}".` }] });
-      }
       case "model": {
         if (!action.target) return this.info(`Model: ${this.state.model}. Type /model and a space to pick another.`);
         this.set({ model: action.target });

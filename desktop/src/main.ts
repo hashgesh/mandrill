@@ -2,10 +2,14 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, session, shell, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, session, shell, type MenuItemConstructorOptions } from "electron";
 import updater from "electron-updater";
 import { loadConfig } from "mandrill-cli/dist/core/config.js";
 import { findRepoRoot, mandrillPaths } from "mandrill-cli/dist/core/paths.js";
+import { branchExists } from "mandrill-cli/dist/graph/git.js";
+import { loadState } from "mandrill-cli/dist/graph/store.js";
+import { currentBranch } from "mandrill-cli/dist/graph/merge.js";
+import { summarize } from "mandrill-cli/dist/graph/troop.js";
 import { agentFor } from "mandrill-cli/dist/graph/crew.js";
 import { menuItems } from "mandrill-cli/dist/tui/commands.js";
 import { asking, Conversation, helpText } from "mandrill-cli/dist/tui/conversation.js";
@@ -13,8 +17,10 @@ import { doSnapshot } from "mandrill-cli/dist/tui/graph.js";
 import { TABS, type Tab } from "mandrill-cli/dist/tui/panel.js";
 import type { SessionInfo } from "mandrill-cli/dist/tui/session.js";
 import { CLAUDE_ENV } from "mandrill-cli/dist/agents/sdk.js";
+import { changesIn, commit, countChanges } from "./changes.js";
 import { ClaudeProgram, type ClaudePackage } from "./claude.js";
 import { shellEnv } from "./env.js";
+import { noticeFor } from "./notice.js";
 import type { Entry, PermissionAnswer, Project, Said } from "./shared.js";
 import { Updates } from "./update.js";
 
@@ -26,7 +32,7 @@ const { name: packageName, version } = load("mandrill-cli/package.json") as { na
 const PAGE = path.join(import.meta.dirname, "window", "index.html");
 
 const HELP = helpText([
-  "Keys: enter sends, shift+enter starts a new line · ↑↓ history · ctrl+g plan · ctrl+o more or less detail · esc interrupts",
+  "Keys: enter sends, shift+enter starts a new line · ↑↓ history · ctrl+g plan · ctrl+d changes · ctrl+o more or less detail · esc interrupts",
 ]);
 
 /** How long changes gather before a window is told. */
@@ -40,6 +46,8 @@ class Desk {
   private sessions: SessionInfo[] = [];
   private telling: NodeJS.Timeout | null = null;
   private off = () => {};
+  private before: Project | null = null;
+  private notice: Notification | null = null;
 
   constructor(readonly window: BrowserWindow) {}
 
@@ -73,10 +81,45 @@ class Desk {
     this.telling = null;
     this.talk?.stop();
     this.talk = null;
+    this.before = null;
   }
 
   send(channel: string, value: unknown): void {
     if (!this.window.isDestroyed()) this.window.webContents.send(channel, value);
+  }
+
+  /** Says outside the window what waits for its user, when they are looking elsewhere. */
+  private notify(project: Project, last: Entry | undefined): void {
+    const said = noticeFor(this.before, project, last?.kind === "bad", Date.now());
+    this.before = project;
+    if (!said || this.window.isDestroyed() || this.window.isFocused()) return;
+    this.window.flashFrame(true);
+    if (!Notification.isSupported()) return;
+    this.notice?.close();
+    this.notice = new Notification({ title: said.title, body: said.body, silent: false }); // held on to, or its click is lost
+    this.notice.on("click", () => {
+      if (this.window.isDestroyed()) return;
+      if (this.window.isMinimized()) this.window.restore();
+      this.window.show();
+      this.window.focus();
+    });
+    this.notice.show();
+  }
+  /** The user is here: nothing is left to say outside. */
+  seen(): void {
+    this.window.flashFrame(false);
+    this.notice?.close();
+    this.notice = null;
+  }
+
+  /** The shown plan's branch, and what it can be merged into: a finished plan, when nothing runs. */
+  private branch(): Project["branch"] {
+    const { snap, busy, isRepo } = this.talk!.state;
+    const { root } = this.talk!.o.paths;
+    if (!isRepo || !snap?.state || busy || !branchExists(root, `mandrill/${snap.graph.id}`)) return null;
+    const done = summarize(snap.state).done && snap.state.finalReview?.passed !== false;
+    const into = done ? currentBranch(root) : null;
+    return { into: into === `mandrill/${snap.graph.id}` ? null : into };
   }
 
   /** Tells the window what is new; `all` after it was loaded or given another folder. */
@@ -93,7 +136,7 @@ class Desk {
     this.session = id;
     const shown = fastDo?.steps.length && busy ? { ...doSnapshot(fastDo.task, fastDo.steps), steps: true } : snap && { ...snap, steps: false };
     const { root } = this.talk.o.paths;
-    this.send("project", {
+    const project: Project = {
       root,
       name: path.basename(root) || root,
       model: s.model,
@@ -110,9 +153,12 @@ class Desk {
       plans: s.plans,
       sessions: this.sessions,
       graph: shown && { ...shown, workers: Object.fromEntries(shown.graph.nodes.map((n) => [n.id, agentFor(shown.graph, n.id)?.name ?? ""])) },
+      branch: this.branch(),
       asking: asking(planning) ?? null,
       stage: planning?.stage === "reviewing" || planning?.stage === "following" ? planning.stage : null,
-    } satisfies Project);
+    };
+    this.send("project", project);
+    this.notify(project, entries.findLast((e) => e.kind === "bad" || e.kind === "ok" || e.kind === "answer"));
   }
 }
 
@@ -219,6 +265,25 @@ const tab = (v: unknown): Tab => {
   return t;
 };
 
+const inside = (root: string, file: string): string | null => {
+  const rel = path.relative(root, file);
+  return rel && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== ".." ? rel.split(path.sep).join("/") : null;
+};
+const texts = (v: unknown): string[] => {
+  if (!Array.isArray(v)) throw new Error("expected a list");
+  return v.map(text);
+};
+async function commitChanges(desk: Desk, value: unknown): Promise<string> {
+  const { message, files } = (value ?? {}) as { message?: unknown; files?: unknown };
+  if (!desk.talk) throw new Error("no folder is open");
+  if (desk.talk.working) throw new Error("Mandrill is at work; commit when it is done.");
+  const { root } = desk.talk.o.paths;
+  const wanted = new Set(texts(files));
+  // Only what git says is changed; a renamed file takes its old name along.
+  const changed = (await changesIn(root)).files.filter((f) => wanted.has(f.path));
+  return commit(root, text(message), changed.flatMap((f) => (f.from === undefined ? [f.path] : [f.from, f.path])));
+}
+
 const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
   version: () => version,
   recent: () => recent(),
@@ -246,6 +311,23 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
   history: (d) => d.talk?.history ?? [],
   panel: (d, v) => d.talk?.panel(tab(v)) ?? [],
   update: () => update(),
+  changed: (d) => (d.talk?.state.isRepo ? countChanges(d.talk.o.paths.root) : 0),
+  changes: (d, v) => {
+    if (!d.talk?.state.isRepo) return { files: [], hidden: 0 };
+    const { paths } = d.talk.o;
+    if (v === undefined) return changesIn(paths.root);
+    const plan = d.talk.state.plans.find((p) => p.id === v);
+    const state = plan && loadState(paths, plan.id);
+    if (!state) throw new Error("This plan has not run yet.");
+    return changesIn(paths.root, { base: state.baseCommit, branch: `mandrill/${plan.id}` });
+  },
+  commit: commitChanges,
+  copy: (_, v) => clipboard.writeText(text(v)),
+  inProject: (d, v) => (d.talk ? texts(v).map((f) => inside(d.talk!.o.paths.root, f)).filter((f) => f !== null) : []),
+  openAny: (d, v) => {
+    const folder = texts(v).find(isFolder);
+    return folder ? openFolder(d, folder) : "Drop a folder to open it.";
+  },
 };
 
 ipcMain.handle("mandrill", (event, name: unknown, value: unknown) => {
@@ -258,10 +340,22 @@ ipcMain.handle("mandrill", (event, name: unknown, value: unknown) => {
 
 // ---- windows ----------------------------------------------------------------------
 
+const sizeFile = () => path.join(app.getPath("userData"), "window.json");
+/** The size the last window was left at; where it stands is the system's choice, as screens come and go. */
+function lastSize(): { width: number; height: number; maximized: boolean } {
+  try {
+    const s = JSON.parse(readFileSync(sizeFile(), "utf8")) as Record<string, unknown>;
+    if (Number.isInteger(s.width) && Number.isInteger(s.height)) return { width: s.width as number, height: s.height as number, maximized: s.maximized === true };
+  } catch {
+    // The first start.
+  }
+  return { width: 1240, height: 820, maximized: false };
+}
+
 function newWindow(folder?: string): void {
+  const { maximized, ...size } = lastSize();
   const window = new BrowserWindow({
-    width: 1240,
-    height: 820,
+    ...size,
     minWidth: 640,
     minHeight: 480,
     title: "Mandrill",
@@ -270,6 +364,7 @@ function newWindow(folder?: string): void {
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: { preload: path.join(import.meta.dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
+  if (maximized) window.maximize();
   const { webContents } = window;
   const id = webContents.id;
   const desk = new Desk(window);
@@ -302,6 +397,16 @@ function newWindow(folder?: string): void {
     });
     if (stay === 0) e.preventDefault();
   });
+  window.on("close", (e) => {
+    if (e.defaultPrevented) return;
+    const { width, height } = window.getNormalBounds();
+    try {
+      writeFileSync(sizeFile(), JSON.stringify({ width, height, maximized: window.isMaximized() }));
+    } catch {
+      // The next window opens at the usual size.
+    }
+  });
+  window.on("focus", () => desk.seen());
   window.on("closed", () => {
     desk.close();
     desks.delete(id);

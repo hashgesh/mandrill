@@ -1,13 +1,14 @@
 import dagre from "@dagrejs/dagre";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { NodeState, NodeStatus, TaskNode } from "../../../src/graph/schema.js";
-import { AGENTS, shortPhase, stopsOf } from "../../../src/tui/agents.js";
+import { activeAgents, AGENTS, shortPhase, stopsOf } from "../../../src/tui/agents.js";
 import type { Project } from "../shared.js";
 import { money, took } from "./format.js";
+import { Mascot } from "./mascot.js";
 
 /** A plan, or the steps of one change, as cards joined by lines: what runs at the same time stands side by side. */
 
-const CARD = { width: 216, height: 74 };
+const CARD = { width: 256, height: 74 };
 const STEP = { width: 216, height: 40 };
 
 export const WORD: Record<NodeStatus, string> = { pending: "Waiting", running: "Running", passed: "Passed", failed: "Failed", blocked: "Blocked", cancelled: "Cancelled" };
@@ -19,6 +20,9 @@ export const Agent = ({ name }: { name: string }) => (
     {name}
   </span>
 );
+
+/** Agents at work, each with its portrait. */
+export const AtWork = ({ names }: { names: string[] }) => names.map((a) => <span key={a} className="worker"><Mascot agent={a} height={34} working /><Agent name={a} /></span>);
 
 const time = (s: NodeState | undefined, now: number) => (s?.startedAt ? took((s.finishedAt ? Date.parse(s.finishedAt) : now) - Date.parse(s.startedAt)) : "");
 
@@ -53,7 +57,7 @@ function curve(points: { x: number; y: number }[]): string {
   return d;
 }
 
-export function PlanView({ project, waiting, now, onRun, onClose }: { project: Project; waiting: boolean; now: number; onRun: (id: string) => void; onClose: () => void }) {
+export function PlanView({ project, waiting, now, onRun, onChanges, onMerge, onClose }: { project: Project; waiting: boolean; now: number; onRun: (id: string) => void; onChanges: (id: string) => void; onMerge: (id: string) => void; onClose: () => void }) {
   const { graph, state, steps, workers, open } = project.graph!;
   const [picked, setPicked] = useState<string | null>(null);
   const room = useRef<HTMLDivElement>(null);
@@ -76,6 +80,8 @@ export function PlanView({ project, waiting, now, onRun, onClose }: { project: P
   const review = state?.finalReview;
   const finished = passed === graph.nodes.length && review?.passed !== false;
   const node = graph.nodes.find((n) => n.id === picked);
+  // Who works on the plan as a whole, as in the final review.
+  const overall = project.planPhase ? activeAgents({ "": project.planPhase }) : [];
   return (
     <section className="plan" aria-label={steps ? "The change under way" : "Plan"}>
       <header>
@@ -95,6 +101,8 @@ export function PlanView({ project, waiting, now, onRun, onClose }: { project: P
           </p>
         </div>
         {!steps && !project.busy && !finished && <button className="primary" disabled={waiting} onClick={() => onRun(graph.id)}>{state ? "Continue run" : "Run plan"}</button>}
+        {!steps && project.branch && <button onClick={() => onChanges(graph.id)}>Changes</button>}
+        {!steps && project.branch?.into && <button className="primary" onClick={() => onMerge(graph.id)}>Merge into {project.branch.into}</button>}
         <button className="icon" onClick={onClose} aria-label="Hide the plan" title="Hide the plan (ctrl+g)">
           <svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9m0-9l-9 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
         </button>
@@ -116,7 +124,8 @@ export function PlanView({ project, waiting, now, onRun, onClose }: { project: P
               const phase = st === "running" ? project.phases[n.id] : undefined;
               const doing = phase && shortPhase(phase);
               const worker = workers[n.id] || (n.kind === "explore" ? "Gibbon" : "Capuchin");
-              const who = (doing && AGENTS.find((a) => doing.startsWith(a))) || worker;
+              const named = AGENTS.find((a) => (doing ?? (steps ? n.id : "")).startsWith(a));
+              const who = named || worker;
               const ns = state?.nodes[n.id];
               return (
                 <button
@@ -128,22 +137,26 @@ export function PlanView({ project, waiting, now, onRun, onClose }: { project: P
                   style={{ ...size, translate: `${l.at.get(n.id)!.x}px ${l.at.get(n.id)!.y}px`, "--agent": colour(who) } as React.CSSProperties}
                   onClick={() => setPicked(picked === n.id ? null : n.id)}
                 >
-                  <span className="top">
-                    <b>{n.id}</b>
-                    <time>{time(ns, now)}</time>
-                  </span>
-                  {!steps && (
-                    <span className="under">
-                      <span>{doing ?? (st === "pending" || st === "passed" ? worker : WORD[st])}</span>
-                      {ns && ns.costUsd > 0 && <span>{money(ns.costUsd)}</span>}
+                  {/* A step that only runs a command has no agent. */}
+                  {(!steps || named) && <Mascot agent={who} height={steps ? 32 : 48} still={st !== "running"} working={st === "running"} />}
+                  <span className="words">
+                    <span className="top">
+                      <b>{n.id}</b>
+                      <time>{time(ns, now)}</time>
                     </span>
-                  )}
+                    {!steps && (
+                      <span className="under">
+                        <span>{doing ?? (st === "pending" || st === "passed" ? worker : WORD[st])}</span>
+                        {ns && ns.costUsd > 0 && <span>{money(ns.costUsd)}</span>}
+                      </span>
+                    )}
+                  </span>
                 </button>
               );
             })}
           </div>
         </div>
-        {project.planPhase && !steps && <p className="phase"><i className="pulse" />{project.planPhase}</p>}
+        {project.planPhase && !steps && <p className="phase">{overall.length ? overall.map((a) => <Mascot key={a} agent={a} height={48} working />) : <i className="pulse" />}{project.planPhase}</p>}
         {!node && !!open?.length && (
           <div className="open">
             <h3>Not blocking, worth a look</h3>
@@ -169,7 +182,7 @@ function NodeDetails({ node, state, worker, now, onClose }: { node: TaskNode; st
       <p>{node.goal}</p>
       <dl>
         <dt>Agent</dt>
-        <dd><Agent name={worker} /></dd>
+        <dd className="worker"><Mascot agent={worker} height={34} still={st !== "running"} working={st === "running"} /><Agent name={worker} /></dd>
         {node.dependsOn.length > 0 && <><dt>After</dt><dd>{node.dependsOn.join(", ")}</dd></>}
         {node.writes.length > 0 && <><dt>May change</dt><dd className="mono">{node.writes.join("\n")}</dd></>}
         {!!node.acceptance?.length && <><dt>Done when</dt><dd><ul>{node.acceptance.map((a, i) => <li key={i}>{a}</li>)}</ul></dd></>}

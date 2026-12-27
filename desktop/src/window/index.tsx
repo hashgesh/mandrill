@@ -3,9 +3,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createRoot } from "react-dom/client";
 import { activeAgents } from "../../../src/tui/agents.js";
 import type { Bridge, Claude, Entry, PanelRow, Project, Tab, Update } from "../shared.js";
+import { ChangesView } from "./changes.js";
 import { Composer, Permit } from "./composer.js";
 import { ago, took } from "./format.js";
-import { Agent, PlanView } from "./graph.js";
+import { AtWork, PlanView } from "./graph.js";
 import { Mascot } from "./mascot.js";
 import { Transcript } from "./talk.js";
 
@@ -18,6 +19,11 @@ const { mandrill } = window;
 
 const TABS: Tab[] = ["Status", "Config", "Usage", "Plan"];
 const EXAMPLES = ["How does this project fit together?", "Fix the typo in the error message", "Add rate limiting to the public API", "Look over my changes"];
+
+/** With more conversations than this there is a field to find one. */
+const FIND_FROM = 8;
+/** Cmd on a Mac, Ctrl elsewhere. */
+const mod = (e: KeyboardEvent) => (mandrill.platform === "darwin" ? e.metaKey : e.ctrlKey);
 
 /** Redraws each second while something runs, for the running times. */
 function useNow(moving: boolean): number {
@@ -55,7 +61,7 @@ function Start({ problem, claude, open }: { problem: string; claude: Claude; ope
   useEffect(() => void mandrill.recent().then(setRecent), []);
   return (
     <main className="start">
-      <Mascot scale={3} />
+      <Mascot height={216} />
       <h1>Mandrill</h1>
       <p>Say what you want in a project. Mandrill answers, changes or plans it, and checks the work.</p>
       <button className="primary" onClick={() => open()}>Open a folder</button>
@@ -78,12 +84,15 @@ function Start({ problem, claude, open }: { problem: string; claude: Claude; ope
 const MARK = { done: "passed", failed: "failed", running: "running", part: "blocked", fresh: "pending" } as const;
 const planState = (p: Project["plans"][number]) => MARK[p.running ? "running" : p.done === null ? "fresh" : p.done ? "done" : p.failed ? "failed" : "part"];
 
-function Sidebar({ project: p, open, now, done, update, onModel, onPanel }: { project: Project; update: Update | null; done: number; open: () => void; now: number; onModel: () => void; onPanel: () => void }) {
+function Sidebar({ project: p, open, now, done, update, onModel, onPanel, onPlan }: { project: Project; update: Update | null; done: number; open: () => void; now: number; onModel: () => void; onPanel: () => void; onPlan: (id: string) => void }) {
   const busy = p.busy !== null;
+  const [find, setFind] = useState("");
+  const wanted = find.trim().toLocaleLowerCase();
+  const sessions = p.sessions.filter((s) => s.title.toLocaleLowerCase().includes(wanted));
   return (
     <aside className="side">
       <button className="project" onClick={open} title={`${p.root}\nOpen another folder`}>
-        <Mascot scale={1} working={busy && !p.permit} done={done} />
+        <Mascot height={52} working={busy && !p.permit} done={done} />
         <span><b>{p.name}</b><small>{p.root}</small></span>
       </button>
       <button className="new" disabled={busy} onClick={() => void mandrill.submit("/clear")}>New conversation</button>
@@ -92,7 +101,7 @@ function Sidebar({ project: p, open, now, done, update, onModel, onPanel }: { pr
           <section>
             <h2>Plans</h2>
             {p.plans.map((plan) => (
-              <button key={plan.id} className="row" aria-current={p.graphShown && p.graph?.graph.id === plan.id} onClick={() => void mandrill.showPlan(plan.id)} title={plan.goal}>
+              <button key={plan.id} className="row" aria-current={p.graphShown && p.graph?.graph.id === plan.id} onClick={() => onPlan(plan.id)} title={plan.goal}>
                 <i className="dot" data-status={planState(plan)} />
                 <span>{plan.goal.split("\n")[0]}</span>
                 <small>{plan.done === null ? "new" : `${plan.passed}/${plan.nodes}`}</small>
@@ -102,12 +111,14 @@ function Sidebar({ project: p, open, now, done, update, onModel, onPanel }: { pr
         )}
         <section>
           <h2>Conversations</h2>
-          {p.sessions.map((s) => (
+          {p.sessions.length > FIND_FROM && <input className="find" type="search" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Find one" aria-label="Find a conversation" />}
+          {sessions.map((s) => (
             <button key={s.id} className="row" aria-current={s.id === p.session} disabled={busy && s.id !== p.session} onClick={() => s.id !== p.session && void mandrill.submit(`/resume ${s.id}`)} title={s.title}>
               <span>{s.title}</span>
               <small>{ago(now - s.updatedAt)}</small>
             </button>
           ))}
+          {sessions.length === 0 && wanted && <p>No conversation is called that.</p>}
           {p.sessions.length === 0 && <p>What you say here is kept, so you can come back to it.</p>}
         </section>
       </div>
@@ -171,6 +182,29 @@ function Panel({ tab, verbose, onTab, onModel, onClose }: { tab: Tab; verbose: b
   );
 }
 
+/** Takes files dropped from outside; `onDrop` gets them. */
+function Drop({ onDrop, children, ...rest }: { onDrop: (files: File[]) => void; children: React.ReactNode; className?: string; "data-plan"?: true }) {
+  const [over, setOver] = useState(false);
+  const files = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
+  return (
+    <div
+      {...rest}
+      className={`${rest.className ?? ""} drop`}
+      data-over={over || undefined}
+      onDragOver={(e) => files(e) && (e.preventDefault(), setOver(true))}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOver(false)}
+      onDrop={(e) => {
+        if (!files(e)) return;
+        e.preventDefault();
+        setOver(false);
+        onDrop([...e.dataTransfer.files]);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
 function App() {
   const [project, setProject] = useState<Project | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -181,6 +215,13 @@ function App() {
   const [text, setText] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  // Whether the end is out of sight, for the button that goes there.
+  const [away, setAway] = useState(false);
+  // What the pane beside the conversation shows in place of the plan: null, the uncommitted changes, or a plan's.
+  const [changes, setChanges] = useState<{ plan: string | null } | null>(null);
+  const [changed, setChanged] = useState(0);
+  const [turn, setTurn] = useState(0);
+  const look = useCallback(() => setTurn((n) => n + 1), []);
   // Work that ended well, counted: the mascot smiles at it.
   const [done, setDone] = useState(0);
   const wasBusy = useRef(false);
@@ -197,6 +238,19 @@ function App() {
     mandrill.onUpdate(setUpdate);
     mandrill.onClaude(setClaude);
   }, []);
+  // Work changes files as it goes and commands when they end; anything may while the user is elsewhere.
+  useEffect(() => {
+    const timer = setTimeout(look, 600);
+    return () => clearTimeout(timer);
+  }, [project?.root, project?.isRepo, project?.busy, entries, look]);
+  useEffect(() => {
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [look]);
+  useEffect(() => void mandrill.changed().then(setChanged, () => setChanged(0)), [turn]);
+  useEffect(() => setChanges(null), [project?.root]);
+  // A plan or a change that starts to show itself takes the pane back.
+  useEffect(() => void (project?.graphShown && setChanges(null)), [project?.graphShown]);
   const latest = useRef({ project, tab, text });
   latest.current = { project, tab, text };
   useEffect(() => {
@@ -208,6 +262,7 @@ function App() {
         else if (text) setText("");
         else void mandrill.leave();
       } else if (e.ctrlKey && e.key === "g") void mandrill.showGraph(!p.graphShown);
+      else if (mod(e) && !e.shiftKey && e.key === "d") setChanges((c) => (c ? null : { plan: null }));
       else if (e.ctrlKey && e.key === "o") void mandrill.setVerbose(!p.verbose);
       else return;
       e.preventDefault();
@@ -215,10 +270,24 @@ function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  // Another conversation starts at its end.
+  useLayoutEffect(() => {
+    atEnd.current = true;
+    setAway(false);
+  }, [project?.root, project?.session]);
   // Stays at the end while the user is there; reading further up is left alone.
   useLayoutEffect(() => {
     if (atEnd.current) scroller.current?.scrollTo(0, scroller.current.scrollHeight);
   }, [entries, project]);
+  // Also when it gets another size, as when the pane beside it opens.
+  const opened = project !== null;
+  useEffect(() => {
+    if (!opened) return;
+    const el = scroller.current!;
+    const watch = new ResizeObserver(() => atEnd.current && el.scrollTo(0, el.scrollHeight));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [opened]);
   useEffect(() => {
     if (entries.at(-1)?.kind === "user") {
       atEnd.current = true;
@@ -229,7 +298,7 @@ function App() {
   const open = useCallback((folder?: string) => void mandrill.open(folder).then((p) => p !== null && setProblem(p), (e: Error) => setProblem(e.message)), []);
   const moving = !!project && (project.busy !== null || Object.values(project.graph?.state?.nodes ?? {}).some((n) => n.status === "running"));
   const now = useNow(moving);
-  if (!project) return <Start problem={problem} claude={claude} open={open} />;
+  if (!project) return <Drop onDrop={(files) => void mandrill.openDropped(files).then((p) => p !== null && setProblem(p))}><Start problem={problem} claude={claude} open={open} /></Drop>;
 
   const pickModel = () => {
     setTab(null);
@@ -238,27 +307,34 @@ function App() {
   const atWork = project.busy ? [...new Set([...project.crew, ...activeAgents({ ...project.phases, "": project.planPhase ?? "" })])] : [];
   // Other providers' models, named <provider>/<id>, do without it.
   const waiting = claude.state !== "ready" && !project.model.includes("/");
-  const showPlan = project.graphShown && project.graph !== null;
+  const showPlan = project.graphShown && project.graph !== null && !changes;
+  const mention = async (files: File[]) => {
+    const found = await mandrill.dropped(files);
+    setProblem(found.length ? "" : "Only files in this project can be mentioned.");
+    if (found.length) setText((t) => `${t}${t && !/\s$/.test(t) ? " " : ""}${found.map((f) => `@${f}`).join(" ")} `);
+  };
   return (
-    <div className="app" data-plan={showPlan || undefined}>
-      <Sidebar project={project} open={() => open()} now={now} done={done} update={update} onModel={pickModel} onPanel={() => setTab("Status")} />
+    <Drop className="app" data-plan={showPlan || changes ? true : undefined} onDrop={(files) => void mention(files)}>
+      <Sidebar project={project} open={() => open()} now={now} done={done} update={update} onModel={pickModel} onPanel={() => setTab("Status")} onPlan={(id) => (setChanges(null), void mandrill.showPlan(id))} />
       <main className="talk">
         <div className="bar">
           {problem && <span className="problem">{problem}</span>}
-          {project.graph && !showPlan && <button onClick={() => void mandrill.showGraph(true)} title="ctrl+g">Show plan</button>}
+          {changed > 0 && !(changes && !changes.plan) && <button onClick={() => setChanges({ plan: null })} title={mandrill.platform === "darwin" ? "⌘D" : "ctrl+d"}>Changes <small>{changed}</small></button>}
+          {project.graph && !showPlan && <button onClick={() => (setChanges(null), void mandrill.showGraph(true))} title="ctrl+g">Show plan</button>}
         </div>
-        <div className="scroll" ref={scroller} onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
+        <div className="scroll" ref={scroller} onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; setAway(!atEnd.current); }}>
           {entries.length ? (
             <div className="column"><Transcript entries={entries} verbose={project.verbose} /></div>
           ) : (
             <div className="empty">
-              <Mascot scale={3} working={project.busy !== null} done={done} />
+              <Mascot height={216} working={project.busy !== null} done={done} />
               <h1>What should happen in {project.name}?</h1>
               <div>{EXAMPLES.map((e) => <button key={e} onClick={() => setText(e)}>{e}</button>)}</div>
             </div>
           )}
         </div>
         <div className="column foot">
+          {away && entries.length > 0 && <button className="latest" onClick={() => scroller.current?.scrollTo({ top: scroller.current.scrollHeight })}>Go to the latest</button>}
           {waiting && <GetClaude claude={claude} />}
           {!project.isRepo && (
             <div className="notice">
@@ -268,18 +344,19 @@ function App() {
           )}
           {project.busy && (
             <div className="work" role="status">
-              <i className="pulse" />
-              {atWork.map((a) => <Agent key={a} name={a} />)}
+              {!atWork.length && <i className="pulse" />}
+              <AtWork names={atWork} />
               <span>{project.busy.label === "run" ? "running the plan" : project.busy.label}</span>
               <time>{took(now - project.busy.since)}</time>
             </div>
           )}
-          {project.permit ? <Permit key={project.permit.since} permit={project.permit} /> : <Composer project={project} waiting={waiting} text={text} setText={setText} />}
+          {project.permit ? <Permit key={project.permit.since} permit={project.permit} /> : <Composer project={project} waiting={waiting} text={text} setText={setText} onChanges={changed > 0 && !changes ? () => setChanges({ plan: null }) : null} />}
         </div>
       </main>
-      {showPlan && <PlanView project={project} waiting={waiting} now={now} onRun={(id) => void mandrill.submit(`/run ${id}`)} onClose={() => void mandrill.showGraph(false)} />}
+      {showPlan && <PlanView project={project} waiting={waiting} now={now} onRun={(id) => void mandrill.submit(`/run ${id}`)} onChanges={(plan) => setChanges({ plan })} onMerge={(id) => void mandrill.submit(`/merge ${id}`)} onClose={() => void mandrill.showGraph(false)} />}
+      {changes && <ChangesView key={changes.plan ?? ""} project={project} plan={changes.plan} turn={turn} onChanged={look} onClose={() => setChanges(null)} />}
       {tab && <Panel tab={tab} verbose={project.verbose} onTab={setTab} onModel={pickModel} onClose={() => setTab(null)} />}
-    </div>
+    </Drop>
   );
 }
 

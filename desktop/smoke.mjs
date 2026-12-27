@@ -14,7 +14,9 @@ const plan = path.join(repo, ".mandrill", "graphs", "add-cart");
 mkdirSync(plan, { recursive: true });
 const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: repo });
 git("init", "-q", "-b", "main");
-git("commit", "-q", "--allow-empty", "-m", "initial");
+writeFileSync(path.join(repo, "price.ts"), "export const price = 1;\n");
+git("add", "-A");
+git("commit", "-q", "-m", "initial");
 const node = (id, dependsOn) => ({ id, kind: "work", goal: `Make ${id}`, dependsOn, writes: [`src/${id}.ts`], reads: [], gates: { commands: null, review: null } });
 writeFileSync(
   path.join(plan, "graph.json"),
@@ -54,9 +56,51 @@ try {
   await input.fill("");
 
   await page.locator(".row", { hasText: "Add a cart" }).click();
+  // Each node has its agent's portrait, and it is not a blank one.
+  await page.locator(".node .mascot").nth(1).waitFor();
+  assert.deepEqual(await page.locator(".node .mascot").evaluateAll((all) => all.map((c) => c.dataset.agent)), ["Capuchin", "Capuchin"]);
+  // As a run goes on: another agent at a node is another picture, and when it is done the first one is back and stays.
+  const picture = () => page.locator(".node .mascot").first().evaluate((c) => c.toDataURL());
+  const pose = (status, phase) => app.evaluate(({ BrowserWindow }, [status, phase]) => {
+    const { webContents } = BrowserWindow.getAllWindows()[0];
+    const send = (globalThis.realSend ??= webContents.send.bind(webContents));
+    const node = (s) => ({ status: s, reason: null, runRecord: null, commit: null, costUsd: 0, startedAt: null, finishedAt: null });
+    const nodes = ["store", "page"].map((id, i) => ({ id, kind: "work", goal: id, dependsOn: i ? ["store"] : [], writes: [], reads: [], gates: { commands: null, review: null } }));
+    send("project", {
+      root: "/x", name: "shop", model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
+      graph: { graph: { version: 1, id: "add-cart", goal: "Add a cart", summary: "", createdAt: "", model: "m", costUsd: 0, expansions: [], nodes }, state: { nodes: { store: node(status), page: node("pending") } }, steps: false, workers: {} },
+    });
+  }, [status, phase]);
+  const before = await picture();
+  await pose("running", "Macaque is repairing (attempt 1 of 2)");
+  await page.locator(".node .mascot[data-agent=Macaque]").waitFor();
+  assert.notEqual(await picture(), before);
+  await pose("passed");
+  await page.locator(".node[data-status=passed] .mascot[data-agent=Capuchin]").waitFor();
+  await page.waitForTimeout(250);
+  assert.equal(await picture(), before);
+  await page.reload(); // back to what is really there
   await page.locator(".node", { hasText: "page" }).click();
   await page.locator(".details", { hasText: "src/page.ts" }).waitFor();
   await page.getByRole("button", { name: "Run plan" }).waitFor();
+  // In a narrow window the plan lies over the conversation, which keeps its place.
+  const wide = await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; const size = w.getSize(); w.setSize(800, 700); return size; });
+  await page.waitForFunction(() => innerWidth < 1000);
+  const top = (selector) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().top);
+  assert.deepEqual([await top(".talk"), await top(".plan")], [0, 0]);
+  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h), wide);
+
+  // What changed is shown, and committed from there: a changed file and a new one.
+  writeFileSync(path.join(repo, "price.ts"), "export const price = 2;\n");
+  writeFileSync(path.join(repo, "new one.ts"), "export const fresh = true;\n");
+  await say("!echo changed");
+  await page.getByRole("button", { name: /^Changes 2$/ }).click();
+  await page.locator(".file", { hasText: "price.ts" }).locator("[data-line=added]", { hasText: "price = 2" }).waitFor();
+  await page.getByRole("textbox", { name: "Commit message" }).fill('Raise the "price"');
+  await page.getByRole("button", { name: "Commit 2 files" }).click();
+  await page.getByText("Nothing is uncommitted.").waitFor();
+  assert.equal(git("log", "-1", "--format=%s", "--name-only").toString(), 'Raise the "price"\n\nnew one.ts\nprice.ts\n');
+  await page.getByRole("button", { name: "Hide the changes" }).click();
 
   await say("/status");
   await page.locator(".panel .fact", { hasText: "Folder" }).waitFor();

@@ -56,7 +56,7 @@ await Promise.all([
   build({ ...common, entryPoints: ["src/main.ts"], outfile: "app/main.js", platform: "node", format: "esm", target: "node22", external: ["electron", "mandrill-cli/*"], banner: { js: 'import { createRequire as nodeRequire } from "node:module"; const require = nodeRequire(import.meta.url);' } }),
   // A sandboxed preload cannot be an ES module.
   build({ ...common, entryPoints: ["src/preload.ts"], outfile: "app/preload.cjs", platform: "node", format: "cjs", external: ["electron"] }),
-  build({ ...common, entryPoints: ["src/window/index.tsx"], outfile: "app/window/index.js", platform: "browser", format: "iife", minify: !dev, jsx: "automatic", loader: { ".png": "file" }, assetNames: "[name]", define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"' } }),
+  build({ ...common, entryPoints: ["src/window/index.tsx"], outfile: "app/window/index.js", platform: "browser", format: "iife", minify: !dev, jsx: "automatic", define: { "process.env.NODE_ENV": dev ? '"development"' : '"production"' } }),
 ]);
 cpSync(path.join(here, "src/window/index.html"), path.join(app, "window/index.html"));
 cpSync(path.join(here, "assets/icon.png"), path.join(app, "window/icon.png"));
