@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MenuItem, PermissionAnswer, Project } from "../shared.js";
-import { Agent } from "./graph.js";
+import { AtWork } from "./graph.js";
 
 const { mandrill } = window;
 
@@ -130,7 +130,7 @@ export function Permit({ permit }: { permit: NonNullable<Project["permit"]> }) {
   const settle = (a: PermissionAnswer) => void (ready && mandrill.settle(a));
   return (
     <div className="permit" role="alertdialog" aria-label={`${q.agent} wants to run a command`}>
-      <p><Agent name={q.agent} /> wants to run a command</p>
+      <p className="asks"><AtWork names={[q.agent]} /> wants to run a command</p>
       {q.why && <p className="why">{q.why}</p>}
       <pre>{q.command}</pre>
       <div className="options">

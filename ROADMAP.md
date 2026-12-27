@@ -113,7 +113,8 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    *Beklemede (kullanıcı kararı, 2026-12-25):* ölçümler bu seviyede bırakıldı. Dönülürse: aynı 2 koşu (≈ $3-4).
 0. **Masaüstü uygulaması (2026-12-26): yazıldı, gerçek modelle ve macOS/Windows'ta denenmedi.** `desktop/`, Electron. Sohbet
    mantığı TUI'den ayrıldı (`src/tui/conversation.ts`), ikisi de onu gösterir. Maskot kodla, kıl kıl boyanır (`desktop/src/window/paint.ts`): boştayken göz
-   kırpar ve imleci izler, ajanlar çalışırken elini başına götürür, iş bitince başını sallar. Linux paketi üretildi ve `desktop/smoke.mjs` ile denendi (132 MB).
+   kırpar ve imleci izler, ajanlar çalışırken elini başına götürür, iş bitince başını sallar.
+   Öteki ajanların küçük portreleri (`desktop/src/window/troop.ts`) planda çalıştıkları düğümde, iş satırında ve izin sorusunda görünür. Linux paketi üretildi ve `desktop/smoke.mjs` ile denendi (132 MB).
    Claude'un programı pakette yok; uygulama ilk açılışta npm'den indirir ve hash'ini denetler (`desktop/src/claude.ts`). Kendini GitHub
    Releases'tan günceller (Linux'ta uçtan uca denendi; depo herkese açılınca çalışır). İmza hazır, sertifika bekliyor: README, "Signing".
    İmzasız macOS sürümü kendini değiştiremez, yalnız yeni sürümün sayfasını gösterir. Değişiklikler dosya dosya görünür ve

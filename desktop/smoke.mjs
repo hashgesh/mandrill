@@ -56,6 +56,30 @@ try {
   await input.fill("");
 
   await page.locator(".row", { hasText: "Add a cart" }).click();
+  // Each node has its agent's portrait, and it is not a blank one.
+  await page.locator(".node .mascot").nth(1).waitFor();
+  assert.deepEqual(await page.locator(".node .mascot").evaluateAll((all) => all.map((c) => c.dataset.agent)), ["Capuchin", "Capuchin"]);
+  // As a run goes on: another agent at a node is another picture, and when it is done the first one is back and stays.
+  const picture = () => page.locator(".node .mascot").first().evaluate((c) => c.toDataURL());
+  const pose = (status, phase) => app.evaluate(({ BrowserWindow }, [status, phase]) => {
+    const { webContents } = BrowserWindow.getAllWindows()[0];
+    const send = (globalThis.realSend ??= webContents.send.bind(webContents));
+    const node = (s) => ({ status: s, reason: null, runRecord: null, commit: null, costUsd: 0, startedAt: null, finishedAt: null });
+    const nodes = ["store", "page"].map((id, i) => ({ id, kind: "work", goal: id, dependsOn: i ? ["store"] : [], writes: [], reads: [], gates: { commands: null, review: null } }));
+    send("project", {
+      root: "/x", name: "shop", model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
+      graph: { graph: { version: 1, id: "add-cart", goal: "Add a cart", summary: "", createdAt: "", model: "m", costUsd: 0, expansions: [], nodes }, state: { nodes: { store: node(status), page: node("pending") } }, steps: false, workers: {} },
+    });
+  }, [status, phase]);
+  const before = await picture();
+  await pose("running", "Macaque is repairing (attempt 1 of 2)");
+  await page.locator(".node .mascot[data-agent=Macaque]").waitFor();
+  assert.notEqual(await picture(), before);
+  await pose("passed");
+  await page.locator(".node[data-status=passed] .mascot[data-agent=Capuchin]").waitFor();
+  await page.waitForTimeout(250);
+  assert.equal(await picture(), before);
+  await page.reload(); // back to what is really there
   await page.locator(".node", { hasText: "page" }).click();
   await page.locator(".details", { hasText: "src/page.ts" }).waitFor();
   await page.getByRole("button", { name: "Run plan" }).waitFor();

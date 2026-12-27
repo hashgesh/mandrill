@@ -6,7 +6,7 @@ import type { Bridge, Claude, Entry, PanelRow, Project, Tab, Update } from "../s
 import { ChangesView } from "./changes.js";
 import { Composer, Permit } from "./composer.js";
 import { ago, took } from "./format.js";
-import { Agent, PlanView } from "./graph.js";
+import { AtWork, PlanView } from "./graph.js";
 import { Mascot } from "./mascot.js";
 import { Transcript } from "./talk.js";
 
@@ -344,8 +344,8 @@ function App() {
           )}
           {project.busy && (
             <div className="work" role="status">
-              <i className="pulse" />
-              {atWork.map((a) => <Agent key={a} name={a} />)}
+              {!atWork.length && <i className="pulse" />}
+              <AtWork names={atWork} />
               <span>{project.busy.label === "run" ? "running the plan" : project.busy.label}</span>
               <time>{took(now - project.busy.since)}</time>
             </div>

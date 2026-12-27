@@ -7,26 +7,26 @@ import type { Pose } from "./pose.js";
 
 /** Wide enough for the arm; the head is in its middle. */
 export const BOX = { x: -24, width: 288, height: 232 };
-const HEAD = { x: 120, y: 104 };
+export const HEAD = { x: 120, y: 104 };
 
-type Rgb = readonly [number, number, number];
-type Ctx = CanvasRenderingContext2D;
-interface Point {
+export type Rgb = readonly [number, number, number];
+export type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+export interface Point {
   x: number;
   y: number;
 }
 
-const mix = (a: number, b: number, share: number) => a + (b - a) * share;
-const clamp = (v: number, low = 0, high = 1) => Math.min(high, Math.max(low, v));
-const smooth = (low: number, high: number, v: number) => {
+export const mix = (a: number, b: number, share: number) => a + (b - a) * share;
+export const clamp = (v: number, low = 0, high = 1) => Math.min(high, Math.max(low, v));
+export const smooth = (low: number, high: number, v: number) => {
   const t = clamp((v - low) / (high - low));
   return t * t * (3 - 2 * t);
 };
-const blend = (a: Rgb, b: Rgb, share: number): Rgb => [mix(a[0], b[0], share), mix(a[1], b[1], share), mix(a[2], b[2], share)];
-const css = (c: Rgb, light = 1, alpha = 1) => `rgb(${c.map((v) => Math.round(clamp(v * light, 0, 255))).join(" ")} / ${alpha})`;
+export const blend = (a: Rgb, b: Rgb, share: number): Rgb => [mix(a[0], b[0], share), mix(a[1], b[1], share), mix(a[2], b[2], share)];
+export const css = (c: Rgb, light = 1, alpha = 1) => `rgb(${c.map((v) => Math.round(clamp(v * light, 0, 255))).join(" ")} / ${alpha})`;
 
 /** The same hairs every time. */
-function dice(seed: number): () => number {
+export function dice(seed: number): () => number {
   let s = seed;
   return () => {
     s = (s + 0x6d2b79f5) | 0;
@@ -37,7 +37,7 @@ function dice(seed: number): () => number {
 }
 
 /** One hair, wide at its root and pointed at its tip. */
-function hair(c: Ctx, at: Point, angle: number, length: number, bend: number, width: number, colour: string): void {
+export function hair(c: Ctx, at: Point, angle: number, length: number, bend: number, width: number, colour: string): void {
   const tip = { x: at.x + Math.cos(angle + bend) * length, y: at.y + Math.sin(angle + bend) * length };
   const mid = { x: at.x + Math.cos(angle) * length * 0.55, y: at.y + Math.sin(angle) * length * 0.55 };
   const across = { x: (-Math.sin(angle) * width) / 2, y: (Math.cos(angle) * width) / 2 };
@@ -120,7 +120,7 @@ function ears(c: Ctx): void {
   }
 }
 
-const mirror = (c: Ctx, draw: (side: -1 | 1) => void) => {
+export const mirror = (c: Ctx, draw: (side: -1 | 1) => void) => {
   for (const side of [-1, 1] as const) {
     c.save();
     c.translate(HEAD.x, 0);
@@ -129,16 +129,16 @@ const mirror = (c: Ctx, draw: (side: -1 | 1) => void) => {
     c.restore();
   }
 };
-const soft = (c: Ctx, blur: number, scale: number, draw: () => void) => {
+export const soft = (c: Ctx, blur: number, scale: number, draw: () => void) => {
   c.save();
   c.filter = `blur(${blur * scale}px)`;
   draw();
   c.restore();
 };
-const path = (d: string) => new Path2D(d);
+export const path = (d: string) => new Path2D(d);
 
 /** Bare skin has pores; without them it looks like plastic. Painted only over what is there. */
-function pores(c: Ctx, seed: number, box: [number, number, number, number], count: number): void {
+export function pores(c: Ctx, seed: number, box: [number, number, number, number], count: number): void {
   const roll = dice(seed);
   c.save();
   c.globalCompositeOperation = "source-atop";
@@ -151,13 +151,13 @@ function pores(c: Ctx, seed: number, box: [number, number, number, number], coun
   c.restore();
 }
 
-const FACE = path("M120,66 C104,58 84,64 80,78 C77,90 85,100 87,112 C88,132 90,150 100,164 C108,174 132,174 140,164 C150,150 152,132 153,112 C155,100 163,90 160,78 C156,64 136,58 120,66 Z");
+const FACE = "M120,66 C104,58 84,64 80,78 C77,90 85,100 87,112 C88,132 90,150 100,164 C108,174 132,174 140,164 C150,150 152,132 153,112 C155,100 163,90 160,78 C156,64 136,58 120,66 Z";
 
 /** The dark skin around the eyes and the brow over them. */
 function face(c: Ctx, scale: number): void {
   soft(c, 1.6, scale, () => {
     c.fillStyle = "#2b2422";
-    c.fill(FACE);
+    c.fill(path(FACE));
   });
   mirror(c, () => {
     soft(c, 2.4, scale, () => {
@@ -187,7 +187,7 @@ function face(c: Ctx, scale: number): void {
 }
 
 const SWELLING = "M7,93 C12,90 24,95 28,106 C31,120 29,138 22,149 C17,155 11,150 10,142 C8,128 7,110 7,93 Z";
-const BRIDGE = path("M115.5,76 C117,73 123,73 124.5,76 C126,96 127,116 129,130 C136,133 141,141 139,150 C137,158 128,160 120,160 C112,160 103,158 101,150 C99,141 104,133 111,130 C113,116 114,96 115.5,76 Z");
+const BRIDGE = "M115.5,76 C117,73 123,73 124.5,76 C126,96 127,116 129,130 C136,133 141,141 139,150 C137,158 128,160 120,160 C112,160 103,158 101,150 C99,141 104,133 111,130 C113,116 114,96 115.5,76 Z";
 
 /** The long muzzle: ridged blue swellings, the red bridge and nose between them, the mouth's surround. */
 function muzzle(c: Ctx, scale: number): void {
@@ -242,10 +242,10 @@ function muzzle(c: Ctx, scale: number): void {
     g.addColorStop(0.55, "#a82a2c");
     g.addColorStop(1, "#4d0f15");
     c.fillStyle = g;
-    c.fill(BRIDGE);
+    c.fill(path(BRIDGE));
   });
   c.save();
-  c.clip(BRIDGE);
+  c.clip(path(BRIDGE));
   soft(c, 1.8, scale, () => {
     c.fillStyle = "rgb(40 6 12 / .6)"; // between the eyes, and under the nose
     c.fillRect(110, 70, 20, 14);
@@ -384,19 +384,17 @@ function lock(c: Ctx): void {
 const BELOW = 34;
 
 type Layer = "body" | "fur" | "face" | "muzzle" | "beard" | "arm" | "lock";
-export type Layers = Record<Layer, HTMLCanvasElement> & { scale: number };
+export type Layers = Record<Layer, ImageBitmap> & { scale: number };
 
 /** Paints every layer, `scale` pixels to a unit. */
 export function paint(scale: number): Layers {
   const layer = (draw: (c: Ctx) => void) => {
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.ceil(BOX.width * scale);
-    canvas.height = Math.ceil((BOX.height + BELOW) * scale);
+    const canvas = new OffscreenCanvas(Math.ceil(BOX.width * scale), Math.ceil((BOX.height + BELOW) * scale));
     const c = canvas.getContext("2d")!;
     c.scale(scale, scale);
     c.translate(-BOX.x, 0);
     draw(c);
-    return canvas;
+    return canvas.transferToImageBitmap(); // a finished picture, not strokes to be made again
   };
   return {
     scale,
