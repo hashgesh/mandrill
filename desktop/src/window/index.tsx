@@ -61,7 +61,7 @@ function Start({ problem, claude, open }: { problem: string; claude: Claude; ope
   useEffect(() => void mandrill.recent().then(setRecent), []);
   return (
     <main className="start">
-      <Mascot scale={3} />
+      <Mascot height={216} />
       <h1>Mandrill</h1>
       <p>Say what you want in a project. Mandrill answers, changes or plans it, and checks the work.</p>
       <button className="primary" onClick={() => open()}>Open a folder</button>
@@ -92,7 +92,7 @@ function Sidebar({ project: p, open, now, done, update, onModel, onPanel, onPlan
   return (
     <aside className="side">
       <button className="project" onClick={open} title={`${p.root}\nOpen another folder`}>
-        <Mascot scale={1} working={busy && !p.permit} done={done} />
+        <Mascot height={52} working={busy && !p.permit} done={done} />
         <span><b>{p.name}</b><small>{p.root}</small></span>
       </button>
       <button className="new" disabled={busy} onClick={() => void mandrill.submit("/clear")}>New conversation</button>
@@ -327,7 +327,7 @@ function App() {
             <div className="column"><Transcript entries={entries} verbose={project.verbose} /></div>
           ) : (
             <div className="empty">
-              <Mascot scale={3} working={project.busy !== null} done={done} />
+              <Mascot height={216} working={project.busy !== null} done={done} />
               <h1>What should happen in {project.name}?</h1>
               <div>{EXAMPLES.map((e) => <button key={e} onClick={() => setText(e)}>{e}</button>)}</div>
             </div>

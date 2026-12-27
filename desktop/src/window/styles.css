@@ -33,8 +33,7 @@ button.primary:hover:not(:disabled) { background: var(--mane-hover); }
 button.quiet, button.icon { border-color: transparent; background: none; color: var(--dim); }
 button.icon { padding: 6px; display: grid; }
 :focus-visible { outline: 2px solid var(--run); outline-offset: 1px; }
-.mascot { flex: none; image-rendering: pixelated; background-image: url("mascot-light.png"); }
-@media (prefers-color-scheme: dark) { .mascot { background-image: url("mascot-dark.png"); } }
+.mascot { flex: none; display: block; }
 code, .mono { font-family: var(--mono); font-size: .9em; }
 .problem { color: var(--fail); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
