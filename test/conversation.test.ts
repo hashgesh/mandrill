@@ -222,9 +222,9 @@ describe("Conversation", () => {
     talk.submit("/index");
     await until(talk, (s) => !s.busy);
     expect(said(talk.state, "out")).toEqual(["other,1"]);
-    talk.submit('!echo "[$EXTRA]"');
+    talk.submit('!node -p "typeof process.env.EXTRA"'); // the same in every system's shell
     await until(talk, (s) => !s.busy);
-    expect(said(talk.state, "out")[1]).toBe("[]");
+    expect(said(talk.state, "out")[1]).toBe("undefined");
   });
 
   it("keeps the picked model for the plain CLI and for projects that choose none, and says when it cannot be used", () => {
