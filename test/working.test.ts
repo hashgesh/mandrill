@@ -4,7 +4,7 @@ import type { Working } from "../src/tui/agents.js";
 let stream: () => AsyncGenerator<unknown>;
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ createSdkMcpServer: (o: unknown) => o, query: () => stream() }));
 const { runQuery } = await import("../src/agents/sdk.js");
-const { asJob, during, toolWords, traceWorking } = await import("../src/agents/working.js");
+const { asJob, asking, during, toolWords, traceWorking } = await import("../src/agents/working.js");
 const { withCtx } = await import("../src/obs/ledger.js");
 
 afterEach(() => traceWorking(null));
@@ -49,4 +49,16 @@ it("shows a gate as nobody's work, also when it throws", async () => {
   await during("running npm test", () => Promise.reject(new Error("x"))).catch(() => {});
   expect(all).toEqual([[{ name: null, job: "running npm test" }], []]);
   expect(["Bash npm test -- a", "Grep foo bar", "run_gates", "Read"].map(toolWords)).toEqual(["running npm test -- a", "searching for foo bar", "running the checks", "using Read"]);
+});
+
+it("does not say a command runs while it still waits for a yes", async () => {
+  stream = async function* () {
+    yield use("Bash", { command: "npm i" });
+    await asking("npm i", async () => {});
+    yield answered;
+    yield done;
+  };
+  const all = seen();
+  await runQuery("capuchin", "p", { model: "m" });
+  expect(all.map((w) => w[0]?.tool)).toEqual([undefined, "running npm i", "asking to run npm i", "running npm i", undefined, undefined]);
 });

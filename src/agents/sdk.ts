@@ -6,7 +6,7 @@ import { createSdkMcpServer, query, type ModelInfo, type Options, type SDKMessag
 export { tool } from "@anthropic-ai/claude-agent-sdk";
 import { record, type AgentName, type Usage } from "../obs/ledger.js";
 import { linkedAbortController } from "./abort.js";
-import { beginAgent, toolWords, type AtWork } from "./working.js";
+import { beginAgent, toolWords, working, type AtWork } from "./working.js";
 import { modelNow, offlineProblems } from "../core/network.js";
 import { externalModel } from "../core/providers.js";
 import { AgentError } from "./errors.js";
@@ -147,7 +147,7 @@ export async function runQuery(agent: AgentName, prompt: string, given: Options 
   const options = { ...given, model: modelNow(given.model) };
   const work = beginAgent(agent, as ?? DISPLAY[agent]);
   try {
-    return await tryQuery(work, agent, prompt, options, signal, as);
+    return await working(work, () => tryQuery(work, agent, prompt, options, signal, as));
   } finally {
     work.end();
   }

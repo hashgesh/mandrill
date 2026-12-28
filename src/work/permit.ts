@@ -1,3 +1,4 @@
+import { asking } from "../agents/working.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { LookRunner } from "../agents/vervet.js";
@@ -39,6 +40,10 @@ export async function mayRun(judge: () => Verdict, o: PermitOptions): Promise<st
   const verdict = judge();
   if (verdict.kind === "allow") return null;
   if (verdict.kind === "refuse") return verdict.reason;
+  return asking(o.command, () => ask(judge, verdict, o));
+}
+
+async function ask(judge: () => Verdict, verdict: Extract<Verdict, { kind: "ask" }>, o: PermitOptions): Promise<string | null> {
   let worry: string | undefined;
   if (o.mode === "auto" && o.look && !verdict.always) {
     const first = o.command.split("\n")[0]!.slice(0, 120);

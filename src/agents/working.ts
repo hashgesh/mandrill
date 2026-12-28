@@ -62,6 +62,20 @@ export function beginAgent(agent: AgentName, name: string): AtWork {
   return begin(name, given?.agent === agent ? given.job : JOB[agent]);
 }
 
+const current = new AsyncLocalStorage<AtWork>();
+/** `fn` is this agent's work, its tools' too. */
+export const working = <T>(work: AtWork, fn: () => T): T => current.run(work, fn);
+/** The agent's command may not run yet: Vervet looks at it, or the user is asked. */
+export async function asking<T>(command: string, fn: () => Promise<T>): Promise<T> {
+  const work = current.getStore();
+  work?.at(`asking to run ${command.split("\n")[0]}`);
+  try {
+    return await fn();
+  } finally {
+    work?.at(`running ${command.split("\n")[0]}`);
+  }
+}
+
 /** Work no agent does, such as a gate. */
 export async function during<T>(job: string, fn: () => Promise<T>): Promise<T> {
   const w = begin(null, job);
