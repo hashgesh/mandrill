@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { MandrillPaths } from "./paths.js";
 
 export const DEFAULT_REVIEW_RULES = `# Review rules
@@ -18,6 +18,16 @@ index/
 graphs/
 ledger/
 `;
+
+/** Written where nobody ran mandrill init, which is not needed: it hides itself too, so it is no change of the user's. */
+const OWN_GITIGNORE = `${GITIGNORE}.gitignore\n`;
+
+/** Keeps what Mandrill writes as it works out of git, in a project without mandrill init as well. */
+export function ignoreState(paths: MandrillPaths): void {
+  if (existsSync(paths.gitignore)) return;
+  mkdirSync(paths.dir, { recursive: true });
+  writeFileSync(paths.gitignore, OWN_GITIGNORE);
+}
 
 export interface InitResult {
   created: string[];
@@ -45,7 +55,7 @@ export function initProject(paths: MandrillPaths): InitResult {
     [paths.gitignore, GITIGNORE],
   ];
   for (const [file, content] of files) {
-    if (existsSync(file)) {
+    if (existsSync(file) && !(file === paths.gitignore && readFileSync(file, "utf8") === OWN_GITIGNORE)) {
       skipped.push(file);
     } else {
       writeFileSync(file, content);

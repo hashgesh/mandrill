@@ -1,8 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ConfigError, ConfigSchema, loadConfig, saveUserModel } from "../src/core/config.js";
-import { initProject } from "../src/core/init.js";
+import { ignoreState, initProject } from "../src/core/init.js";
 import { mandrillPaths, userConfigFile } from "../src/core/paths.js";
 import { externalModel } from "../src/core/providers.js";
 import { tempRepo } from "./helpers.js";
@@ -55,5 +56,28 @@ describe("the user's config under the project's", () => {
     writeFileSync(userConfigFile(), '\uFEFF{ "work": { "maxRepairs": 1 } }'); // as Notepad saves it
     saveUserModel("m");
     expect(JSON.parse(readFileSync(userConfigFile(), "utf8"))).toEqual({ work: { maxRepairs: 1 }, model: "m" });
+  });
+});
+
+describe("a project without mandrill init", () => {
+  it("keeps Mandrill's own files out of git unseen, until init makes the file the project's", () => {
+    const root = tempRepo();
+    const paths = mandrillPaths(root);
+    const status = () => execFileSync("git", ["status", "--porcelain", "-uall"], { cwd: root, encoding: "utf8" });
+    ignoreState(paths);
+    mkdirSync(paths.ledger, { recursive: true });
+    writeFileSync(path.join(paths.ledger, "x.jsonl"), "{}");
+    expect(status()).toBe("");
+    initProject(paths);
+    expect(status()).toContain(".mandrill/.gitignore");
+    expect(status()).not.toContain("ledger");
+  });
+
+  it("init overwrites no config", () => {
+    const paths = mandrillPaths(tempRepo());
+    mkdirSync(paths.dir, { recursive: true });
+    writeFileSync(paths.config, '{"model":"mine"}');
+    initProject(paths);
+    expect(readFileSync(paths.config, "utf8")).toBe('{"model":"mine"}');
   });
 });

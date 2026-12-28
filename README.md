@@ -18,7 +18,7 @@ version at most once a day; `NO_UPDATE_NOTIFIER=1` turns that off. From source: 
 then `npx mandrill`.
 
 ```bash
-npx mandrill init                 # creates .mandrill/ (config.json, review-rules.md)
+npx mandrill init                 # optional: .mandrill/config.json and review-rules.md, to fill in; overwrites nothing
 npx mandrill describe             # Chimp reads the code and writes what the project is; add your own words after it
 npx mandrill index --dry-run      # what Tarsier would summarize (no model calls)
 npx mandrill index                # Tarsier summarizes new/changed files into .mandrill/index/

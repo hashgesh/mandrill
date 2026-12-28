@@ -24,7 +24,7 @@ import { addRules, changePermissions, readPermissions, removeRule, RULE_KINDS, S
 import { runSkill } from "./skills/run.js";
 import { addedSources, addSkills, findSkill, loadSkills, removeSkills, SkillError } from "./skills/store.js";
 import { checkModels, ConfigError, loadConfig } from "./core/config.js";
-import { initProject } from "./core/init.js";
+import { ignoreState, initProject } from "./core/init.js";
 import { memoryAccess } from "./memory/access.js";
 import { describe } from "./memory/describe.js";
 import { loadDescription } from "./memory/store.js";
@@ -73,6 +73,7 @@ function repoPaths(command?: Ctx["command"]): MandrillPaths {
   // These compare against the last commit; fail before any agent runs, not after.
   if (command === "do" || command === "run" || command === "review") headCommit(root);
   if (command) {
+    ignoreState(paths);
     configureLedger(fileSink(paths.ledger));
     enterCtx({ command });
   }
