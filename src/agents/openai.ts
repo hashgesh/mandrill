@@ -5,7 +5,7 @@ import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { EFFORT_LEVELS } from "../core/config.js";
 import { connection } from "../core/network.js";
-import { providerKey, type Provider } from "../core/providers.js";
+import { externalModel, providerKey, type Provider } from "../core/providers.js";
 import { fileTools, type AgentTool } from "./files.js";
 import { STRUCTURED_OUTPUT_TOOL } from "./policy.js";
 
@@ -387,7 +387,11 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
           }
         }
         const busy = status === 408 || status === 409 || status === 429 || status >= 500;
-        if (!busy || /insufficient_quota|exceeded your current quota|billing/i.test(res.text)) throw new Fatal(failure);
+        if (!busy || /insufficient_quota|exceeded your current quota|billing/i.test(res.text)) {
+          if (status !== 401) throw new Fatal(failure);
+          refusedBy.add(provider.name);
+          throw new Fatal(`${failure} (${provider.keyEnv ? "its key was not accepted" : "it wants a key"}: /providers in mandrill sets it${provider.keyEnv ? `, or ${provider.keyEnv}` : ""})`);
+        }
         retryAfter = res.retryAfter * 1000;
       } catch (err) {
         if (err instanceof Fatal || signal?.aborted) throw err;
@@ -505,6 +509,10 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
     throw err instanceof Fatal ? new Error(`${provider.name}: ${err.message}`) : err;
   }
 }
+
+/** Providers that turned this process's key down: every further call would fail the same way. */
+const refusedBy = new Set<string>();
+export const keyRefused = (model: string): boolean => refusedBy.has(externalModel(model)?.provider.name ?? "");
 
 /** A failure that asking again would not change. */
 class Fatal extends Error {}

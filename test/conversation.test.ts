@@ -212,10 +212,31 @@ describe("Conversation", () => {
     talk.submit("/memory");
     expect(talk.state.queued).toEqual(["/memory"]); // it waits its turn
     talk.interrupt();
-    await until(talk, (s) => !s.busy && said(s, "bad").length === 2);
-    expect(said(talk.state, "bad")[0]).toMatch(/^interrupted after/);
+    await until(talk, (s) => !s.busy && said(s, "bad").length === 1);
+    expect(said(talk.state, "info")[0]).toMatch(/^Stopped after/); // no failure
     await until(talk, (s) => !s.busy);
-    expect(said(talk.state, "bad")[1]).toMatch(/^exited with 2 after/);
+    expect(said(talk.state, "bad")[0]).toMatch(/^exited with 2 after/);
+  });
+
+  it("takes what was said while a plan is made into the plan, and does not start on it afterwards", async () => {
+    const talk = talkTo(`
+      setTimeout(() => {
+        if (has("chat")) process.exit(3);
+        else if (has("--questions")) say({ questions: [], brief: "b" });
+        else if (has("--revise")) { console.error("revised with " + args.join(" ")); process.exitCode = 1; }
+        else console.log(JSON.stringify({ version: 1, id: "p1", goal: "g", summary: "", createdAt: "", model: "m", costUsd: 0, nodes: [], expansions: [] }));
+      }, 150);`);
+    talk.submit("/plan g");
+    expect(talk.state.steers).toBe(false);
+    talk.submit("use postgres");
+    await until(talk, (s) => !s.busy && s.planning?.stage === "confirming" && s.queued.length === 0);
+    expect(said(talk.state, "user")).toEqual(["/plan g", "use postgres"]);
+    talk.answer(["yes"]);
+    talk.submit("and tests");
+    const s = await until(talk, (s) => !s.busy && said(s, "out").some((t) => t.includes("revised with")));
+    expect(said(s, "out").join("\n")).toMatch(/revised with .*and tests/);
+    expect(s.queued).toEqual([]);
+    expect(said(s, "bad").join()).not.toContain("exited with 3"); // Mandrill was not sent off with it
   });
 
   it("gives the CLI the picked model and its own environment, and a shell line neither", async () => {

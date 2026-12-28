@@ -122,7 +122,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   `.mandrill/` agents are given, and always as data.
 - Index summaries are versioned by `SUMMARY_VERSION` (`src/index/store.ts`); bump it when
   Tarsier's prompt or summary shape changes. Secret-looking files, `.mandrill/` and
-  symlinks are never sent to a model — keep it that way.
+  symlinks are never sent to a model — keep it that way. A diff goes to one only through `collectDiff`, which takes their content out.
 
 ## Tests
 

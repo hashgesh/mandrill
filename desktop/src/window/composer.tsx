@@ -84,7 +84,7 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
     }
   };
 
-  const hint = project.busy ? "Type to steer it"
+  const hint = project.busy ? (project.steers ? "Type to steer it" : "Type what comes next; it waits for this to end")
     : project.mode === "plan" ? "Plan mode: Mandrill looks and proposes, and changes nothing"
     : stage === "reviewing" ? "Say what to change in the plan"
     : stage === "following" ? "Say what to change next"

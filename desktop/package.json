@@ -16,7 +16,7 @@
     "electron": "^45.8.2",
     "electron-builder": "^26.0.0",
     "electron-updater": "^6.8.11",
-    "esbuild": "^0.27.0",
+    "esbuild": "^0.28.2",
     "playwright-core": "^1.56.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -24,5 +24,13 @@
     "remark-gfm": "^4.0.1",
     "tar": "^8.2.1",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    },
+    "app-builder-lib": {
+      "semver": "^7.8.6"
+    }
   }
 }

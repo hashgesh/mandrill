@@ -10,7 +10,7 @@ import type { PermissionAnswer } from "../../src/work/shell.js";
 /** What passes between the main process, which holds the conversation, and a window, which only draws it. */
 
 /** A folder at work, without its conversation's entries: those come as they are said. */
-export interface Project extends Pick<ConversationState, "model" | "verbose" | "models" | "busy" | "working" | "crew" | "graphShown" | "writing" | "todo" | "queued" | "mode" | "bar" | "permit" | "isRepo" | "session"> {
+export interface Project extends Pick<ConversationState, "model" | "verbose" | "models" | "busy" | "working" | "steers" | "crew" | "graphShown" | "writing" | "todo" | "queued" | "mode" | "bar" | "permit" | "isRepo" | "session"> {
   root: string;
   name: string;
   /** The model for work without the internet, and whether the user chose to work so. */

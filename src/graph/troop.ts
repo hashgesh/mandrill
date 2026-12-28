@@ -154,7 +154,7 @@ export async function runTroop(graph: Graph, initial: GraphState, opts: TroopOpt
         finishedAt: now().toISOString(),
       });
       running.delete(n.id);
-      opts.onEvent?.(`${outcome.status === "passed" ? "✔" : "✘"} ${n.id}: ${outcome.status}${outcome.reason ? ` — ${outcome.reason}` : ""}`);
+      opts.onEvent?.(`${outcome.status === "passed" ? "✔" : outcome.status === "cancelled" ? "■" : "✘"} ${n.id}: ${outcome.status}${outcome.reason && outcome.status !== "cancelled" ? ` — ${outcome.reason}` : ""}`);
       changed();
     })();
     running.set(n.id, p);

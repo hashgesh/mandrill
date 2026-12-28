@@ -159,6 +159,7 @@ class Desk {
       busy,
       working: s.working,
       crew: s.crew,
+      steers: s.steers,
       graphShown: s.graphShown,
       permit: s.permit,
       isRepo: s.isRepo,

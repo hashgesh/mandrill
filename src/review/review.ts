@@ -27,7 +27,7 @@ export interface ReviewReport {
   durationMs: number;
 }
 
-export type ReviewOutcome = { kind: "empty"; label: string } | { kind: "reviewed"; report: ReviewReport; savedTo: string };
+export type ReviewOutcome = { kind: "empty"; label: string; withheld: string[] } | { kind: "reviewed"; report: ReviewReport; savedTo: string };
 
 export class ReviewInputError extends Error {}
 
@@ -52,7 +52,7 @@ export async function runReview(
   opts: ReviewOptions,
 ): Promise<ReviewOutcome> {
   const diff = collectDiff(paths.root, opts.source);
-  if (!diff.text.trim()) return { kind: "empty", label: diff.label };
+  if (!diff.text.trim()) return { kind: "empty", label: diff.label, withheld: diff.withheld };
 
   const bytes = Buffer.byteLength(diff.text);
   if (bytes > config.review.maxDiffBytes) {
@@ -68,7 +68,7 @@ export async function runReview(
 
   let repoMap: string | undefined;
   let indexInfo: ReviewReport["index"] = null;
-  const warnings: string[] = [];
+  const warnings: string[] = diff.withheld.length ? [`Not sent to the model, as they look like secrets: ${diff.withheld.join(", ")}`] : [];
   if (config.review.useIndex && opts.useIndex !== false) {
     try {
       const index = loadIndex(paths.index);

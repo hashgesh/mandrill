@@ -17,7 +17,7 @@ const { ConfigError, ConfigSchema, checkModels, loadConfig } = await import("../
 const { configureProviders, externalModel, modelProblems, providerProblems, providers } = await import("../src/core/providers.js");
 const { howler } = await import("../src/agents/howler.js");
 const { runWorker } = await import("../src/agents/worker.js");
-const { externalModels } = await import("../src/agents/openai.js");
+const { externalModels, keyRefused } = await import("../src/agents/openai.js");
 const { fileTools } = await import("../src/agents/files.js");
 const { traceTools } = await import("../src/agents/sdk.js");
 const { WriteGuard } = await import("../src/work/contract.js");
@@ -229,6 +229,9 @@ describe("a worker on a chat-completions provider", () => {
       await expect(work(tempRepo())).rejects.toThrow(`Capuchin failed: fake: ${status} ${message.replace("sk-test-key", "[key]")}`);
       expect(waits).toEqual([]);
     }
+    script = [{ status: 401, json: { error: { message: "no" } } }];
+    await expect(work(tempRepo())).rejects.toThrow(/key was not accepted: \/providers/); // where to set it
+    expect([keyRefused("fake/m"), keyRefused("other/m"), keyRefused("claude-x")]).toEqual([true, false, false]);
   });
 
   it("gives up on a provider that cannot be reached after its own retries only", async () => {

@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { changedFiles, collectDiff, DiffError } from "../src/review/diff.js";
+import { changedFiles, collectDiff, DiffError, withholdSecrets } from "../src/review/diff.js";
 import { run, tempRepo } from "./helpers.js";
 
 describe("collectDiff", () => {
@@ -80,5 +80,51 @@ describe("changedFiles", () => {
 
   it("uses the post-change path for renames", () => {
     expect(changedFiles("diff --git a/old.ts b/new.ts\nsimilarity index 100%\n")).toEqual(["new.ts"]);
+  });
+});
+
+describe("secrets in a change", () => {
+  const all = { kind: "worktree", includeUntracked: true } as const;
+
+  it("never hands over what a secret-looking file holds, tracked or new, renamed, or with other prefixes set", () => {
+    const dir = tempRepo();
+    writeFileSync(path.join(dir, ".env"), "KEY=hunter1\nA=1\nB=2\nC=3\nD=4\n");
+    writeFileSync(path.join(dir, "server.pem"), "hunter1\n");
+    run(dir, "add", "-f", ".");
+    run(dir, "commit", "-q", "-m", "keys");
+    writeFileSync(path.join(dir, ".env"), "KEY=hunter2\nA=1\nB=2\nC=3\nD=4\n");
+    writeFileSync(path.join(dir, ".env.local"), "KEY=hunter3\n");
+    writeFileSync(path.join(dir, "app.ts"), "export const answer = 42;\n");
+    for (const [key, value] of [["diff.noprefix", "false"], ["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"]] as const) {
+      run(dir, "config", key, value);
+      const d = collectDiff(dir, all);
+      expect(d.text).not.toContain("hunter");
+      expect(d.text).toContain("answer = 42");
+      expect(d.withheld.sort()).toEqual([".env", ".env.local"]);
+      expect(d.files.sort()).toEqual([".env", ".env.local", "app.ts"]); // that they changed is no secret
+    }
+    run(dir, "mv", ".env", "notes.txt");
+    run(dir, "add", "-f", ".");
+    expect(collectDiff(dir, { kind: "staged" }).text).not.toContain("hunter");
+    run(dir, "commit", "-q", "-m", "more");
+    expect(collectDiff(dir, { kind: "base", ref: "HEAD~1" }).text).not.toContain("hunter");
+  });
+
+  it("has nothing to review when only secrets changed", () => {
+    const dir = tempRepo();
+    writeFileSync(path.join(dir, ".env"), "KEY=hunter2\n");
+    expect(collectDiff(dir, all)).toMatchObject({ text: "", files: [], withheld: [".env"] });
+  });
+
+  it("finds them in a patch from elsewhere too, and leaves every other patch as it is", () => {
+    const part = (f: string, line: string) => `--- ${f}\t2026-01-01\n+++ ${f}\t2026-01-02\n@@ -1 +1 @@\n-x\n+${line}\n`;
+    const { text, withheld } = withholdSecrets(part("src/a.ts", "ok") + part("conf/.env", "hunter2") + part("b.ts", "fine"));
+    expect(text).not.toContain("hunter2");
+    expect(text).toContain("+ok");
+    expect(text).toContain("+fine");
+    expect(withheld).toHaveLength(1);
+    const plain = part("a/.gitignore", ".env") + part("my file.ts", "--- .env");
+    expect(withholdSecrets(plain)).toEqual({ text: plain, withheld: [] });
+    expect(withholdSecrets('diff --git "a/caf\\303\\251/.env" "b/caf\\303\\251/.env"\n@@ -0,0 +1 @@\n+hunter2\n')).toEqual({ text: "", withheld: ["café/.env"] });
   });
 });

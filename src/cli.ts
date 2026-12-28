@@ -198,7 +198,7 @@ program
 
     if (outcome.kind === "empty") {
       if (flags.json) console.log(JSON.stringify({ empty: true, label: outcome.label }));
-      else console.log(`Nothing to review: ${outcome.label} is empty.`);
+      else console.log(outcome.withheld.length ? `Nothing to review: only files that look like secrets changed, and those are not sent to a model (${outcome.withheld.join(", ")}).` : `Nothing to review: ${outcome.label} is empty.`);
       return;
     }
     for (const w of outcome.report.warnings) console.error(`warning: ${w}`);

@@ -7,6 +7,7 @@ import { branchExists, git, headCommit } from "../graph/git.js";
 import { nodeRecords } from "../graph/kept.js";
 import type { Graph, GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
+import { keyRefused } from "../agents/openai.js";
 import { SECRET_EXCLUDE } from "../index/files.js";
 import type { GateResult } from "../work/gates.js";
 import type { RunRecord } from "../work/run.js";
@@ -105,7 +106,7 @@ export async function remember(
   collect: () => FinishedWork,
   opts: { /** The work did not pass. */ failed?: boolean; signal?: AbortSignal; onEvent?: (e: string) => void; now?: () => Date } = {},
 ): Promise<Note | null> {
-  if (!config.memory.enabled || opts.signal?.aborted) return null;
+  if (!config.memory.enabled || opts.signal?.aborted || keyRefused(config.memory.model ?? config.model)) return null;
   opts.onEvent?.(opts.failed ? "Chimp is noting what did not pass…" : "Chimp is updating the project memory…");
   try {
     const work = collect();

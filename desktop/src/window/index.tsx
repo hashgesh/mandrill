@@ -339,7 +339,7 @@ function App() {
             <div className="column">
               <Transcript entries={entries} verbose={project.verbose} />
               {project.writing.trim() && <Writing text={project.writing} />}
-              {project.queued.map((q, i) => <div key={i} className="said user waits" title="Mandrill takes this up after its next step">{q}</div>)}
+              {project.queued.map((q, i) => <div key={i} className="said user waits" title={project.steers ? "Mandrill takes this up after its next step" : "This waits until the work is done"}>{q}</div>)}
             </div>
           ) : (
             <div className="empty">

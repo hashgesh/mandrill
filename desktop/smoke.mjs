@@ -129,7 +129,7 @@ try {
     const node = (s) => ({ status: s, reason: null, runRecord: null, commit: null, costUsd: 0, startedAt: null, finishedAt: null });
     const nodes = ["store", "page"].map((id, i) => ({ id, kind: "work", goal: id, dependsOn: i ? ["store"] : [], writes: [], reads: [], gates: { commands: null, review: null } }));
     send("project", {
-      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", bar: null, todo: [], queued: [], mode: "build", model: "m", verbose: false, busy: phase ? { label: "run", since: 0 } : null, working: phase ? [phase] : null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
+      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", bar: null, todo: [], queued: [], mode: "build", model: "m", verbose: false, busy: phase ? { label: "run", since: 0 } : null, working: phase ? [phase] : null, crew: [], steers: false, graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
       graph: { graph: { version: 1, id: "add-cart", goal: "Add a cart", summary: "", createdAt: "", model: "m", costUsd: 0, expansions: [], nodes }, state: { nodes: { store: node(status), page: node("pending") } }, steps: false, workers: {} },
     });
   }, [status, phase]);

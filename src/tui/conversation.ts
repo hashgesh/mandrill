@@ -131,7 +131,7 @@ export function planFacts({ graph, state }: Pick<Snapshot, "graph" | "state">): 
 export const helpText = (keys: string[], without: string[] = []): string =>
   [
     "Type what you want and press enter. You talk with Mandrill: it answers, changes files, runs commands and remembers the conversation.",
-    "Type while it works to steer it: it reads that after its next step. esc stops it. /undo takes back your last message and the files edited for it.",
+    "Type while Mandrill works to steer it: it reads that after its next step. While /plan or /run is at work, it waits; for a plan in the making it goes into the plan. esc stops it. /undo takes back your last message and the files edited for it.",
     "After changes it runs the project's checks (work.gates in /settings) and repairs what fails.",
     "It has a crew, which you can also call yourself:",
     "  /plan      a bigger goal: Silverback plans it as a graph, you say yes, and its parts are built side by side",
@@ -151,6 +151,8 @@ export interface ConversationState {
   /** For the /model list, source by source as each answers; undefined until asked for. */
   models?: ModelGroup[];
   busy: Busy | null;
+  /** What is typed now reaches the one at work; otherwise it waits until the work is done. */
+  steers: boolean;
   snap: Snapshot | null;
   /** Who is at work now, as the running command tells; null until it has. */
   working: Working[] | null;
@@ -271,6 +273,7 @@ export class Conversation {
       verbose: settings.verbose ?? false,
       busy: null,
       snap: null,
+      steers: false,
       working: null,
       crew: [],
       graphShown: false,
@@ -583,8 +586,11 @@ export class Conversation {
   get working(): boolean {
     return this.child !== null;
   }
+  /** The user has stopped what is at work. */
+  private stopped = false;
   /** The first time Mandrill's turn ends by itself, so that it remembers it; asked again it is ended. */
   interrupt(): void {
+    this.stopped = this.child !== null;
     if (this.talking && !this.stopping && this.child?.connected) {
       this.stopping = true;
       return void this.child.send?.({ type: "interrupt" } satisfies ToChat, () => {});
@@ -666,7 +672,7 @@ export class Conversation {
     const run = p.busy === "run";
     const started = Date.now();
     if (p.label) this.add({ kind: "step", text: p.label, ...(p.shown ? { command: p.shown } : {}) });
-    this.set({ busy: { label: p.busy, since: started }, crew: p.lead ?? [], working: null, ...(run ? { graphShown: true } : {}) }); // a plan at work shows its graph
+    this.set({ busy: { label: p.busy, since: started }, crew: p.lead ?? [], working: null, steers: !!p.turn, ...(run ? { graphShown: true } : {}) }); // a plan at work shows its graph
     const proc = spawn(p.command, p.args, {
       cwd: this.o.paths.root,
       shell: p.shell ?? false,
@@ -678,6 +684,7 @@ export class Conversation {
     this.talking = !!p.turn;
     this.crewing = false;
     this.stopping = false;
+    this.stopped = false;
     proc.on("message", (m: PermissionMessage | ApartMessage | ChatMessage | WorkingMessage) => {
       if (m?.type === "working") return this.heardOf(m.working);
       if (m?.type === "chat") return this.hear(m.event, p.turn);
@@ -712,7 +719,7 @@ export class Conversation {
       this.set({ permit: null, question: null, busy: null, crew: [], working: null, writing: "", ...(done ? { todo: [] } : {}), ...(run || p.turn ? { graphShown: false } : {}), ...(p.turn ? { fastDo: null } : {}) });
       const took = duration(Date.now() - started);
       if (p.turn && (signal || code === 130)) this.add({ kind: "info", text: "Stopped. What was done so far stays; say how to go on.", own: true });
-      else if (code !== 0) this.bad(signal || code === 130 ? `interrupted after ${took}` : `exited with ${code} after ${took}`);
+      else if (code !== 0) signal || code === 130 || this.stopped ? this.info(`Stopped after ${took}.`) : this.bad(`exited with ${code} after ${took}`);
       else if (p.label) this.add({ kind: "ok", text: `done in ${took}` });
       this.counted();
       p.then?.(code, stdout);
@@ -935,10 +942,18 @@ export class Conversation {
   }
   /** What was typed while something was at work: messages go together, a command by itself. */
   private nextQueued(): void {
-    const { queued } = this.state;
-    if (this.child || !queued.length || askingIn(this.state)) return;
+    const { queued, planning } = this.state;
+    if (this.child || !queued.length) return;
     const plain = queued.findIndex((t) => /^[/!]/.test(t));
     const n = plain === 0 ? 1 : plain < 0 ? queued.length : plain;
+    // What was said while the plan was in the making belongs in it, not after it.
+    if (plain !== 0 && (planning?.stage === "confirming" || planning?.stage === "approving")) {
+      const text = queued.slice(0, n).join("\n\n");
+      this.set({ queued: queued.slice(n), planning: null });
+      this.add({ kind: "user", text }, { kind: "info", text: "You said this meanwhile, so it goes into the plan." });
+      return planning.stage === "confirming" ? this.addToGoal(planning.goal, text) : this.revisePlan(planning.draftId, text);
+    }
+    if (askingIn(this.state)) return;
     this.set({ queued: queued.slice(n) });
     this.act(queued.slice(0, n).join("\n\n"));
     this.nextQueued(); // a command that started nothing makes way for the next
@@ -1125,6 +1140,10 @@ export class Conversation {
     this.tick();
   }
 
+  private addToGoal(goal: string, text: string): void {
+    this.startInterview("plan", `${goal}\n\nThe user added, after reading Silverback's brief: ${text}`, INTERVIEW_ROUNDS);
+  }
+
   /** Whether the text answered what is being asked. */
   private reply(planning: NonNullable<Planning>, text: string): boolean {
     switch (planning.stage) {
@@ -1133,7 +1152,7 @@ export class Conversation {
         if (YES.test(text)) this.runCli(["plan", "--json", "--", planning.goal], this.offerDraft, false);
         else if (NO.test(text)) this.info("Stopped; nothing was planned.");
         // A correction to the brief: Silverback takes it in, may ask once more, and briefs again.
-        else this.startInterview("plan", `${planning.goal}\n\nThe user added, after reading Silverback's brief: ${text.trim()}`, INTERVIEW_ROUNDS);
+        else this.addToGoal(planning.goal, text.trim());
         return true;
       case "approving":
         this.set({ planning: null });

@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import picomatch from "picomatch";
 import { isStatePath } from "../core/paths.js";
+import { SECRET_EXCLUDE } from "../index/files.js";
 
 export type DiffSource =
   | { kind: "worktree"; includeUntracked: boolean; paths?: string[] } // uncommitted changes vs HEAD, optionally only `paths`
@@ -13,6 +15,8 @@ export interface CollectedDiff {
   label: string;
   text: string;
   files: string[];
+  /** Changed files that look like secrets: their names only, their content is not in `text`. */
+  withheld: string[];
 }
 
 /** Chimp's notes and the kept agents are committed with the project but are no part of a change under review. */
@@ -21,8 +25,9 @@ const NOT_MEMORY = ["--", ".", ":(exclude).mandrill/memory", ":(exclude).mandril
 export class DiffError extends Error {}
 
 function git(cwd: string, args: string[], okCodes: number[] = [0]): string {
+  // The prefixes stay a/ and b/ whatever the user has set: the paths are read from them.
   // quotepath=off: non-ASCII paths appear as-is in diff headers instead of octal-escaped.
-  const res = spawnSync("git", ["-c", "core.quotepath=off", ...args], { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const res = spawnSync("git", ["-c", "core.quotepath=off", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", ...args], { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   if (res.error) throw new DiffError(`git ${args.join(" ")} failed: ${res.error.message}`);
   if (!okCodes.includes(res.status ?? -1)) {
     throw new DiffError(`git ${args.join(" ")} failed: ${res.stderr.trim() || `exit ${res.status}`}`);
@@ -68,6 +73,38 @@ export function changedFiles(diff: string): string[] {
   return [...files];
 }
 
+const isSecret = picomatch(SECRET_EXCLUDE, { dot: true, nocase: true });
+
+/** Every path one file's part of a diff names, old and new. Rather a word too many than a secret missed. */
+function pathsIn(part: string): string[] {
+  const head = part.split(/^@@/m, 1)[0]!.split("\n");
+  const named = head.flatMap((line) => {
+    const m = /^(?:diff --(?:git|cc|combined)|---|\+\+\+|(?:rename|copy) (?:from|to)) (.+?)\r?$/.exec(line)?.[1]?.split("\t")[0];
+    if (!m) return [];
+    const quoted = [...m.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((q) => unquote(q[1]!));
+    return [m, ...m.split(" "), ...quoted];
+  });
+  return named.flatMap((p) => [p, p.replace(/^[a-z]\//, "")]).map((p) => p.replaceAll("\\", "/").replace(/^\.?\//, "")).filter(Boolean);
+}
+
+/** Takes the content of secret-looking files out of a diff; that they changed stays to be seen. */
+export function withholdSecrets(diff: string): { text: string; withheld: string[] } {
+  // A patch from elsewhere may have no "diff" lines, only "---" and "+++".
+  const starts = /^diff --(?:git|cc|combined) /m.test(diff) ? /^(?=diff --(?:git|cc|combined) )/m : /^(?=--- .*\r?\n\+\+\+ )/m;
+  const withheld: string[] = [];
+  let kept = false;
+  const parts = diff.split(starts).map((part) => {
+    const secret = pathsIn(part).find((p) => isSecret(p));
+    if (secret === undefined) {
+      if (part.trim()) kept = true;
+      return part;
+    }
+    withheld.push(changedFiles(part)[0] ?? secret);
+    return `${part.split("\n", 1)[0]}\n(content withheld: the file looks like it holds secrets)\n`;
+  });
+  return { text: kept ? parts.join("") : "", withheld };
+}
+
 export function collectDiff(cwd: string, source: DiffSource): CollectedDiff {
   let text: string;
   let label: string;
@@ -110,5 +147,6 @@ export function collectDiff(cwd: string, source: DiffSource): CollectedDiff {
       label = source.file === "-" ? "patch from stdin" : `patch ${source.file}`;
       break;
   }
-  return { source, label, text, files: changedFiles(text) };
+  const safe = withholdSecrets(text);
+  return { source, label, ...safe, files: changedFiles(safe.text) };
 }

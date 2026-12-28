@@ -503,6 +503,7 @@ describe("View", () => {
     panel: null,
     snap: { graph, state },
     working: null,
+    steers: true,
     crew: [],
     files: [],
     plans,
@@ -598,7 +599,7 @@ describe("View", () => {
     const out = draw(props({ width: 160, height: 40, graphShown: true, busy: { label: "run", since: 0 }, working: [{ name: "Macaque", node: "docs", job: "repairing (1 of 2)" }] }));
     expect(out).toMatch(/⠋ docs +19s/);
     expect(out).toContain("Macaque repairing (1 of 2)");
-    expect(draw(props({ width: 160, height: 40, graphShown: true, busy: { label: "run", since: 0 }, working: [{ name: "Howler", job: "reviewing the whole plan" }] }))).toContain("⠋ Howler reviewing the whole plan");
+    expect(draw(props({ width: 160, height: 40, graphShown: true, busy: { label: "run", since: 0 }, working: [{ name: "Howler", job: "reviewing the whole plan" }] }))).toMatch(/⠋ Howler +reviewing the whole plan/);
   });
 
   it("shows a multi-line prompt and the second ctrl+c hint", () => {

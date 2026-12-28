@@ -49,7 +49,8 @@ Type what you want, in the TUI or the desktop app. Mandrill is one agent that ke
 reads, changes files in your folder and runs commands, much as Claude Code and OpenCode do.
 
 - The answer appears as it is written, a changed file as a diff, a command with its output (ctrl+o shows all of it).
-- Type while it works to steer it: it reads that after its next step. Until then the message is grey. `esc` stops it; what it did stays,
+- Type while it works to steer it: it reads that after its next step. Until then the message is grey. While `/plan`, `/do` or `/run` is at work
+  it waits for the end; what you say while a plan is made goes into the plan. `esc` stops it; what it did stays,
   and it remembers.
 - It asks before a command it does not know, by the rules under "Commands agents run", and about every git command that changes
   something. It does not ask before editing a file: `/undo` takes back your last message, the files edited for it and

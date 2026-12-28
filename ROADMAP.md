@@ -214,8 +214,10 @@ sınır hatasında duruyor.
 - Gibbon'un önerisi canlı grafa karşı kontrol ediliyor, ama Troop'un uygulamasıyla arasında
   çok kısa bir yarış penceresi var; olursa keşif düğümü "failed" olur, yeniden denenir.
 - Düğüm commit'leri ve merge'ler `--no-verify` ile yapılıyor (projenin git hook'ları çalışmaz).
-- Review diff'i gizli dosya filtresinden geçmiyor: commit edilmemiş bir `.env` değişikliği
-  Howler'a gider (sırları okumak ise politika ile engelli).
+- Review diff'inden sır gibi görünen dosyaların içeriği çıkarılır (`withholdSecrets`); normal bir dosyanın içine
+  yazılmış bir anahtar ise tanınmaz ve Howler'a gider.
+- Masaüstünü paketleyen araçların (`electron-builder`) `tar` ve `minimatch` uyarıları açık: düzelten sürümler ana sürüm
+  değiştiriyor, paketleme denenmeden alınmadı. Bu araçlar uygulamayla gitmez.
 - İptal edilen indeks paketlerinin maliyeti `index` çıktısında sayılmıyor (ledger'da sayılıyor).
 - Plan sonu review yalnız raporlar: kapı düşerse dal olduğu gibi kalır, onarım veya yeniden
   deneme yok. Diff `review.maxDiffBytes`'ı aşarsa plan "failed" görünür (hata metniyle).

@@ -139,7 +139,9 @@ export function renderState(graph: Graph, state: GraphState, color = process.std
       ? paint("green", `Done. Review and merge: git log ${state.baseCommit.slice(0, 9)}..${state.branch} && git merge ${state.branch}`)
       : sum.done
         ? paint("yellow", `The final review failed. mandrill run ${graph.id} reviews it again and adds a node to fix the findings (run.finalRepairs).`)
-        : paint("yellow", `Not finished. Fix what failed (see each node's run record), then: mandrill run ${graph.id}`),
+        : sum.cancelled && !sum.failed
+          ? paint("yellow", `Stopped. What passed is kept; to go on: mandrill run ${graph.id}`)
+          : paint("yellow", `Not finished. Fix what failed (see each node's run record), then: mandrill run ${graph.id}`),
   );
   return lines.join("\n");
 }

@@ -7,7 +7,7 @@ import type { GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
 import { copy } from "./clipboard.js";
 import { mouseEvents, mouseWorks, MOUSE_OFF, MOUSE_ON, paint, selectedParts, textOf, type Cell, type Part } from "./select.js";
-import { atWork, sayWorking, stopsOf, workingOn, type Working } from "./agents.js";
+import { atWork, stopsOf, workingOn, type Working } from "./agents.js";
 import { argHint, type Asked, atToken, ghostFor, menuItems, PICKS_PLUGIN, picksModel, type MenuItem, type ModelGroup, type PluginChoice } from "./commands.js";
 import { askingIn, Conversation, helpText, type Busy, type ConversationState, type Entry, type Planning } from "./conversation.js";
 import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
@@ -56,6 +56,8 @@ export interface ViewProps {
   working: Working[] | null;
   /** The agents shown at work until then. */
   crew: string[];
+  /** What is typed now reaches the one at work. */
+  steers: boolean;
   plans: PlanRow[];
   sessions: SessionInfo[];
   session: string | null;
@@ -183,8 +185,9 @@ function PlanPanel(p: { snap: Snapshot; working: Working[] | null; following: bo
       : [[`${graph.nodes.length} nodes · not run yet`, undefined]];
   const cost = (sum?.costUsd ?? 0) + graph.costUsd;
   const name = steps ? "one change" : `${graph.id}${p.following ? "" : " (pinned)"}`;
+  // Who works on the plan as a whole stands in the line under this panel.
   const overall = steps ? undefined : workingOn(p.working);
-  const room = Math.max(1, p.height - 3 - (overall ? 2 : 0)); // goal, progress, gap; a gap and the phase
+  const room = Math.max(1, p.height - 3); // goal, progress, gap
   const view = graphLines(graph, state, p.now, p.frame, p.working, inner, room);
   // Below the graph, in the rows it leaves free (less a gap and the title): what the run left to look at.
   const openRows = openLines(overall ? [] : (p.snap.open ?? []), inner, room - view.lines.length - 2);
@@ -239,13 +242,6 @@ function PlanPanel(p: { snap: Snapshot; working: Working[] | null; following: bo
               {row}
             </Text>
           ))}
-        </Box>
-      )}
-      {overall && (
-        <Box marginTop={1} height={1} flexShrink={0}>
-          <Text color={RUN_COLOR} wrap="truncate-end">
-            {SPINNER[p.frame % SPINNER.length]} {sayWorking(overall)}
-          </Text>
         </Box>
       )}
     </Box>
@@ -618,7 +614,7 @@ export function View(p: ViewProps) {
           </Box>
         ) : (
           <>
-            <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={p.busy ? "type to steer it; esc stops it" : placeholder(p.planning)} search={p.search} history={p.history} width={p.width} />
+            <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={p.busy ? (p.steers ? "type to steer it; esc stops it" : "type what comes next, it waits; esc stops this") : placeholder(p.planning)} search={p.search} history={p.history} width={p.width} />
             {sugg > 0 && <Suggestions items={menu} selected={p.menuIdx} />}
             {status.length > 0 && (
               <Box flexDirection="column" paddingX={2 + p.status!.padding} width={p.width} height={status.length} overflow="hidden">
@@ -1045,6 +1041,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       snap={snap}
       working={s.working}
       crew={s.crew}
+      steers={s.steers}
       plans={s.plans}
       sessions={sessions}
       session={s.session}
