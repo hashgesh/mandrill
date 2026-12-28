@@ -79,7 +79,8 @@ describe("locks", () => {
   });
 });
 
-describe("a change made beside other work", () => {
+// Each runs dozens of git commands, which take seconds on a slow Windows machine.
+describe("a change made beside other work", { timeout: 30_000 }, () => {
   const config = ConfigSchema.parse({ work: { review: false, maxRepairs: 0 } });
   const does = (act: (cwd: string) => void) => ({
     worker: vi.fn(async (req: WorkerRequest) => {
