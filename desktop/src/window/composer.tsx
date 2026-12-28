@@ -25,7 +25,7 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
   useEffect(() => {
     setAt(0);
     if (!text.startsWith("/") && !/(?:^|\s)@\S*$/.test(text)) return setMenu({ for: text, items: [] });
-    if (text.startsWith("/model ")) void mandrill.loadModels();
+    if (/^\/(?:permissions )?model /i.test(text)) void mandrill.loadModels();
     let current = true;
     void mandrill.menu(text).then((found) => current && setMenu({ for: text, items: found }));
     return () => void (current = false);

@@ -12,7 +12,7 @@ import { loadState } from "mandrill-cli/dist/graph/store.js";
 import { currentBranch } from "mandrill-cli/dist/graph/merge.js";
 import { summarize } from "mandrill-cli/dist/graph/troop.js";
 import { agentFor } from "mandrill-cli/dist/graph/crew.js";
-import { menuItems } from "mandrill-cli/dist/tui/commands.js";
+import { menuItems, picksModel } from "mandrill-cli/dist/tui/commands.js";
 import { asking, Conversation, helpText } from "mandrill-cli/dist/tui/conversation.js";
 import { doSnapshot } from "mandrill-cli/dist/tui/graph.js";
 import { TABS, type Tab } from "mandrill-cli/dist/tui/panel.js";
@@ -314,7 +314,7 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
     const typed = text(v);
     const mention = /(?:^|\s)@\S*$/.test(typed);
     const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, models, files: mention ? d.talk.mentionFiles() : [], skills: typed.startsWith("/skill ") ? d.talk.skills() : [] });
-    return items.filter((i) => i.key !== "update").slice(0, typed.startsWith("/model ") ? 1000 : 50);
+    return items.filter((i) => i.key !== "update").slice(0, picksModel(typed) ? 1000 : 50);
   },
   history: (d) => d.talk?.history ?? [],
   panel: (d, v) => d.talk?.panel(tab(v)) ?? [],

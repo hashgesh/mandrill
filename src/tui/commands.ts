@@ -74,7 +74,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "providers", description: "add model providers and their API keys, and see whether they answer" },
   { name: "skill", args: "[skill] [request]", description: "have Capuchin carry out a skill, such as a commit or a release" },
   { name: "skills", args: "[add|update|remove]", description: "the skills there are; add those of a repository, a plugin or a folder" },
-  { name: "permissions", args: "[allow|ask|deny|mode]", description: "which commands agents may run without asking you" },
+  { name: "permissions", args: "[allow|ask|deny|mode|model]", description: "which commands agents may run without asking you" },
   { name: "verbose", args: "[on|off]", description: "show every tool call and the commands run, or a line for each agent (ctrl+o)" },
   { name: "resume", args: "[session]", description: "go back to an earlier conversation" },
   { name: "clear", description: "start a new conversation; this one stays in /resume" },
@@ -179,12 +179,17 @@ const PARTS: Record<string, { word: string; detail: string; more: boolean }[]> =
     { word: "mode auto", detail: "Vervet looks at them first; you are asked when it is not sure", more: false },
     { word: "mode allow", detail: "everything that is not denied runs", more: false },
     { word: "mode off", detail: "agents run no commands", more: false },
+    { word: "model", detail: "which model looks at them in auto mode", more: true },
     { word: "allow", detail: 'run it without asking, e.g. npm run lint *', more: true },
     { word: "ask", detail: "always ask, whatever else allows it", more: true },
     { word: "deny", detail: "never run it", more: true },
     { word: "remove", detail: "take back one of your rules", more: true },
   ],
 };
+
+/** Where a model is picked from the list: for the agents, or for looking at commands in auto mode. */
+const MODEL_MENU = /^\/(model|permissions model) (.*)$/i;
+export const picksModel = (text: string): boolean => MODEL_MENU.test(text);
 
 /**
  * The menu for what is typed: commands after "/"; after "/run " or "/open "
@@ -193,13 +198,14 @@ const PARTS: Record<string, { word: string; detail: string; more: boolean }[]> =
  */
 export function menuItems(text: string, ctx: MenuContext, now = Date.now()): MenuItem[] {
   if (atToken(text) !== null) return fileItems(text, ctx.files ?? []);
-  const model = /^\/model (.*)$/i.exec(text);
+  const model = MODEL_MENU.exec(text);
   if (model) {
-    const q = model[1]!.trim().toLowerCase();
+    const command = model[1]!.toLowerCase();
+    const q = model[2]!.trim().toLowerCase();
     const groups = ctx.models ?? [{ name: "the models", loading: true, models: [], problem: null }];
     const all = groups.flatMap((g) => g.models);
     // The one in use: named exactly, else the alias that resolves to it.
-    const inUse = all.find((m) => m.value === ctx.model) ?? (ctx.model === undefined ? undefined : all.find((m) => m.resolvedModel === ctx.model));
+    const inUse = command !== "model" ? undefined : all.find((m) => m.value === ctx.model) ?? (ctx.model === undefined ? undefined : all.find((m) => m.resolvedModel === ctx.model));
     const found = all.filter((m) => !q || `${m.value} ${m.displayName} ${m.description}`.toLowerCase().includes(q));
     // An id typed in full comes before the longer ones that hold it.
     const exact = found.filter((m) => m.value.toLowerCase() === q);
@@ -207,8 +213,8 @@ export function menuItems(text: string, ctx: MenuContext, now = Date.now()): Men
       key: m.value,
       label: `${m === inUse ? "●" : " "} ${m.displayName}`,
       detail: m.description,
-      complete: `/model ${m.value}`,
-      submit: `/model ${m.value}` as string | null,
+      complete: `/${command} ${m.value}`,
+      submit: `/${command} ${m.value}` as string | null,
     }));
     // What is still to come, or missing and why. Enter there uses what was typed, so no list has to be waited for.
     const notes = groups.filter((g) => (g.loading || g.problem) && (!q || !rows.length || g.name.startsWith(q.split("/")[0]!)));
@@ -332,8 +338,8 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
     }
     case "permissions": {
       const [what = "list", ...of] = rest;
-      if (!["list", "allow", "ask", "deny", "remove", "mode"].includes(what)) return { kind: "error", message: "/permissions takes allow, ask, deny, remove or mode, or nothing." };
-      if (what !== "list" && !of.length) return { kind: "error", message: what === "mode" ? "/permissions mode takes ask, auto, allow, off or config." : `/permissions ${what} needs a command, e.g. npm run lint *` };
+      if (!["list", "allow", "ask", "deny", "remove", "mode", "model"].includes(what)) return { kind: "error", message: "/permissions takes allow, ask, deny, remove, mode or model, or nothing." };
+      if (what !== "list" && !of.length) return { kind: "error", message: what === "mode" ? "/permissions mode takes ask, auto, allow, off or config." : what === "model" ? "/permissions model needs a model, or config; type a space after it to pick one." : `/permissions ${what} needs a command, e.g. npm run lint *` };
       return { kind: "cli", args: ["permissions", what, ...(of.length ? ["--", of.join(" ")] : [])] };
     }
     case "verbose": {

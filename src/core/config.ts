@@ -333,7 +333,7 @@ export function loadConfig(file: string): MandrillConfig {
   // What the user said of commands in this project; the allowed ones are read anew for each command (permissions()).
   const own = readPermissions(root);
   const { shell } = config.work;
-  config.work.shell = { ...shell, mode: own.mode ?? shell.mode, ask: [...new Set([...shell.ask, ...own.ask])], deny: [...new Set([...shell.deny, ...own.deny])] };
+  config.work.shell = { ...shell, mode: own.mode ?? shell.mode, ...(own.model ? { model: own.model } : {}), ask: [...new Set([...shell.ask, ...own.ask])], deny: [...new Set([...shell.deny, ...own.deny])] };
   const model = process.env[MODEL_ENV] || pickedModel(root);
   return model ? { ...config, model } : config;
 }

@@ -15,4 +15,5 @@
 - [x] Plugin ve skill eklenebilir olsun (skill-hive pakete dahil değil, eklenebiliyor)
 - [x] Classifier ve allow / deny / ask mantığı, Claude Code'daki gibi
 - [x] Aynı projede aynı anda çalışınca karışmasın: kilit, ama engel değil, worktree'de çalışsınlar
+- [x] Classifier modeli seçilebilsin
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

@@ -9,7 +9,7 @@ import path from "node:path";
 import { openLines, searchHistory, View, type ViewProps } from "../src/tui/app.js";
 import { activeAgents, agentsIn, shortPhase } from "../src/tui/agents.js";
 import { parsePhase, planFacts, stepLabel } from "../src/tui/conversation.js";
-import { menuItems as realMenu } from "../src/tui/commands.js";
+import { menuItems as realMenu, picksModel } from "../src/tui/commands.js";
 import { answerMenu, argHint, atToken, ghostFor, intentsFor, menuItems as menuFor, parseInput, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
 import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
 import { at as textAt, edit, EMPTY, insert, verticalMove } from "../src/tui/editor.js";
@@ -861,6 +861,7 @@ describe("skills, permissions and providers in the input", () => {
     expect(args("/skills add a/b")).toEqual(["skill", "add", "--", "a/b"]);
     expect(args("/permissions deny rm -rf *")).toEqual(["permissions", "deny", "--", "rm -rf *"]);
     expect(args("/permissions mode auto")).toEqual(["permissions", "mode", "--", "auto"]);
+    expect(args("/permissions model ollama/x")).toEqual(["permissions", "model", "--", "ollama/x"]);
     expect([args("/skills add"), args("/permissions nope"), args("/skill"), args("/providers")]).toEqual(["error", "error", "error", "providers"]);
     expect(parseInput("/skill git:commit all of it", null)).toEqual({ kind: "skill", name: "git:commit", request: "all of it" });
   });
@@ -871,5 +872,8 @@ describe("skills, permissions and providers in the input", () => {
     expect(realMenu("/skill com", { ...ctx, skills }).map((i) => [i.complete, i.submit])).toEqual([["/skill git:commit ", null]]);
     expect(realMenu("/skill ", ctx)[0]!.complete).toBe("/skills add ");
     expect(realMenu("/permissions mode a", ctx).map((i) => i.submit)).toEqual(["/permissions mode ask", "/permissions mode auto", "/permissions mode allow"]);
+    const models = [{ name: "claude", loading: false, problem: null, models: [{ value: "small", displayName: "Small", description: "" }, { value: "big", displayName: "Big", description: "" }] }];
+    expect(realMenu("/permissions model sm", { ...ctx, models, model: "small" }).map((i) => [i.label, i.submit])).toEqual([["  Small", "/permissions model small"]]);
+    expect([picksModel("/permissions model "), picksModel("/model "), picksModel("/permissions mode")]).toEqual([true, true, false]);
   });
 });

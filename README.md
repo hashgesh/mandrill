@@ -136,7 +136,8 @@ others go on. Where nobody can be asked (a pipe, CI) such a command is not run.
   this project: `/permissions allow npm run lint *`, `/permissions deny npm publish *`, `/permissions mode auto`.
 - `"auto"` as the mode has Vervet, a small agent call, look at each command no rule settles. What it finds harmless and
   part of the task runs; about the rest you are asked, with its reason. It cannot overrule a rule, and it can be wrong:
-  put what must never run under `deny`. `work.shell.model` gives it a model of its own.
+  put what must never run under `deny`. `/permissions model <model>` gives it a model of its own for this project, `work.shell.model`
+  in your config for all of them; a small, fast one will do.
 - `"allow"` as the mode runs every command that is not denied without asking, `"off"` gives no shell. `npm test` in a list is that
   command only; `npm test *` takes any arguments. In a line with `&&`, `;` or `|` every part must be allowed.
 - What you allow from now on is kept outside the repository; `/config` in the TUI shows it and the file it is in.

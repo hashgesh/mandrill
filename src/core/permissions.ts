@@ -13,6 +13,8 @@ export type ShellMode = (typeof SHELL_MODES)[number];
 export interface PermissionRules extends Record<RuleKind, string[]> {
   /** Over the config's, when set. */
   mode?: ShellMode;
+  /** The model that looks at commands in auto mode; over the config's too. */
+  model?: string;
 }
 
 export const permissionsFile = (root: string): string => path.join(sessionsDir(root), "permissions.json");
@@ -26,7 +28,8 @@ export function readPermissions(root: string): PermissionRules {
   }
   const list = (k: RuleKind) => (Array.isArray(raw[k]) ? raw[k].filter((r): r is string => typeof r === "string" && r.trim() !== "") : []);
   const mode = SHELL_MODES.find((m) => m === raw.mode);
-  return { allow: list("allow"), ask: list("ask"), deny: list("deny"), ...(mode ? { mode } : {}) };
+  const model = typeof raw.model === "string" ? raw.model.trim() : "";
+  return { allow: list("allow"), ask: list("ask"), deny: list("deny"), ...(mode ? { mode } : {}), ...(model ? { model } : {}) };
 }
 
 export function changePermissions(root: string, change: (now: PermissionRules) => PermissionRules): PermissionRules {

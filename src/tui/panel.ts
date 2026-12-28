@@ -121,6 +121,7 @@ function configRows(p: PanelInput, config: MandrillConfig | null, problem: strin
           fact("Gates", list(config.work.gates)),
           fact("Format", list(config.work.format)),
           fact("Agents' shell", SHELL_MODE[config.work.shell.mode]),
+          ...(config.work.shell.mode === "auto" ? [fact("Vervet", `${config.work.shell.model ?? "the model above"}; /permissions model picks another`)] : []),
           ...(["ask", "auto"].includes(config.work.shell.mode) ? [fact("Allowed", list([...config.work.shell.allow, ...own]))] : []),
           ...(config.work.shell.ask.length ? [fact("Always asked", list(config.work.shell.ask))] : []),
           ...(config.work.shell.deny.length ? [fact("Refused", list(config.work.shell.deny))] : []),

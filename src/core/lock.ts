@@ -84,7 +84,10 @@ export function takeLock(paths: MandrillPaths, name: string, what: string): { re
       writeFileSync(file, JSON.stringify(mine), { flag: "wx" });
       return { release: hold(file, mine) };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      const { code } = err as NodeJS.ErrnoException;
+      // Windows says EPERM or the like for a file that is just being deleted.
+      if (process.platform === "win32" && tries < 4 && ["EPERM", "EACCES", "EBUSY"].includes(code ?? "")) continue;
+      if (code !== "EEXIST") throw err;
     }
     const now = look(file);
     if (now?.held) return { holder: now.lock ?? UNKNOWN };

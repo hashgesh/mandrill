@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkerRequest } from "../src/agents/worker.js";
 import { ConfigSchema } from "../src/core/config.js";
@@ -49,7 +50,7 @@ describe("locks", () => {
     mkdirSync(path.dirname(lockFile(root)), { recursive: true });
     writeFileSync(lockFile(root), "{}");
     utimesSync(lockFile(root), new Date(0), new Date(0));
-    const script = `import { takeLock } from ${JSON.stringify(path.resolve("src/core/lock.ts"))};
+    const script = `import { takeLock } from ${JSON.stringify(pathToFileURL("src/core/lock.ts").href)};
       const got = takeLock({ cache: ${JSON.stringify(path.join(root, ".mandrill/cache"))} }, "checkout", "x");
       console.log("release" in got ? "got" : "no"); process.stdin.resume(); process.stdin.on("end", () => process.exit());`;
     const kids = Array.from({ length: 5 }, () => spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { stdio: ["pipe", "pipe", "inherit"] }));

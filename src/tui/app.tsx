@@ -7,7 +7,7 @@ import { summarize } from "../graph/troop.js";
 import { copy } from "./clipboard.js";
 import { mouseEvents, mouseWorks, MOUSE_OFF, MOUSE_ON, paint, selectedParts, textOf, type Cell, type Part } from "./select.js";
 import { activeAgents, AGENTS, stopsOf } from "./agents.js";
-import { answerMenu, argHint, atToken, ghostFor, menuItems, type MenuItem, type ModelGroup } from "./commands.js";
+import { answerMenu, argHint, atToken, ghostFor, menuItems, picksModel, type MenuItem, type ModelGroup } from "./commands.js";
 import { asking, Conversation, helpText, type Busy, type Entry, type Planning } from "./conversation.js";
 import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
@@ -741,7 +741,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   useEffect(() => {
     if (picking) setSessions(talk.sessions());
   }, [picking, talk]);
-  const pickingModel = editor.text.startsWith("/model ");
+  const pickingModel = picksModel(editor.text);
   useEffect(() => {
     if (pickingModel) void talk.loadModels();
   }, [pickingModel, talk]);

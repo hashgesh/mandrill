@@ -40,7 +40,9 @@ describe("allow, ask and deny", () => {
     writeFileSync(userConfigFile(), JSON.stringify({ work: { shell: { mode: "ask", ask: ["a"] } } }));
     writeFileSync(config, JSON.stringify({ work: { shell: { mode: "auto", ask: ["b"] } } }));
     expect(loadConfig(config).work.shell).toMatchObject({ mode: "ask", ask: ["a", "b"] });
-    changePermissions(r, (now) => ({ ...now, mode: "auto", deny: ["c"] }));
+    expect(loadConfig(config).work.shell.model).toBeUndefined();
+    changePermissions(r, (now) => ({ ...now, mode: "auto", model: "small", deny: ["c"] }));
+    expect(loadConfig(config).work.shell.model).toBe("small");
     expect(loadConfig(config).work.shell).toMatchObject({ mode: "auto", ask: ["a", "b"], deny: ["c"] });
   });
 });

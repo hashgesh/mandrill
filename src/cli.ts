@@ -30,7 +30,7 @@ import { memoryAccess } from "./memory/access.js";
 import { describe } from "./memory/describe.js";
 import { loadDescription } from "./memory/store.js";
 import { finishedDo, finishedRun, remember, type FinishedWork } from "./memory/remember.js";
-import { keyNote, providers } from "./core/providers.js";
+import { keyNote, modelProblems, providers } from "./core/providers.js";
 import { ScanError } from "./index/files.js";
 import { changesApart, runApart } from "./graph/apart.js";
 import { runGraph } from "./graph/execute.js";
@@ -762,9 +762,11 @@ permissionsCommand
   .description("The mode and the rules that count here, yours and the config's.")
   .action(() => {
     const root = permissionsRoot();
-    const { shell } = loadConfig(mandrillPaths(root).config).work;
+    const config = loadConfig(mandrillPaths(root).config);
+    const { shell } = config.work;
     const own = readPermissions(root);
     console.log(`mode   ${shell.mode}${own.mode ? "" : " (from the config)"}`);
+    console.log(`model  ${shell.model ?? config.model}${own.model ? "" : shell.model ? " (from the config)" : " (the one the agents use)"}${shell.mode === "auto" ? "" : ", for auto mode"}`);
     for (const kind of RULE_KINDS) for (const r of new Set([...shell[kind], ...own[kind]])) console.log(`${kind.padEnd(6)} ${r}${own[kind].includes(r) ? "" : " (from the config)"}`);
     console.log(`\nGates and plain reads always run. "npm test" is that command only, "npm test *" also with anything after it.`);
   });
@@ -797,6 +799,20 @@ permissionsCommand
     if (mode !== "config" && !(SHELL_MODES as readonly string[]).includes(mode)) throw new UsageError(`Expected one of ${[...SHELL_MODES, "config"].join(", ")}.`);
     changePermissions(permissionsRoot(), ({ mode: _before, ...rules }) => (mode === "config" ? rules : { ...rules, mode: mode as ShellMode }));
     console.log(`mode ${mode}`);
+  });
+permissionsCommand
+  .command("model")
+  .description("The model that looks at commands in auto mode. A small, fast one will do. config: as the config says.")
+  .argument("<model>", "a model as mandrill models lists it, or config")
+  .action((name: string) => {
+    const root = permissionsRoot();
+    const model = name.trim();
+    if (!model) throw new UsageError("Name a model; mandrill models lists them.");
+    const config = loadConfig(mandrillPaths(root).config); // knows the providers
+    const problems = model === "config" ? [] : modelProblems([model]);
+    if (problems.length) throw new UsageError(problems.join("\n"));
+    changePermissions(root, ({ model: _before, ...rest }) => (model === "config" ? rest : { ...rest, model }));
+    console.log(`model ${model}${config.work.shell.mode === "auto" ? "" : `; it is used in auto mode, and the mode is ${config.work.shell.mode} (mandrill permissions mode auto)`}`);
   });
 
 program
