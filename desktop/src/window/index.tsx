@@ -57,15 +57,16 @@ function GetClaude({ claude }: { claude: Claude }) {
   );
 }
 
-function Start({ problem, claude, open }: { problem: string; claude: Claude; open: (folder?: string) => void }) {
+function Start({ problem, claude, open, failed }: { problem: string; claude: Claude; open: (folder?: string) => void; failed: (problem: string) => void }) {
   const [recent, setRecent] = useState<string[]>([]);
   useEffect(() => void mandrill.recent().then(setRecent), []);
   return (
     <main className="start">
       <Mascot height={216} />
       <h1>Mandrill</h1>
-      <p>Say what you want in a project. Mandrill answers, changes or plans it, and checks the work.</p>
+      <p>Say what you want, in a project or on this computer. In a project Mandrill plans it and checks the work.</p>
       <button className="primary" onClick={() => open()}>Open a folder</button>
+      <button onClick={() => void mandrill.openHome().then((p) => p && failed(p), (e: Error) => failed(e.message))}>Set something up, without a project</button>
       {problem && <p className="problem">{problem}</p>}
       <GetClaude claude={claude} />
       {recent.length > 0 && (
@@ -301,7 +302,7 @@ function App() {
   const open = useCallback((folder?: string) => void mandrill.open(folder).then((p) => p !== null && setProblem(p), (e: Error) => setProblem(e.message)), []);
   const moving = !!project && (project.busy !== null || Object.values(project.graph?.state?.nodes ?? {}).some((n) => n.status === "running"));
   const now = useNow(moving);
-  if (!project) return <Drop onDrop={(files) => void mandrill.openDropped(files).then((p) => p !== null && setProblem(p))}><Start problem={problem} claude={claude} open={open} /></Drop>;
+  if (!project) return <Drop onDrop={(files) => void mandrill.openDropped(files).then((p) => p !== null && setProblem(p))}><Start problem={problem} claude={claude} open={open} failed={setProblem} /></Drop>;
 
   const pickModel = () => {
     setTab(null);
@@ -341,8 +342,8 @@ function App() {
           {waiting && <GetClaude claude={claude} />}
           {!project.isRepo && (
             <div className="notice">
-              <span>This folder is not a git repository, and Mandrill keeps every change in git.</span>
-              <button disabled={project.busy !== null} onClick={() => void mandrill.submit("!git init")}>Start one here</button>
+              <span>This folder is not a git repository: work is done here directly, without plans, checks or a review.</span>
+              <button disabled={project.busy !== null} onClick={() => void mandrill.submit("!git init")}>Make it one</button>
             </div>
           )}
           {project.busy && (

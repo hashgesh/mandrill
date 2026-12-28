@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, type Dirent } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import picomatch from "picomatch";
@@ -23,6 +23,8 @@ const exec = promisify(execFile);
 const MAX_LINES = 2000;
 const MAX_LINE = 2000;
 const MAX_MATCHES = 250;
+/** Entries looked at when git does not list them. */
+const MAX_WALK = 50_000;
 
 const define = <S extends z.ZodObject>(name: string, description: string, input: S, run: (i: z.infer<S>) => Promise<string> | string): AgentTool => ({
   name,
@@ -44,6 +46,29 @@ export function fileTools(cwd: string, signal?: AbortSignal): AgentTool[] {
   const git = async (args: string[]) => {
     const { stdout } = await exec("git", ["-c", "core.quotePath=false", ...args], { cwd: root, maxBuffer: 64 * 1024 * 1024, timeout: 30_000, signal });
     return stdout;
+  };
+  let repo: Promise<boolean> | undefined;
+  const inRepo = () => (repo ??= git(["rev-parse", "--is-inside-work-tree"]).then(() => true, () => false));
+  /** A folder's files without git; packages are left out, as they are where git ignores them. */
+  const walk = (under: string) => {
+    const files: string[] = [];
+    const open = [under];
+    for (let seen = 0; open.length && seen < MAX_WALK; ) {
+      const dir = open.pop()!;
+      let entries: Dirent[];
+      try {
+        entries = readdirSync(path.join(root, dir), { withFileTypes: true });
+      } catch {
+        continue; // not ours to read
+      }
+      seen += entries.length;
+      for (const e of entries) {
+        const rel = dir ? `${dir}/${e.name}` : e.name;
+        if (!e.isDirectory()) files.push(rel);
+        else if (e.name !== ".git" && e.name !== "node_modules") open.push(rel);
+      }
+    }
+    return files;
   };
   const text = (abs: string, p: string) => {
     if (!existsSync(abs)) throw new Error(`${p} does not exist.`);
@@ -77,9 +102,9 @@ export function fileTools(cwd: string, signal?: AbortSignal): AgentTool[] {
       'Lists the repository\'s files whose path, relative to `path` (default: the repository root), matches a glob such as "src/**/*.ts". Ignored files are left out.',
       z.object({ pattern: z.string(), path: z.string().optional() }),
       async ({ pattern, path: under }) => {
-        const dir = path.relative(root, resolve(under ?? "."));
+        const dir = path.relative(root, resolve(under ?? ".")).split(path.sep).join("/");
         const match = picomatch(pattern, { dot: true });
-        const files = (await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).split("\0");
+        const files = (await inRepo()) ? (await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).split("\0") : walk(dir);
         const hits = [...new Set(files)].filter((f) => f && (!dir || f.startsWith(`${dir}/`)) && match(dir ? f.slice(dir.length + 1) : f) && existsSync(path.join(root, f)));
         return hits.length ? capped(hits.sort(), MAX_MATCHES) : "No files match.";
       },
@@ -107,7 +132,7 @@ export function fileTools(cwd: string, signal?: AbortSignal): AgentTool[] {
         const context = mode === "content" ? (["-A", "-B", "-C"] as const).flatMap((k) => (i[k] ? [`${k}${i[k]}`] : [])) : [];
         const flags = [
           // One file is searched even when git ignores it; a directory only in what git would show.
-          file ? "--no-index" : "--untracked",
+          file || !(await inRepo()) ? "--no-index" : "--untracked",
           "-I",
           ...(i["-i"] ? ["-i"] : []),
           ...(mode === "files_with_matches" ? ["-l"] : mode === "count" ? ["-c"] : i["-n"] === false ? [] : ["-n"]),

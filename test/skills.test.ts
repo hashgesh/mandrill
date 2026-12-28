@@ -7,7 +7,8 @@ import type { WorkerRequest } from "../src/agents/worker.js";
 import { ConfigSchema } from "../src/core/config.js";
 import { mandrillPaths, userConfigDir } from "../src/core/paths.js";
 import { runSkill } from "../src/skills/run.js";
-import { addedSources, addSkills, findSkill, loadSkills, parseSkill, readSkill, removeSkills } from "../src/skills/store.js";
+import { addMarket, findPlugin, loadMarkets, removeMarket } from "../src/skills/market.js";
+import { addedSources, addSkills, findSkill, installPlugin, loadSkills, parseSkill, readSkill, removeSkills } from "../src/skills/store.js";
 import { runCommandGate } from "../src/work/gates.js";
 import { permissions, type Asker } from "../src/work/shell.js";
 import { runWork } from "../src/work/run.js";
@@ -132,3 +133,72 @@ describe("runSkill", () => {
   });
 });
 
+
+describe("marketplaces", () => {
+  const list = (dir: string, plugins: object[], more: object = {}) => write(path.join(dir, ".claude-plugin/marketplace.json"), JSON.stringify({ name: "bazaar", owner: { name: "x" }, plugins, ...more }));
+  const bazaar = () => {
+    const dir = market();
+    list(dir, [
+      { name: "git-work", source: "./plugins/git-work", description: "Git\nwork" },
+      { name: "tours", source: "./", strict: false, skills: ["./loose"] },
+      { name: "out", source: "../" },
+      { name: "gone", source: "./nothing" },
+      { name: "packed", source: { source: "npm", package: "x" } },
+      { name: "elsewhere", source: { source: "github", repo: "a/b", ref: "v1" } },
+      { name: "local", source: { source: "url", url: dir } },
+      { name: "../bad", source: "./" },
+    ]);
+    return dir;
+  };
+
+  it("adds one from a folder and installs a plugin's skills alone", async () => {
+    const paths = mandrillPaths(tempRepo());
+    const dir = bazaar();
+    expect((await addMarket(dir)).plugins.map((p) => p.name)).toEqual(["git-work", "tours", "out", "gone", "packed", "elsewhere", "local"]);
+    expect(loadSkills(paths, config)).toEqual([]); // nothing is installed by adding it
+    installPlugin("git-work@bazaar");
+    installPlugin("tours");
+    expect(loadSkills(paths, config).map((s) => s.id).sort()).toEqual(["git-work:commit", "tours:tour"]);
+    expect(addedSources().map((s) => s.name)).toEqual(["git-work@bazaar", "tours@bazaar"]);
+    write(path.join(dir, "plugins/git-work/skills/tag/SKILL.md"), skill("tag"));
+    installPlugin("git-work@bazaar"); // again = an update
+    expect(loadSkills(paths, config).map((s) => s.id)).toContain("git-work:tag");
+    removeSkills("git-work");
+    expect(loadSkills(paths, config).map((s) => s.id)).toEqual(["tours:tour"]);
+    installPlugin("tours", paths);
+    expect(addedSources(paths).map((s) => s.name)).toEqual(["tours@bazaar"]);
+  });
+
+  it("refuses a plugin outside it, one that is missing, a package, and a folder of this computer named by it", async () => {
+    await addMarket(path.join(bazaar(), ".claude-plugin/marketplace.json")); // the file's own path does too
+    expect(() => installPlugin("out")).toThrow(/outside/);
+    expect(() => installPlugin("gone")).toThrow(/no such folder/);
+    expect(() => installPlugin("packed")).toThrow(/package/);
+    expect(() => installPlugin("local")).toThrow(/neither/);
+    expect(() => installPlugin("nope")).toThrow(/no plugin nope/);
+    expect(() => installPlugin("tours@other")).toThrow(/no marketplace other/);
+    expect(findPlugin("elsewhere").plugin.source).toEqual({ from: "a/b", ref: "v1", sha: undefined });
+  });
+
+  it("reads a folder's list as it is now, and lets no other place take its name", async () => {
+    const dir = bazaar();
+    await addMarket(dir);
+    list(dir, [{ name: "new", source: "./loose" }]);
+    expect(loadMarkets().map((m) => m.plugins.map((p) => p.name))).toEqual([["new"]]);
+    await expect(addMarket(bazaar())).rejects.toThrow(/already/);
+    await expect(addMarket(market())).rejects.toThrow(/no marketplace/);
+    removeMarket("bazaar");
+    expect(loadMarkets()).toEqual([]);
+    expect(() => removeMarket("../../x")).toThrow(/There is no marketplace/);
+  });
+
+  it("adds one by the address of its file, whose own folders it cannot get", async () => {
+    const get = vi.fn(async (url: string) => ({ ok: true, url, text: async () => JSON.stringify({ name: "web", plugins: [{ name: "in", source: "./in" }] }) }));
+    vi.stubGlobal("fetch", get);
+    await addMarket("https://x.dev/marketplace.json");
+    expect(() => installPlugin("in@web")).toThrow(/Add the repository instead/);
+    await expect(addMarket("http://x.dev/marketplace.json")).rejects.toThrow(/neither/);
+    expect(get).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+});

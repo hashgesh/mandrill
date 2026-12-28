@@ -1,18 +1,19 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, session, shell, type MenuItemConstructorOptions } from "electron";
 import updater from "electron-updater";
 import { loadConfig } from "mandrill-cli/dist/core/config.js";
 import { CHECKOUT, holderOf } from "mandrill-cli/dist/core/lock.js";
-import { findRepoRoot, mandrillPaths } from "mandrill-cli/dist/core/paths.js";
+import { findRepoRoot, workPaths } from "mandrill-cli/dist/core/paths.js";
 import { branchExists } from "mandrill-cli/dist/graph/git.js";
 import { loadState } from "mandrill-cli/dist/graph/store.js";
 import { currentBranch } from "mandrill-cli/dist/graph/merge.js";
 import { summarize } from "mandrill-cli/dist/graph/troop.js";
 import { agentFor } from "mandrill-cli/dist/graph/crew.js";
-import { menuItems, picksModel } from "mandrill-cli/dist/tui/commands.js";
+import { menuItems, PICKS_PLUGIN, picksModel } from "mandrill-cli/dist/tui/commands.js";
 import { asking, Conversation, helpText } from "mandrill-cli/dist/tui/conversation.js";
 import { doSnapshot } from "mandrill-cli/dist/tui/graph.js";
 import { TABS, type Tab } from "mandrill-cli/dist/tui/panel.js";
@@ -53,7 +54,7 @@ class Desk {
   constructor(readonly window: BrowserWindow) {}
 
   open(folder: string): void {
-    const paths = mandrillPaths(findRepoRoot(folder) ?? folder);
+    const paths = workPaths(folder);
     const model = loadConfig(paths.config).model; // fails here, before anything is replaced, on a config that cannot be read
     this.close();
     const talk = new Conversation({
@@ -295,6 +296,7 @@ async function commitChanges(desk: Desk, value: unknown): Promise<string> {
 const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
   version: () => version,
   recent: () => recent(),
+  openHome: (d) => openFolder(d, homedir()),
   open: (d, v) => openFolder(d, v === undefined ? undefined : text(v)),
   submit: (d, v) => d.talk?.submit(text(v)),
   interrupt: (d) => d.talk?.interrupt(),
@@ -313,7 +315,7 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
     const { plans, snap, session: current, model, models } = d.talk.state;
     const typed = text(v);
     const mention = /(?:^|\s)@\S*$/.test(typed);
-    const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, models, files: mention ? d.talk.mentionFiles() : [], skills: typed.startsWith("/skill ") ? d.talk.skills() : [] });
+    const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, models, files: mention ? d.talk.mentionFiles() : [], skills: typed.startsWith("/skill ") ? d.talk.skills() : [], plugins: PICKS_PLUGIN.test(typed) ? d.talk.plugins() : [] });
     return items.filter((i) => i.key !== "update").slice(0, picksModel(typed) ? 1000 : 50);
   },
   history: (d) => d.talk?.history ?? [],

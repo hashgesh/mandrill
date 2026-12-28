@@ -21,11 +21,27 @@ const INTENT_HELP = {
   merge: "the user wants the finished plan's branch merged.",
   revise: "the message says what to change in the plan under review.",
   skill: "the message asks for what one of the skills below is for, such as a commit, a release or a tour of the code, and nothing else here fits better. Name the skill.",
+  setup: "work that is no change to this project's files: installing or configuring a program, this computer or its settings, files elsewhere, anything that would be asked the same way without this project. It is done in the user's home folder. Prefer do when the project itself is to change.",
+  settings: "the message asks to set up or change Mandrill itself: its skills or plugins, the model, providers and their keys, which commands agents may run. Name the command that does it, from <settings_commands>.",
   continue: "the message asks for a further change to the work just done, or says what is wrong with it.",
 } as const;
 
 export type Intent = keyof typeof INTENT_HELP;
 export const INTENTS = Object.keys(INTENT_HELP) as [Intent, ...Intent[]];
+
+/** src/tui/commands.ts carries these out; settingOf there says which are taken. */
+const SETTINGS_HELP = `/skills add <owner/repo, git address or folder>: adds the skills of a repository, a Claude Code plugin or a folder for this user, in every project. /skills add --project <…>: for everyone who works on this project
+/skills marketplace add <owner/repo, git address or folder>: adds a marketplace of plugins, as Claude Code has them; then /skills install <plugin>@<marketplace>
+/skills marketplace, /skills marketplace update, /skills marketplace remove <name>
+/skills remove <name> · /skills update · /skills lists them
+/model <model>, or /model alone to say which one is used
+/providers: the screen where model providers and API keys are entered. Never put a key into a command
+/permissions allow|ask|deny|remove <a command, or its start and " *">
+/permissions mode ask|auto|allow|off|config
+/permissions model <model>: which model looks at commands in auto mode
+/config: the settings that count now, and the files they are in
+/update: the latest version of Mandrill
+For skills the user is meant unless they say it is for the project or the team; do not ask. If the command cannot be filled in from the message and the conversation, such as which skills to add, answer with that one question.`;
 
 export interface AskRequest {
   cwd: string;
@@ -52,6 +68,7 @@ const outputSchema = (intents: readonly Intent[]) =>
     intent: z.enum(intents).describe("What the message asks for"),
     answer: z.string().describe("For answer: the reply, in Markdown. Otherwise empty"),
     skill: z.string().nullish().describe("For skill: its name as listed, plugin included. Otherwise null"),
+    command: z.string().nullish().describe("For settings: the whole command, with what it needs filled in. Otherwise null"),
     context: z.string().nullable().describe("When the message cannot be understood without the conversation (\"do that\", \"the second one\"): what it refers to, in one or two sentences. Otherwise null"),
   });
 export type AskOutput = z.infer<ReturnType<typeof outputSchema>>;
@@ -79,6 +96,7 @@ export const bonobo: AskRunner = async (req) => {
       ...section("repository_map", req.repoMap),
       ...memorySection(req.memory),
       ...section("skills", req.skills),
+      ...section("settings_commands", intents.includes("settings") ? SETTINGS_HELP : undefined),
       ...section("conversation", req.conversation),
       ...section("situation", req.situation),
       ...section("message", req.message),
@@ -102,6 +120,7 @@ export const bonobo: AskRunner = async (req) => {
   );
   const parsed = schema.safeParse(result.structured_output);
   if (!parsed.success) throw new AgentError(`Bonobo returned output that does not match the schema: ${parsed.error.message}`);
+  if (parsed.data.intent === "settings" && !parsed.data.command?.trim()) throw new AgentError("Bonobo named no command.");
   if (parsed.data.intent === "answer" && !parsed.data.answer.trim()) throw new AgentError("Bonobo returned an empty answer.");
   return { ...parsed.data, costUsd: result.total_cost_usd };
 };

@@ -10,7 +10,7 @@ import { openLines, searchHistory, View, type ViewProps } from "../src/tui/app.j
 import { activeAgents, agentsIn, shortPhase } from "../src/tui/agents.js";
 import { parsePhase, planFacts, stepLabel } from "../src/tui/conversation.js";
 import { menuItems as realMenu, picksModel } from "../src/tui/commands.js";
-import { answerMenu, argHint, atToken, ghostFor, intentsFor, menuItems as menuFor, parseInput, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
+import { answerMenu, argHint, atToken, ghostFor, intentsFor, menuItems as menuFor, parseInput, settingOf, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
 import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
 import { at as textAt, edit, EMPTY, insert, verticalMove } from "../src/tui/editor.js";
 import { headerRows } from "../src/tui/banner.js";
@@ -202,12 +202,13 @@ describe("commands", () => {
   });
 
   it("offers Bonobo only what can be done now", () => {
-    const always = ["answer", "do", "plan", "review"];
+    const always = ["answer", "do", "plan", "review", "setup", "settings"];
     const run = (statuses: ("passed" | "failed")[], passed?: boolean): GraphState => ({
       version: 1, graphId: "g", branch: "b", baseCommit: "c", updatedAt: at(0),
       nodes: Object.fromEntries(statuses.map((status, i) => [`n${i}`, { ...fresh, status }])),
       ...(passed === undefined ? {} : { finalReview: { passed, reviewPath: "r", costUsd: 0, at: at(0) } }),
     }) as GraphState;
+    expect(intentsFor({ plain: true, hasPlan: true, hasSkills: true })).toEqual(["answer", "do", "skill", "settings"]);
     expect(intentsFor({ hasPlan: false })).toEqual(always);
     expect(intentsFor({ hasPlan: true, stage: "reviewing" })).toEqual([...always, "run", "revise"]);
     expect(intentsFor({ hasPlan: true, state: run(["passed", "failed"]) })).toEqual([...always, "run"]);
@@ -875,5 +876,21 @@ describe("skills, permissions and providers in the input", () => {
     const models = [{ name: "claude", loading: false, problem: null, models: [{ value: "small", displayName: "Small", description: "" }, { value: "big", displayName: "Big", description: "" }] }];
     expect(realMenu("/permissions model sm", { ...ctx, models, model: "small" }).map((i) => [i.label, i.submit])).toEqual([["  Small", "/permissions model small"]]);
     expect([picksModel("/permissions model "), picksModel("/model "), picksModel("/permissions mode")]).toEqual([true, true, false]);
+  });
+});
+
+describe("settings Bonobo names", () => {
+  it("takes only Mandrill's own, and says which change something", () => {
+    expect(settingOf("/skills add hashgesh/skill-hive")).toMatchObject({ looks: false, action: { kind: "cli", args: ["skill", "add", "--", "hashgesh/skill-hive"] } });
+    expect(settingOf("/skills add --project a/b")?.action).toEqual({ kind: "cli", args: ["skill", "add", "--project", "--", "a/b"] });
+    expect(settingOf("/plugin marketplace add ./mine")?.action).toEqual({ kind: "cli", args: ["skill", "marketplace", "--", "add", "./mine"] });
+    expect(settingOf("/skills")).toMatchObject({ looks: true });
+    for (const no of ["!rm -rf x", "/do x", "/run", "/skills add", "/skills add a/b\n/run", "", null]) expect(settingOf(no), String(no)).toBeNull();
+  });
+
+  it("offers the plugins of the marketplaces", () => {
+    const plugins = [{ id: "a@m", description: "one", installed: false }, { id: "b@m", description: "two", installed: true }];
+    expect(menuFor("/plugin install b", { plans: [], sessions: [], shownPlan: null, session: null, plugins }).map((i) => i.submit)).toEqual(["/plugin install b@m"]);
+    expect(menuFor("/skills install ", { plans: [], sessions: [], shownPlan: null, session: null })[0]!.complete).toBe("/skills marketplace add ");
   });
 });

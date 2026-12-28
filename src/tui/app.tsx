@@ -7,7 +7,7 @@ import { summarize } from "../graph/troop.js";
 import { copy } from "./clipboard.js";
 import { mouseEvents, mouseWorks, MOUSE_OFF, MOUSE_ON, paint, selectedParts, textOf, type Cell, type Part } from "./select.js";
 import { activeAgents, AGENTS, stopsOf } from "./agents.js";
-import { answerMenu, argHint, atToken, ghostFor, menuItems, picksModel, type MenuItem, type ModelGroup } from "./commands.js";
+import { answerMenu, argHint, atToken, ghostFor, menuItems, PICKS_PLUGIN, picksModel, type MenuItem, type ModelGroup, type PluginChoice } from "./commands.js";
 import { asking, Conversation, helpText, type Busy, type Entry, type Planning } from "./conversation.js";
 import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
@@ -73,6 +73,7 @@ export interface ViewProps {
   providers?: ProvidersState | null;
   /** For the /skill list; empty unless one is being typed. */
   skills?: Skill[];
+  plugins?: PluginChoice[];
   /** A command an agent wants to run, in place of the input and any panel. */
   permit?: PermitState | null;
   /** A newer version than this one, when there is one. */
@@ -345,6 +346,8 @@ function placeholder(planning: Planning): string {
       return "say what to change next, or start something else";
     case "merging":
       return "pick below (↑↓ enter), or type y or n";
+    case "setting":
+      return "pick below, or say it differently";
     case "confirming":
       return "pick below, or say what Silverback got wrong";
     case "approving":
@@ -446,6 +449,7 @@ const STAGE_HINT: Record<NonNullable<Planning>["stage"], string> = {
   approving: "the plan is reviewed: write it? · esc keeps the draft",
   reviewing: "reviewing the plan: type changes, /run executes it · esc stops",
   following: "type changes to go on with this change · esc when done",
+  setting: "a setting of Mandrill: change it? · esc leaves it",
   merging: "the plan is done: merge it? · esc keeps the branch",
 };
 
@@ -510,7 +514,7 @@ function Activity({ busy, active, now, frame, width }: { busy: Busy | null; acti
 export function View(p: ViewProps) {
   const menu = p.search || p.panel || p.providers || p.permit
     ? []
-    : [...answerMenu(asking(p.planning), p.editor.text), ...menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files, skills: p.skills })];
+    : [...answerMenu(asking(p.planning), p.editor.text), ...menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins })];
   const ghost = menu.length || p.search || p.editor.cursor !== p.editor.text.length ? "" : ghostFor(p.editor.text, p.history);
   const sugg = Math.min(MAX_SUGGESTIONS, menu.length) + (menu.length > MAX_SUGGESTIONS ? 1 : 0); // and how many there are
   const inputRows = (p.search ? 1 : p.editor.text.split("\n").length) + 2;
@@ -616,6 +620,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   );
   const s = useSyncExternalStore(talk.subscribe, () => talk.state);
   const { model, verbose, models, busy, snap, planning } = s;
+  const typedPlugins = () => (PICKS_PLUGIN.test(editor.text) ? talk.plugins() : []);
   const typedSkills = () => (editor.text.startsWith("/skill ") ? talk.skills() : []);
   const mentionFiles = () => (atToken(editor.text) === null ? [] : talk.mentionFiles());
   // Animate, and so redraw, only while something runs.
@@ -876,7 +881,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       }
       return;
     }
-    const menu = [...answerMenu(asking(planning), editor.text), ...menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, models, files: mentionFiles(), skills: typedSkills() })];
+    const menu = [...answerMenu(asking(planning), editor.text), ...menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, models, files: mentionFiles(), skills: typedSkills(), plugins: typedPlugins() })];
     const picked = menu[Math.min(menuIdx, menu.length - 1)];
     const ghost = menu.length || editor.cursor !== editor.text.length ? "" : ghostFor(editor.text, history);
     if (key.tab) {
@@ -945,6 +950,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       panel={panel}
       providers={providers}
       skills={typedSkills()}
+      plugins={typedPlugins()}
       permit={permit}
       latest={s.latest}
       scroll={scroll}

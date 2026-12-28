@@ -21,7 +21,7 @@ export const Gradient = ({ text, stops, span = 1, over = text.length }: { text: 
 
 const tilde = (p: string) => (p.startsWith(homedir()) ? `~${p.slice(homedir().length)}` : p);
 
-const NOT_REPO = "Not a git repository. Mandrill keeps every change in git; type !git init to start.";
+const NOT_REPO = "Not a git repository: work is done here directly, without plans, checks or a review. !git init adds them.";
 
 /** The header's rows: the line, a warning outside git, a blank. */
 export const headerRows = (isRepo: boolean): number => (isRepo ? 2 : 3);

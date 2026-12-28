@@ -60,6 +60,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "merge", args: "[plan]", description: "merge a finished plan into the branch checked out" },
   { name: "plan", args: "<goal>", description: "plan a goal as a graph of nodes" },
   { name: "do", args: "<task>", description: "do one task, checked by the gates" },
+  { name: "setup", args: "<task>", description: "work apart from the project: install or configure something on this computer" },
   { name: "review", args: "[goal]", description: "review uncommitted changes" },
   { name: "describe", args: "[about]", description: "write what the project is, for the agents; add what they should know" },
   { name: "index", description: "summarize the repository for the agents" },
@@ -73,7 +74,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "model", args: "[model]", description: "choose the model the agents use" },
   { name: "providers", description: "add model providers and their API keys, and see whether they answer" },
   { name: "skill", args: "[skill] [request]", description: "have Capuchin carry out a skill, such as a commit or a release" },
-  { name: "skills", args: "[add|update|remove]", description: "the skills there are; add those of a repository, a plugin or a folder" },
+  { name: "skills", args: "[add|install|marketplace|…]", description: "the skills there are; add those of a repository, a folder or a marketplace's plugin" },
   { name: "permissions", args: "[allow|ask|deny|mode|model]", description: "which commands agents may run without asking you" },
   { name: "verbose", args: "[on|off]", description: "show every tool call and the commands run, or a line for each agent (ctrl+o)" },
   { name: "resume", args: "[session]", description: "go back to an earlier conversation" },
@@ -133,6 +134,15 @@ export interface MenuContext {
   files?: string[];
   /** For the /skill list. */
   skills?: Skill[];
+  /** For /skills install: the plugins of the marketplaces added. */
+  plugins?: PluginChoice[];
+}
+
+export interface PluginChoice {
+  /** "<plugin>@<marketplace>" */
+  id: string;
+  description: string;
+  installed: boolean;
 }
 
 /** The "@path" being typed at the end of the input, without the "@"; null when there is none. */
@@ -171,6 +181,11 @@ const ago = (ms: number): string => {
 const PARTS: Record<string, { word: string; detail: string; more: boolean }[]> = {
   skills: [
     { word: "add", detail: "owner/repo on GitHub, a git address or a folder, e.g. hashgesh/skill-hive", more: true },
+    { word: "install", detail: "a plugin of a marketplace you added", more: true },
+    { word: "marketplace", detail: "the marketplaces you added, and their plugins", more: false },
+    { word: "marketplace add", detail: "owner/repo, a git address or a folder that holds one, e.g. anthropics/skills", more: true },
+    { word: "marketplace update", detail: "read their lists again", more: false },
+    { word: "marketplace remove", detail: "the name of the marketplace", more: true },
     { word: "update", detail: "get the added ones again from where they came", more: false },
     { word: "remove", detail: "the name they were added as", more: true },
   ],
@@ -186,6 +201,9 @@ const PARTS: Record<string, { word: string; detail: string; more: boolean }[]> =
     { word: "remove", detail: "take back one of your rules", more: true },
   ],
 };
+
+/** Whether a plugin is being picked, for which the marketplaces are read. */
+export const PICKS_PLUGIN = /^\/(?:skills|plugin) install /i;
 
 /** Where a model is picked from the list: for the agents, or for looking at commands in auto mode. */
 const MODEL_MENU = /^\/(model|permissions model) (.*)$/i;
@@ -223,11 +241,21 @@ export function menuItems(text: string, ctx: MenuContext, now = Date.now()): Men
       ...notes.map((g) => ({ key: `about ${g.name}`, label: `  ${g.loading ? `reading ${g.name}…` : g.name}`, detail: g.problem ?? "", complete: text, submit: q ? text.trim() : null })),
     ];
   }
-  const parts = /^\/(skills|permissions) (.*)$/i.exec(text);
+  const install = /^\/(skills|plugin) install (--project )?(\S*)$/i.exec(text);
+  if (install) {
+    const command = `/${install[1]!.toLowerCase()} install ${install[2] ?? ""}`;
+    if (!ctx.plugins?.length) return [{ key: "none", label: "no marketplace yet", detail: "add one: /skills marketplace add <owner/repo or folder>", complete: "/skills marketplace add ", submit: null }];
+    const q = install[3]!.toLowerCase();
+    return ctx.plugins
+      .filter((p) => `${p.id} ${p.description}`.toLowerCase().includes(q))
+      .sort((a, b) => Number(!a.id.toLowerCase().startsWith(q)) - Number(!b.id.toLowerCase().startsWith(q)))
+      .map((p) => ({ key: p.id, label: `${p.installed ? "✓" : " "} ${p.id}`, detail: p.description, complete: `${command}${p.id}`, submit: `${command}${p.id}` }));
+  }
+  const parts = /^\/(skills|plugin|permissions) (.*)$/i.exec(text);
   if (parts) {
     const command = parts[1]!.toLowerCase();
     const q = parts[2]!.toLowerCase();
-    return PARTS[command]!
+    return PARTS[command === "plugin" ? "skills" : command]!
       .filter((p) => p.word.startsWith(q))
       .map((p) => ({ key: p.word, label: p.word, detail: p.detail, complete: `/${command} ${p.word}${p.more ? " " : ""}`, submit: p.more ? null : `/${command} ${p.word}` }));
   }
@@ -296,6 +324,8 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
     case "plan":
     case "do":
       return arg ? { kind: "cli", args: [name.toLowerCase(), arg] } : { kind: "error", message: `/${name} needs ${name === "plan" ? "a goal" : "a task"}.` };
+    case "setup":
+      return arg ? { kind: "cli", args: ["setup", arg] } : { kind: "error", message: "/setup needs a task." };
     case "review":
       return { kind: "cli", args: arg ? ["review", "--goal", arg] : ["review"] };
     case "describe":
@@ -330,11 +360,22 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
       return { kind: "providers" };
     case "skill":
       return arg ? { kind: "skill", name: rest[0]!, request: rest.slice(1).join(" ") } : { kind: "error", message: "Type /skill and a space, then pick one from the list." };
+    case "plugin": // as Claude Code calls it
+    case "plugins":
     case "skills": {
       const [what = "list", ...of] = rest;
-      if (!["list", "add", "update", "remove"].includes(what)) return { kind: "error", message: "/skills takes add, update or remove, or nothing." };
+      if (what === "marketplace" || what === "market") {
+        const [act = "list", ...which] = of;
+        if (!["list", "add", "update", "remove"].includes(act)) return { kind: "error", message: "/skills marketplace takes add, update or remove, or nothing." };
+        if ((act === "add" || act === "remove") && !which.length) return { kind: "error", message: act === "add" ? "Say where it is: /skills marketplace add owner/repo, a git address or a folder." : "Say which: /skills marketplace remove <name>." };
+        return { kind: "cli", args: ["skill", "marketplace", ...(which.length ? ["--", act, which.join(" ")] : [act])] };
+      }
+      if (!["list", "add", "install", "update", "remove"].includes(what)) return { kind: "error", message: "/skills takes add, install, marketplace, update or remove, or nothing." };
+      if (what === "install" && !of.length) return { kind: "error", message: "Say which: /skills install <plugin>@<marketplace>. /skills marketplace shows them." };
       if ((what === "add" || what === "remove") && !of.length) return { kind: "error", message: what === "add" ? "Say where from: /skills add owner/repo, a git address or a folder." : "Say which: /skills remove <name>." };
-      return { kind: "cli", args: ["skill", what, ...(of.length ? ["--", of.join(" ")] : [])] };
+      const project = of[0] === "--project" ? of.splice(0, 1) : [];
+      if (project.length && !of.length && (what === "add" || what === "install" || what === "remove")) return { kind: "error", message: `Say which: /skills ${what} --project <…>.` };
+      return { kind: "cli", args: ["skill", what, ...(what === "list" ? [] : project), ...(of.length ? ["--", of.join(" ")] : [])] };
     }
     case "permissions": {
       const [what = "list", ...of] = rest;
@@ -363,19 +404,30 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
 }
 
 /** What plain text may ask for, given what is on screen: a plan is run, merged or revised only when there is one to. */
-export function intentsFor(on: { stage?: "reviewing" | "following" | string; state?: GraphState | null; hasPlan: boolean; hasSkills?: boolean }): Intent[] {
+export function intentsFor(on: { /** The folder is no git repository. */ plain?: boolean; stage?: "reviewing" | "following" | string; state?: GraphState | null; hasPlan: boolean; hasSkills?: boolean }): Intent[] {
+  if (on.plain) return ["answer", "do", ...(on.hasSkills ? (["skill"] as const) : []), "settings"];
   const done = !!on.state && summarize(on.state).done;
   return [
     "answer",
     "do",
     "plan",
     "review",
+    "setup",
+    "settings",
     ...(on.hasSkills ? (["skill"] as const) : []),
     ...(on.hasPlan && !done ? (["run"] as const) : []),
     ...(done && on.state?.finalReview?.passed !== false ? (["merge"] as const) : []),
     ...(on.stage === "reviewing" ? (["revise"] as const) : []),
     ...(on.stage === "following" ? (["continue"] as const) : []),
   ];
+}
+
+/** A command Bonobo named for a change to Mandrill itself, or null when it is not one of those. Nothing else it writes is carried out. */
+export function settingOf(command: string | null | undefined): { command: string; /** It changes nothing, so it needs no yes. */ looks: boolean; action: Action } | null {
+  const line = (command ?? "").trim();
+  if (/[\r\n]/.test(line) || !/^\/(?:skills|plugin|model|providers|permissions|config|update)(?: |$)/.test(line)) return null;
+  const action = parseInput(line, null);
+  return action && action.kind !== "error" ? { command: line, looks: /^\/(?:skills(?: marketplace)?|model|providers|permissions|config)$/.test(line), action } : null;
 }
 
 const TALK_CHARS = 6000;

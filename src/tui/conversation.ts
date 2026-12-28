@@ -5,8 +5,9 @@ import { ASK_ENV, type ApartMessage, type PermissionMessage, type PermissionRepl
 import { loadConfig, MODEL_ENV, saveUserModel } from "../core/config.js";
 import { providerViews, removeProvider, saveProvider, type ProviderEdit, type ProviderView } from "../core/provider-edit.js";
 import { modelProblems } from "../core/providers.js";
-import { loadSkills, type Skill } from "../skills/store.js";
-import { findRepoRoot, type MandrillPaths } from "../core/paths.js";
+import { loadMarkets } from "../skills/market.js";
+import { addedSources, loadSkills, type Skill } from "../skills/store.js";
+import { findRepoRoot, workPaths, type MandrillPaths } from "../core/paths.js";
 import { updateNotice } from "../core/update.js";
 import { currentBranch } from "../graph/merge.js";
 import { renderPlanMarkdown } from "../graph/render.js";
@@ -14,7 +15,7 @@ import type { Graph, GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
 import type { PermissionAnswer, PermissionQuestion } from "../work/shell.js";
 import { agentsIn } from "./agents.js";
-import { COMMANDS, intentsFor, parseInput, talkOf, withAnswers, type AskedQuestion, type ModelGroup } from "./commands.js";
+import { COMMANDS, intentsFor, parseInput, settingOf, type Action, talkOf, withAnswers, type AskedQuestion, type ModelGroup, type PluginChoice } from "./commands.js";
 import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, type PlanRow, type Snapshot } from "./data.js";
 import type { DoStep } from "./graph.js";
 import { panelRows, type PanelRow, type Tab } from "./panel.js";
@@ -49,6 +50,8 @@ export type Planning =
   /** `apart`: the change is on branch mandrill/<apart>, made beside other work. */
   | { stage: "following"; task: string; apart?: string }
   | { stage: "merging"; planId: string; into: string }
+  /** A command that changes Mandrill's own settings, as Bonobo understood the user. */
+  | { stage: "setting"; command: string }
   | null;
 
 /** The question waiting for an answer: Silverback's next one, whether to plan or write a plan, or whether to merge a finished one. */
@@ -61,7 +64,9 @@ export const asking = (p: Planning): AskedQuestion | undefined =>
         ? { question: `Write plan ${p.draftId}?`, options: ["yes, write it", "no, keep it as a draft"] }
         : p?.stage === "merging"
           ? { question: `Merge mandrill/${p.planId} into ${p.into}?`, options: [`yes, merge it into ${p.into}`, "no, keep the branch for now"] }
-          : undefined;
+          : p?.stage === "setting"
+            ? { question: `Run ${p.command}?`, options: ["yes, do it", "no"] }
+            : undefined;
 
 /** Interview rounds before planning: questions, then follow-ups the answers opened. */
 const INTERVIEW_ROUNDS = 3;
@@ -88,7 +93,8 @@ export function stepLabel(args: string[]): string | null {
   if (command === "review") return "Reviewing the uncommitted changes";
   if (command === "describe") return "Describing the project";
   if (command === "permissions" || (command === "skill" && rest[0] === "list")) return null;
-  if (command === "skill") return { add: `Adding skills from ${rest.at(-1)}`, update: "Updating the added skills", remove: `Removing the skills ${rest.at(-1)}`, run: `Carrying out the skill ${rest[1]}` }[rest[0]!] ?? null;
+  if (command === "skill" && rest[0] === "marketplace") return rest.includes("add") ? `Reading the marketplace ${rest.at(-1)}` : rest.includes("update") ? "Reading the marketplaces again" : null;
+  if (command === "skill") return { add: `Adding skills from ${rest.at(-1)}`, install: `Installing ${rest.at(-1)}`, update: "Updating the added skills", remove: `Removing the skills ${rest.at(-1)}`, run: `Carrying out the skill ${rest[1]}` }[rest[0]!] ?? null;
   if (command === "index") return "Summarizing the repository";
   if (command === "run") return `Running plan ${rest.at(-1)}`;
   if (command === "update") return "Updating Mandrill";
@@ -199,6 +205,7 @@ export class Conversation {
   /** Read when an "@" mention starts, and again after each command (it may have added files). */
   private files: string[] | null = null;
   private known: Skill[] | null = null;
+  private offered: PluginChoice[] | null = null;
 
   constructor(readonly o: ConversationOptions) {
     this.dir = sessionsDir(o.paths.root);
@@ -270,7 +277,11 @@ export class Conversation {
     const { paths } = this.o;
     const change: Partial<ConversationState> = {};
     const isRepo = findRepoRoot(paths.root) !== null; // !git init can change it
-    if (isRepo !== this.state.isRepo) change.isRepo = isRepo;
+    if (isRepo !== this.state.isRepo) {
+      change.isRepo = isRepo;
+      const now = workPaths(paths.root);
+      if (now.root === paths.root) Object.assign(paths, { plain: undefined }, now);
+    }
     try {
       const plans = loadPlans(paths);
       if (!same(this.state.plans, plans)) change.plans = plans;
@@ -294,6 +305,13 @@ export class Conversation {
       return []; // the config's error is told where it is used
     }
     return this.known;
+  };
+
+  /** The plugins of the marketplaces added, for /skills install; read again like the skills. */
+  plugins = (): PluginChoice[] => {
+    if (this.offered) return this.offered;
+    const have = new Set(addedSources().map((s) => s.name));
+    return (this.offered = loadMarkets().flatMap((m) => m.plugins.filter((p) => p.source).map((p) => ({ id: `${p.name}@${m.name}`, description: p.description, installed: have.has(`${p.name}@${m.name}`) }))));
   };
 
   // The providers screen. Keys pass through here only; they are never part of the conversation or its history.
@@ -432,6 +450,8 @@ export class Conversation {
         ? `Kept mandrill/${planning.apart}. /merge ${planning.apart} brings it into your branch.`
         : planning.stage === "following"
         ? 'Done with this change. Commit it when it is right: !git commit -am "…"'
+        : planning.stage === "setting"
+          ? "Nothing was changed."
         : planning.stage === "merging"
           ? `Kept mandrill/${planning.planId}. /merge merges it later.`
           : planning.stage === "approving"
@@ -495,6 +515,7 @@ export class Conversation {
       this.child = null;
       this.files = null;
       this.known = null;
+      this.offered = null;
       this.set({ permit: null, busy: null, crew: [], phases: {}, planPhase: null, ...(run ? { graphShown: false } : {}) }); // back to the conversation, where the result is
       const took = duration(Date.now() - started);
       if (code !== 0) this.bad(signal || code === 130 ? `interrupted after ${took}` : `exited with ${code} after ${took}`);
@@ -638,7 +659,8 @@ export class Conversation {
   /** Plain text: Bonobo answers it, or says what it asks for and code starts that. */
   private askBonobo(text: string): void {
     const { planning, snap, entries } = this.state;
-    const intents = intentsFor({ stage: planning?.stage, state: snap?.state, hasPlan: !!snap, hasSkills: this.skills().length > 0 });
+    const { paths } = this.o;
+    const intents = intentsFor({ plain: paths.plain, stage: planning?.stage, state: snap?.state, hasPlan: !!snap, hasSkills: this.skills().length > 0 });
     const situation = [
       snap && planFacts(snap),
       planning?.stage === "reviewing" && "The user is reviewing that plan before it runs.",
@@ -656,12 +678,26 @@ export class Conversation {
           // Handled with an intent that was not offered.
         }
         if (!said || !intents.includes(said.intent)) return this.bad("Could not tell what that asks for. /do, /plan or /review say it directly.");
+        if (said.intent === "settings") return this.changeSetting(said.command);
         if (said.intent === "skill") return this.runSkill(said.skill ?? "", text);
         // The user's own words go on; what they point back to is added, never put in their place.
         this.startWork(said.intent, said.context ? `${text}\n\nWhat this refers to, from the conversation: ${said.context}` : text, said.answer, { planning, snap });
       },
       false,
     );
+  }
+  /** Mandrill's own settings: looked at at once, changed when the user says yes. */
+  private changeSetting(command: string | null | undefined): void {
+    const setting = settingOf(command);
+    if (!setting) return this.bad("Could not tell which setting that is. /skills, /model, /providers and /permissions change them; /help has the rest.");
+    if (setting.looks) return this.perform(setting.action);
+    this.set({ planning: { stage: "setting", command: setting.command } });
+    this.add({ kind: "ask", text: `Run ${setting.command}?` });
+  }
+  /** In a folder that is no repository, or with `home` apart from any project: Capuchin does it at once, and says what it did or what is still open. */
+  private doInFolder(task: string, home = false): void {
+    const talk = talkOf(this.state.entries);
+    this.runCli(["do", ...(home ? ["--home"] : []), ...(talk ? [`--conversation=${talk}`] : []), "--", task], (code, stdout) => code === 0 && this.add({ kind: "answer", text: stdout.trim() }), false);
   }
   /** Capuchin does what a skill says; what was said before comes along, as a skill may have asked something back. */
   private runSkill(name: string, request: string): void {
@@ -674,6 +710,8 @@ export class Conversation {
     switch (intent) {
       case "answer":
         return this.add({ kind: "answer", text: reply });
+      case "setup":
+        return this.doInFolder(task, true);
       case "review":
         return this.runCli(["review", `--goal=${task}`]);
       case "run":
@@ -687,7 +725,7 @@ export class Conversation {
       case "plan":
       case "do":
         this.set({ planning: null, ...(intent === "plan" ? { pinned: null } : {}) });
-        return this.startInterview(intent, task);
+        return this.o.paths.plain ? this.doInFolder(task) : this.startInterview(intent, task);
     }
   }
 
@@ -703,7 +741,11 @@ export class Conversation {
       }
     }
     const action = parseInput(text, this.state.snap?.graph.id ?? null);
-    if (!action) return;
+    if (action) this.perform(action, text);
+  }
+
+  /** `text`: as it was typed; without it the command comes from Bonobo, and the user's words are in the conversation already. */
+  private perform(action: Action, text?: string): void {
     if (action.kind === "panel") return this.o.onPanel(action.tab); // looked at and closed; nothing for the conversation
     if (action.kind === "providers") return this.o.onProviders();
     if (action.kind === "clear") return this.set({ session: newSessionId(), entries: [], planning: null }); // the old one stays on disk for /resume
@@ -714,11 +756,11 @@ export class Conversation {
       return this.set({ session: found.id, planning: null, entries: [...loadSession(this.dir, found.id), { kind: "info", text: `Resumed "${found.title}".` }] });
     }
     const shell = action.kind === "shell";
-    this.add({ kind: "user", text: shell ? text.trim().slice(1).trim() : text, ...(shell ? { shell } : {}) });
+    if (text !== undefined) this.add({ kind: "user", text: shell ? text.trim().slice(1).trim() : text, ...(shell ? { shell } : {}) });
     this.set({ graphShown: false }); // what follows is said in the conversation; work that has a graph shows it again
     const { planning } = this.state;
     // Plain text answers what is being asked; anything else goes to Bonobo.
-    if (planning && !text.startsWith("/") && !shell && this.reply(planning, text)) return;
+    if (planning && text !== undefined && !text.startsWith("/") && !shell && this.reply(planning, text)) return;
     switch (action.kind) {
       case "ask":
         return this.askBonobo(action.text);
@@ -728,6 +770,8 @@ export class Conversation {
           : this.runProcess({ label: action.command, busy: "shell", command: process.env.SHELL || "/bin/sh", args: ["-c", action.command] });
       case "cli": {
         const [name, arg] = action.args as [string, string];
+        if (name === "setup") return this.doInFolder(arg, true);
+        if (name === "do" && this.o.paths.plain) return this.doInFolder(arg);
         if (name === "plan" || name === "do") {
           this.set({ planning: null, ...(name === "plan" ? { pinned: null } : {}) });
           return this.startInterview(name, arg);
@@ -815,6 +859,13 @@ export class Conversation {
         if (YES.test(text)) this.runCli(["merge", planning.planId]);
         else this.info(`Kept mandrill/${planning.planId}. /merge merges it later.`);
         return true;
+      case "setting": {
+        this.set({ planning: null });
+        if (NO.test(text)) this.info("Nothing was changed.");
+        else if (YES.test(text)) this.perform(settingOf(planning.command)!.action);
+        else return false; // said differently, it is for Bonobo again
+        return true;
+      }
       default:
         return false;
     }

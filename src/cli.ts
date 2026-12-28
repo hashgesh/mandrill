@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import { AgentError, howler } from "./agents/howler.js";
@@ -22,7 +23,9 @@ import { skillList } from "./agents/skill.js";
 import { vervet } from "./agents/vervet.js";
 import { addRules, changePermissions, readPermissions, removeRule, RULE_KINDS, SHELL_MODES, type RuleKind, type ShellMode } from "./core/permissions.js";
 import { runSkill } from "./skills/run.js";
-import { addedSources, addSkills, findSkill, loadSkills, removeSkills, SkillError } from "./skills/store.js";
+import { addMarket, loadMarkets, removeMarket, type Market } from "./skills/market.js";
+import { SkillError } from "./skills/source.js";
+import { addedSources, addSkills, findSkill, installPlugin, loadSkills, removeSkills } from "./skills/store.js";
 import { checkModels, ConfigError, loadConfig } from "./core/config.js";
 import { CHECKOUT, holderOf, inTurn, MEMORY, sayHolder, takeLock } from "./core/lock.js";
 import { ignoreState, initProject } from "./core/init.js";
@@ -46,11 +49,12 @@ import { runIndex } from "./index/indexer.js";
 import { configureLedger, enterCtx, fileSink, type Ctx } from "./obs/ledger.js";
 import { StatsInputError, statsCommand } from "./obs/command.js";
 import { IndexStoreError } from "./index/store.js";
-import { findRepoRoot, mandrillPaths, type MandrillPaths } from "./core/paths.js";
+import { findRepoRoot, lockedRepo, mandrillPaths, workPaths, type MandrillPaths } from "./core/paths.js";
 import { DiffError, type DiffSource } from "./review/diff.js";
 import { SEVERITIES, type Severity } from "./review/findings.js";
 import { renderReport } from "./review/render.js";
 import { ReviewInputError, runReview } from "./review/review.js";
+import { runInFolder, type DirectResult } from "./work/direct.js";
 import { runCommandGate } from "./work/gates.js";
 import { renderRun } from "./work/render.js";
 import { permissions } from "./work/shell.js";
@@ -67,11 +71,20 @@ delete process.env.ELECTRON_RUN_AS_NODE;
 
 const { name: packageName, version } = createRequire(import.meta.url)("../package.json") as { name: string; version: string };
 
-/** Finds the repository; for commands that run agents, also starts recording to the ledger. */
-function repoPaths(command?: Ctx["command"]): MandrillPaths {
-  const root = findRepoRoot(process.cwd());
-  if (!root) throw new UsageError("Not inside a git repository.");
-  const paths = mandrillPaths(root);
+/** Finds the repository, or with `folder` takes any folder; for commands that run agents, also starts recording to the ledger. */
+function repoPaths(command?: Ctx["command"], { folder = false } = {}): MandrillPaths {
+  const paths = workPaths(process.cwd());
+  const { root, plain } = paths;
+  // Without git's word on what is ignored or changed, a repository is no folder like any other.
+  if (plain && lockedRepo(process.cwd())) throw new UsageError("This is a git repository, but git does not open it. git status says why.");
+  if (plain && !folder) throw new UsageError("Not inside a git repository, which this needs. git init makes this folder one; questions, mandrill do and skills work without.");
+  if (plain) {
+    if (command) {
+      configureLedger(fileSink(paths.ledger));
+      enterCtx({ command });
+    }
+    return paths;
+  }
   // These compare against the last commit; fail before any agent runs, not after.
   if (command === "do" || command === "run" || command === "review") headCommit(root);
   if (command) {
@@ -83,6 +96,13 @@ function repoPaths(command?: Ctx["command"]): MandrillPaths {
 }
 
 class UsageError extends Error {}
+
+const sayDirect = (d: DirectResult): string =>
+  [
+    d.answer,
+    d.notes && `Note: ${d.notes}`,
+    d.files.length && (d.before ? `Changed: ${d.files.join(", ")}\nAs they were before: ${d.before}` : `Changed: ${d.files.join(", ")}`),
+  ].filter(Boolean).join("\n\n");
 
 /** For work that needs the checkout to itself and cannot be done beside it. The process holds it until it ends. */
 function takeCheckout(paths: MandrillPaths, what: string): void {
@@ -246,27 +266,27 @@ program
   .option("--situation <text>", "what the message is about, e.g. the plan being looked at")
   .option("--conversation <text>", "what was said before")
   .option("--json", "print the decision as JSON")
-  .action(async (message: string[], flags: { intents: string; situation?: string; conversation?: string; json?: boolean }) => {
+  .action(async (message: string[], flags: { intents: string; situation?: string; home?: boolean; conversation?: string; json?: boolean }) => {
     const intents = flags.intents.split(",").map((i) => i.trim());
     const unknown = intents.filter((i) => !(INTENTS as string[]).includes(i));
     if (unknown.length) throw new UsageError(`Unknown intent ${unknown.join(", ")}; use ${INTENTS.join(", ")}.`);
     const text = message.join(" ").trim();
     if (!text) throw new UsageError("Give a question or a request.");
-    const paths = repoPaths("ask");
+    const paths = repoPaths("ask", { folder: true });
     const config = loadConfig(paths.config);
     checkModels(config, "ask");
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
-    const memory = memoryAccess(paths, config);
+    const memory = paths.plain ? null : memoryAccess(paths, config); // it is about commits
     const skills = intents.includes("skill") ? loadSkills(paths, config) : [];
     const said = await bonobo({
       cwd: paths.root,
       message: text,
       intents: (skills.length ? intents : intents.filter((i) => i !== "skill")) as Intent[],
       skills: skillList(skills) || undefined,
-      situation: flags.situation,
+      situation: [paths.plain && "This folder is not a git repository. The user is here to set something up or configure it, on this computer or in this folder, or to work on files. Any wish to have such a thing done is do, however large.", flags.situation].filter(Boolean).join("\n") || undefined,
       conversation: flags.conversation,
-      repoMap: planningMap(paths, config.ask.mapBytes, (e) => console.error(e)),
+      repoMap: paths.plain ? undefined : planningMap(paths, config.ask.mapBytes, (e) => console.error(e)),
       memory: memory?.brief(text),
       recall: memory?.recall,
       model: config.ask.model ?? config.model,
@@ -277,8 +297,9 @@ program
     const { intent, answer, context } = said;
     const skill = intent === "skill" ? findSkill(skills, said.skill ?? "")?.id : undefined;
     if (intent === "skill" && !skill) throw new AgentError(`Bonobo named a skill there is not: ${said.skill}.`);
-    if (flags.json) console.log(JSON.stringify({ intent, answer, context, ...(skill ? { skill } : {}) }));
+    if (flags.json) console.log(JSON.stringify({ intent, answer, context, ...(skill ? { skill } : {}), ...(intent === "settings" ? { command: said.command } : {}) }));
     else if (intent === "answer") console.log(answer);
+    else if (intent === "settings") console.log(`In mandrill's own window: ${said.command}`);
     else console.log(`This is work for mandrill ${skill ? `skill run ${skill}` : intent}. Nothing was changed.`);
   });
 
@@ -300,15 +321,18 @@ program
   .option("--allow-dirty", "run even with uncommitted changes (gates also see them)")
   .option("--worktree", "work on a branch of its own beside the checkout, as happens by itself while another Mandrill changes files here")
   .option("--on <id>", "go on with a change that is on a branch of its own")
+  .option("--home", "do it in your home folder, apart from any project: for setting up or configuring something on this computer")
+  .option("--conversation <text>", "what was said before; only used with --home or outside a repository")
   .option("--questions", "only ask what needs settling before the change; changes nothing")
   .option("--json", "print the run record (or the questions) as JSON")
   .action(
     async (
       task: string[],
-      flags: { writes?: string[]; gate?: string[]; reads?: string[]; review: boolean; maxRepairs?: number; allowDirty?: boolean; worktree?: boolean; on?: string; questions?: boolean; json?: boolean },
+      flags: { writes?: string[]; gate?: string[]; reads?: string[]; review: boolean; maxRepairs?: number; allowDirty?: boolean; worktree?: boolean; on?: string; home?: boolean; conversation?: string; questions?: boolean; json?: boolean },
       cmd: Command,
     ) => {
-      const paths = repoPaths("do");
+      if (flags.home) process.chdir(homedir()); // before anything of the project is read: this is not about it
+      const paths = repoPaths("do", { folder: true });
       const config = loadConfig(paths.config);
       checkModels(config, "do");
       const ac = new AbortController();
@@ -317,6 +341,15 @@ program
         if (!flags.json) console.error(line);
       };
 
+      if (paths.plain || flags.home) {
+        const needs = [flags.gate && "--gate", flags.reads && "--reads", flags.worktree && "--worktree", flags.on !== undefined && "--on", flags.questions && "--questions"].filter(Boolean);
+        if (needs.length) throw new UsageError(`${needs.join(", ")} works on a git repository, and ${flags.home ? "--home is apart from any" : "this folder is in none"}.`);
+        if (!task.join(" ").trim()) throw new UsageError("Say what to do.");
+        console.error("Capuchin is working…");
+        const done = await runInFolder(paths, config, { worker: runWorker, command: runCommandGate, permissions: permissions(paths.root, asker()), look: vervet }, { task: task.join(" "), writes: flags.writes, conversation: flags.conversation, signal: ac.signal, onEvent: (e) => console.error(e) });
+        console.log(flags.json ? JSON.stringify(done, null, 2) : sayDirect(done));
+        return;
+      }
       if (flags.questions) {
         printQuestions(
           await planQuestions(paths, config, silverbackQuestions, { goal: task.join(" "), purpose: "do", signal: ac.signal, onEvent: (e) => console.error(e) }),
@@ -587,7 +620,7 @@ async function openTui(planId: string | undefined, continueLast = false): Promis
     console.log(state ? renderState(loadGraph(paths, id), state) : renderPlan(loadGraph(paths, id)));
     return;
   }
-  const paths = mandrillPaths(findRepoRoot(process.cwd()) ?? process.cwd());
+  const paths = workPaths(process.cwd());
   if (planId) loadGraph(paths, planId); // fail here, with the usual message, on an unknown id
   // Loaded only here, so other commands don't pay for React.
   const { runTui } = await import("./tui/app.js");
@@ -625,7 +658,7 @@ program
   .option("--plan <id>", "only events of one plan, with a per-node table")
   .option("--json", "print the numbers as JSON")
   .action((flags: { since?: string; plan?: string; json?: boolean }) => {
-    const out = statsCommand(repoPaths().ledger, flags);
+    const out = statsCommand(repoPaths(undefined, { folder: true }).ledger, flags);
     console.log(out.stdout);
     if (out.stderr) console.error(out.stderr);
   });
@@ -637,14 +670,14 @@ program
   .option("--json", "print them as JSON")
   .action(async (name: string | undefined, flags: { json?: boolean }) => {
     if (name) {
-      loadConfig(mandrillPaths(findRepoRoot(process.cwd()) ?? process.cwd()).config);
+      loadConfig(workPaths(process.cwd()).config);
       const provider = providers().find((p) => p.name === name);
       if (!provider) throw new UsageError(`There is no provider "${name}". Known: ${providers().map((p) => p.name).join(", ")}.`);
       const ids = (await externalModels(provider)).map((id) => `${name}/${id}`);
       console.log(flags.json ? JSON.stringify(ids, null, 2) : ids.join("\n"));
       return;
     }
-    loadConfig(mandrillPaths(findRepoRoot(process.cwd()) ?? process.cwd()).config); // the providers it names
+    loadConfig(workPaths(process.cwd()).config); // the providers it names
     const read = await Promise.all(
       modelSources(process.cwd()).map(async (s) => {
         if (s.missing) return { name: s.name, models: [], problem: s.missing };
@@ -662,7 +695,7 @@ program
   .command("providers")
   .description('Model providers beside Claude, and whether their API key is set. Use a model as "<provider>/<model id>". /providers in Mandrill\'s own screen adds them and their keys.')
   .action(() => {
-    loadConfig(mandrillPaths(findRepoRoot(process.cwd()) ?? process.cwd()).config);
+    loadConfig(workPaths(process.cwd()).config);
     for (const p of providers()) {
       console.log(`${p.name.padEnd(12)} ${p.baseUrl.padEnd(58)} ${keyNote(p)}`);
     }
@@ -679,7 +712,7 @@ skillCommand
   .description("The skills there are, and where they come from.")
   .option("--json", "print them as JSON")
   .action((flags: { json?: boolean }) => {
-    const paths = mandrillPaths(findRepoRoot(process.cwd()) ?? process.cwd());
+    const paths = workPaths(process.cwd());
     const config = loadConfig(paths.config);
     const skills = loadSkills(paths, config);
     if (flags.json) return console.log(JSON.stringify(skills, null, 2));
@@ -706,15 +739,62 @@ skillCommand
   .action((source: string, flags: { project?: boolean }) => tellAdded(addSkills(source, skillPlace(flags))));
 
 skillCommand
+  .command("install")
+  .description("Add the skills of a plugin in a marketplace you added.")
+  .argument("<plugin>", "its name, or name@marketplace")
+  .option(...PROJECT_OPTION)
+  .action((plugin: string, flags: { project?: boolean }) => tellAdded(installPlugin(plugin, skillPlace(flags))));
+
+skillCommand
+  .command("marketplace")
+  .alias("market")
+  .description("Marketplaces of plugins, as Claude Code has them (.claude-plugin/marketplace.json): list, add, update or remove them.")
+  .argument("[what]", "list, add, update or remove", "list")
+  .argument("[which]", "add: owner/repo, a git address (with #branch if need be), the address of a marketplace.json, or a folder; else its name")
+  .action(async (what: string, which: string | undefined) => {
+    if (!["list", "add", "update", "remove"].includes(what)) throw new UsageError("skill marketplace takes list, add, update or remove.");
+    if (!which && (what === "add" || what === "remove")) throw new UsageError(what === "add" ? "Say where it is: owner/repo, a git address or a folder." : "Say which marketplace.");
+    const show = (m: Market) => {
+      const have = new Set(addedSources().map((s) => s.name));
+      console.log(`${m.name}: ${m.plugins.length} plugin(s) from ${m.from}`);
+      for (const p of m.plugins) console.log(`  ${have.has(`${p.name}@${m.name}`) ? "✓" : " "} ${p.name.padEnd(28)} ${p.description.length > 100 ? `${p.description.slice(0, 99)}…` : p.description}`);
+    };
+    if (what === "remove") {
+      removeMarket(which!);
+      const kept = addedSources().filter((s) => s.name.endsWith(`@${which}`));
+      return console.log(`Removed ${which}.${kept.length ? ` What was installed from it stays: ${kept.map((s) => s.name).join(", ")}.` : ""}`);
+    }
+    if (what === "add") {
+      const added = await addMarket(which!);
+      show(added);
+      return console.log(`\nInstall one: mandrill skill install <plugin>@${added.name}, or /skills install in the window.`);
+    }
+    const wanted = loadMarkets().filter((m) => !which || m.name === which);
+    if (!wanted.length) return console.log(which ? `There is no marketplace ${which}.` : "No marketplaces yet. Add one: mandrill skill marketplace add <owner/repo or folder>");
+    for (const m of wanted) show(what === "update" ? await addMarket(m.from) : m);
+  });
+
+skillCommand
   .command("update")
   .description("Get the added skills again from where they came.")
   .argument("[name]", "only these, by the name they were added as")
   .option(...PROJECT_OPTION)
-  .action((name: string | undefined, flags: { project?: boolean }) => {
+  .action(async (name: string | undefined, flags: { project?: boolean }) => {
     const place = skillPlace(flags);
     const wanted = addedSources(place).filter((s) => !name || s.name === name);
     if (!wanted.length) throw new SkillError(name ? `No skills were added as "${name}".` : "No skills were added yet.");
-    for (const s of wanted) tellAdded(addSkills(s.from, place));
+    // What a marketplace says of its plugins may have changed too.
+    const markets = new Set(wanted.map((s) => s.name.split("@")[1]));
+    for (const m of loadMarkets()) if (markets.has(m.name)) await addMarket(m.from);
+    const failed: string[] = [];
+    for (const s of wanted) {
+      try {
+        tellAdded(s.name.includes("@") ? installPlugin(s.name, place) : addSkills(s.from, place));
+      } catch (err) {
+        failed.push(`${s.name}: ${(err as Error).message}`); // the others are still brought up to date
+      }
+    }
+    if (failed.length) throw new SkillError(failed.join("\n"));
   });
 
 skillCommand
@@ -734,10 +814,10 @@ skillCommand
   .argument("[request...]", "what you want of it, in plain words")
   .option("--conversation <text>", "what was said before")
   .action(async (name: string, request: string[], flags: { conversation?: string }) => {
-    const paths = repoPaths("skill");
+    const paths = repoPaths("skill", { folder: true });
     const config = loadConfig(paths.config);
     checkModels(config, "skill");
-    takeCheckout(paths, "mandrill skill run"); // it is about this checkout: its changes, its branch
+    if (!paths.plain) takeCheckout(paths, "mandrill skill run"); // it is about this checkout: its changes, its branch
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
     console.error("Capuchin is working…");
@@ -748,14 +828,14 @@ skillCommand
       loadSkills(paths, config),
       { skill: name, request: request.join(" "), conversation: flags.conversation, signal: ac.signal, onEvent: (e) => console.error(e) },
     );
-    console.log([done.answer, done.notes && `Note: ${done.notes}`, done.files.length && `Changed and uncommitted: ${done.files.join(", ")}`].filter(Boolean).join("\n\n"));
+    console.log(sayDirect(done));
   });
 
 const permissionsCommand = program
   .command("permissions")
   .description("Which commands agents may run here: allowed, asked about or denied. Deny goes before ask, and ask before allow.");
 /** In a folder that is no repository the rules wait for the day it is one. */
-const permissionsRoot = () => findRepoRoot(process.cwd()) ?? process.cwd();
+const permissionsRoot = () => workPaths(process.cwd()).root;
 
 permissionsCommand
   .command("list", { isDefault: true })

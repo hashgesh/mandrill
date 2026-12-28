@@ -80,25 +80,26 @@ function statusRows(p: PanelInput, config: MandrillConfig | null, problem: strin
   const indexed = attempt(() => Object.keys(loadIndex(paths.index)?.entries ?? {}).length, 0);
   const kept = attempt(() => loadKept(paths).length, 0);
   const problems = [
-    ...(p.isRepo ? [] : ["Not a git repository. Mandrill keeps every change in git: !git init"]),
     ...(problem ? [problem] : []),
     ...(config ? modelProblems([...new Set([p.model, ...AGENTS_BY_SECTION.flatMap(([s]) => config[s].model ?? [])])]) : []),
-    ...(config && !config.work.gates.length ? ['No command checks a change (work.gates is empty). Set one in .mandrill/config.json, e.g. ["npm test"].'] : []),
+    ...(config && p.isRepo && !config.work.gates.length ? ['No command checks a change (work.gates is empty). Set one in .mandrill/config.json, e.g. ["npm test"].'] : []),
   ];
   return [
     fact("Version", p.version),
     fact("Conversation", p.session.title ? p.session.title.split("\n")[0]! : "(new)"),
     fact("Session ID", p.session.id),
     fact("Folder", paths.root),
-    ...(branch ? [fact("Branch", `${branch}${changed ? ` · ${some(changed, "uncommitted file")}` : " · nothing uncommitted"}`)] : []),
+    ...(branch ? [fact("Branch", `${branch}${changed ? ` · ${some(changed, "uncommitted file")}` : " · nothing uncommitted"}`)] : [fact("Git", "not a repository: work is done here directly, without plans, checks or a review (!git init adds them)")]),
     { kind: "gap" },
     fact("Model", `${p.model}${p.picked ? " (picked with /model)" : ""}`),
     fact("Credentials", credentials(p.model)),
     { kind: "gap" },
+    ...(p.isRepo ? [
     fact("Description", described ? `.mandrill/memory/DESCRIPTION.md${described === "yes" ? "" : `, written ${described}`}` : "none; /describe writes it"),
     fact("Memory", config?.memory.enabled === false ? "off (memory.enabled)" : notes ? `${some(notes, "note")} on earlier work` : "no notes yet"),
     fact("Index", indexed ? some(indexed, "file") : "none; /index summarizes the repository"),
     fact("Kept agents", kept ? String(kept) : "none yet"),
+    ] : []),
     ...(problems.length ? [{ kind: "gap" } as const, { kind: "head", text: "Worth fixing" } as const, ...problems.map((text) => ({ kind: "warn", text }) as const)] : []),
   ];
 }

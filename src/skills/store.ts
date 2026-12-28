@@ -1,9 +1,9 @@
-import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { MandrillConfig } from "../core/config.js";
 import { userConfigDir, type MandrillPaths } from "../core/paths.js";
+import { findPlugin } from "./market.js";
+import { NAME, SkillError, sourceName, withSource } from "./source.js";
 
 /**
  * Skills: a SKILL.md with a name, what it is for, and how to do it, as Claude Code and OpenCode have them. They come
@@ -28,13 +28,13 @@ export interface SkillSource {
   commit: string | null;
 }
 
-export class SkillError extends Error {}
-
 const FILE = "SKILL.md";
 const MAX_DEPTH = 6;
 const MAX_FILE_BYTES = 100_000;
 const SKIP = new Set([".git", "node_modules"]);
-const NAME = /^[a-z0-9][a-z0-9._-]*$/i;
+
+/** Skills in no plugin of their own are called by the source's name; of "<plugin>@<marketplace>" by the plugin's. */
+const idName = (source: string) => source.split("@")[0]!;
 
 const userSkills = () => path.join(userConfigDir(), "skills");
 const projectSkills = (paths: Pick<MandrillPaths, "dir">) => path.join(paths.dir, "skills");
@@ -114,7 +114,7 @@ const sourcesIn = (dir: string): string[] => {
 export function loadSkills(paths: Pick<MandrillPaths, "dir">, config: Pick<MandrillConfig, "skills">): Skill[] {
   if (!config.skills.enabled) return [];
   const all = [
-    ...sourcesIn(userSkills()).flatMap((s) => skillsIn(path.join(userSkills(), s), "user", s)),
+    ...sourcesIn(userSkills()).flatMap((s) => skillsIn(path.join(userSkills(), s), "user", idName(s))),
     ...skillsIn(projectSkills(paths), "project", "project").map((s) => ({ ...s, id: `project:${s.name}` })),
   ];
   const off = new Set(config.skills.off);
@@ -144,63 +144,71 @@ export function readSkill(skill: Skill, file?: string): string {
 
 // ---- adding and removing ----------------------------------------------------------
 
-/** "owner/repo" is GitHub's; else an address git reads over https or ssh. Git's other transports can run programs. */
-function gitAddress(source: string): string | null {
-  if (/^\w[\w-]*\/[\w.-]*\w$/.test(source)) return `https://github.com/${source}`;
-  return /^(?:https:\/\/|ssh:\/\/|[\w.-]+@[\w.-]+:)[^\s]+$/.test(source) ? source : null;
-}
-
-const sourceName = (source: string): string => source.replace(/[\\/]+$/, "").replace(/\.git$/, "").split(/[\\/:]/).at(-1)!.toLowerCase();
-
-function clone(address: string, into: string): string {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
-  const git = (args: string[]) => spawnSync("git", args, { encoding: "utf8", env, windowsHide: true, timeout: 300_000 });
-  const res = git(["clone", "--quiet", "--depth", "1", "--", address, into]);
-  if (res.status !== 0) throw new SkillError(`Could not get ${address}: ${(res.stderr || res.error?.message || "git failed").trim()}`);
-  return git(["-C", into, "rev-parse", "HEAD"]).stdout.trim();
-}
+const LICENSE = /^licen[cs]e(\.\w+)?$/i;
 
 /** Copies the skills under `from`, each with what is in its folder, and the names of the plugins they are part of. */
-function copySkills(from: string, to: string): number {
-  const dirs = skillDirs(from);
+function copySkills(from: string, to: string, { only, license: licenseIn = from }: { only?: string[]; license?: string }): number {
+  // A marketplace may name the skills that are the plugin's; the folder then holds others'.
+  const named = only?.map((p) => path.resolve(from, p));
+  const dirs = skillDirs(from).filter((d) => !named || named.some((n) => d === n || d.startsWith(n + path.sep)));
   const place = (p: string) => path.join(to, path.relative(from, p));
   for (const dir of dirs) {
     cpSync(dir, dir === from ? path.join(to, sourceName(from)) : place(dir), { recursive: true, filter: (f) => !lstatSync(f).isSymbolicLink() && !SKIP.has(path.basename(f)) });
     const plugin = pluginOf(from, dir);
     if (plugin && plugin.dir !== dir) cpSync(pluginFile(plugin.dir), pluginFile(place(plugin.dir)));
   }
-  const license = readdirSync(from).find((f) => /^licen[cs]e(\.\w+)?$/i.test(f));
-  if (dirs.length && license && lstatSync(path.join(from, license)).isFile()) cpSync(path.join(from, license), path.join(to, license));
+  const holder = [from, licenseIn].find((d) => readdirSync(d).some((f) => LICENSE.test(f)));
+  const license = holder && readdirSync(holder).find((f) => LICENSE.test(f));
+  if (dirs.length && license && lstatSync(path.join(holder, license)).isFile()) cpSync(path.join(holder, license), path.join(to, license));
   return dirs.length;
 }
 
-/** Puts the skills of a repository or folder in `<parent>/<its name>`, in place of what was there from it. */
-export function installSkills(source: string, parent: string, cwd = process.cwd()): { source: SkillSource; skills: Skill[] } {
-  const folder = path.resolve(cwd, source.replace(/^~(?=[\\/])/, () => process.env.HOME ?? process.env.USERPROFILE ?? "~"));
-  const local = existsSync(folder) && lstatSync(folder).isDirectory();
-  const address = local ? null : gitAddress(source);
-  if (!local && !address) throw new SkillError(`"${source}" is neither a folder here nor a repository. Give owner/repo, an https or ssh address, or a folder.`);
-  const name = sourceName(local ? folder : source);
-  if (!NAME.test(name)) throw new SkillError(`"${name}" cannot name a set of skills.`);
-  const work = mkdtempSync(path.join(tmpdir(), "mandrill-skills-"));
+/** Puts the skills under `from` in `<parent>/<what.name>`, in place of what was there from the same source. */
+function putSkills(from: string, parent: string, what: SkillSource, o: { only?: string[]; license?: string } = {}): { source: SkillSource; skills: Skill[] } {
   mkdirSync(parent, { recursive: true });
   const fresh = mkdtempSync(path.join(parent, ".new-"));
   try {
-    const commit = address ? clone(address, path.join(work, name)) : null;
-    if (!copySkills(local ? folder : path.join(work, name), fresh)) throw new SkillError(`There is no ${FILE} in ${source}.`);
-    const what: SkillSource = { name, from: address ?? folder, commit };
-    if (!skillsIn(fresh, "user", name).length) throw new SkillError(`No ${FILE} in ${source} says what it is for (a "description" at its top).`);
-    writeFileSync(path.join(fresh, "source.json"), JSON.stringify({ from: what.from, commit }, null, 2) + "\n");
-    const target = path.join(parent, name);
-    const before = readSource(parent, name);
-    if (existsSync(target) && before.from !== what.from) throw new SkillError(`There are skills called ${name} already, from ${before.from}. Remove those first: mandrill skill remove ${name}`);
+    if (!copySkills(from, fresh, o)) throw new SkillError(`There is no ${FILE} in ${what.from}.`);
+    if (!skillsIn(fresh, "user", idName(what.name)).length) throw new SkillError(`No ${FILE} in ${what.from} says what it is for (a "description" at its top).`);
+    writeFileSync(path.join(fresh, "source.json"), JSON.stringify({ from: what.from, commit: what.commit }, null, 2) + "\n");
+    const target = path.join(parent, what.name);
+    const before = readSource(parent, what.name);
+    if (existsSync(target) && before.from !== what.from) throw new SkillError(`There are skills called ${what.name} already, from ${before.from}. Remove those first: mandrill skill remove ${what.name}`);
     rmSync(target, { recursive: true, force: true });
     renameSync(fresh, target);
-    return { source: what, skills: skillsIn(target, "user", name) };
+    return { source: what, skills: skillsIn(target, "user", idName(what.name)) };
   } finally {
-    rmSync(work, { recursive: true, force: true });
     rmSync(fresh, { recursive: true, force: true });
   }
+}
+
+/** Adds the skills of a repository or folder, under its name. */
+export function installSkills(source: string, parent: string): { source: SkillSource; skills: Skill[] } {
+  return withSource(source, (dir, { address, commit }) => {
+    const name = sourceName(address.split("#")[0]!);
+    if (!NAME.test(name)) throw new SkillError(`"${name}" cannot name a set of skills.`);
+    return putSkills(dir, parent, { name, from: address, commit });
+  });
+}
+
+/** Adds the skills of one plugin of a marketplace (market.ts), as "<plugin>@<marketplace>". */
+export function installPlugin(name: string, project: Pick<MandrillPaths, "dir"> | null = null): { source: SkillSource; skills: Skill[] } {
+  const { market, plugin } = findPlugin(name);
+  const { source } = plugin;
+  const inMarket = typeof source === "string";
+  if (inMarket && /^https:.*\.json$/.test(market.from)) throw new SkillError(`${plugin.name} is in the marketplace's own repository, but ${market.name} was added by the address of its file. Add the repository instead.`);
+  return withSource(
+    inMarket ? market.from : source.from,
+    (dir, { address, commit }) => {
+      const at = inMarket ? path.join(market.root, source) : (source.path ?? ".");
+      const from = path.resolve(dir, at);
+      const rel = existsSync(from) ? path.relative(realpathSync(dir), realpathSync(from)) : null;
+      if (rel === null || !statSync(from).isDirectory()) throw new SkillError(`${plugin.name} should be at ${at} in ${address}, but there is no such folder.`);
+      if (rel.split(path.sep)[0] === ".." || path.isAbsolute(rel)) throw new SkillError(`${plugin.name} points outside ${address}.`);
+      return putSkills(realpathSync(from), placeOf(project), { name: `${plugin.name}@${market.name}`, from: `${address}${rel ? ` (${rel.split(path.sep).join("/")})` : ""}`, commit }, { only: plugin.skills, license: dir });
+    },
+    inMarket ? {} : { ref: source.ref, sha: source.sha, remote: true },
+  );
 }
 
 function readSource(parent: string, name: string): SkillSource {
@@ -220,6 +228,8 @@ export const addedSources = (project: Pick<MandrillPaths, "dir"> | null = null):
 
 export function removeSkills(name: string, project: Pick<MandrillPaths, "dir"> | null = null): void {
   const known = sourcesIn(placeOf(project));
+  const plugins = known.filter((k) => k.startsWith(`${name}@`));
+  if (!known.includes(name) && plugins.length === 1) name = plugins[0]!;
   if (!known.includes(name)) throw new SkillError(`No skills were added as "${name}".${known.length ? ` Added are ${known.join(", ")}.` : ""}`);
   rmSync(path.join(placeOf(project), name), { recursive: true, force: true });
 }

@@ -70,6 +70,8 @@ export interface Bridge {
   recent(): Promise<string[]>;
   /** Opens a folder, asking for one without a path. Null when none was picked, else what went wrong or "". */
   open(folder?: string): Promise<string | null>;
+  /** The user's home folder, for work that belongs to no project. */
+  openHome(): Promise<string | null>;
   submit(text: string): Promise<void>;
   interrupt(): Promise<void>;
   leave(): Promise<void>;
