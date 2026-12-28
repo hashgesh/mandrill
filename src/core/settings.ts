@@ -114,9 +114,11 @@ const WORDS: [string, [string, string, string][]][] = [
     ["explore.maxTurns", "Steps", TURNS],
   ]],
   ["Conversation", [
-    ["ask.model", "Model", "Bonobo, who reads what you type. Empty = the model for every agent"],
-    ["ask.effort", "Effort", EFFORT],
-    ["ask.mapBytes", "Size of the repository map", "Bytes, sent with every message"],
+    ["chat.model", "Model", "Mandrill, whom you talk with. Empty = the model for every agent"],
+    ["chat.effort", "Effort", EFFORT],
+    ["ask.model", "Model of mandrill ask", "Bonobo, who answers there. Empty = the model for every agent"],
+    ["ask.effort", "Effort of mandrill ask", EFFORT],
+    ["ask.mapBytes", "Size of the repository map", "Bytes, for mandrill ask"],
     ["ask.maxTurns", "Steps", TURNS],
   ]],
   ["Memory", [

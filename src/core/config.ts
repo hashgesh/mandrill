@@ -31,6 +31,13 @@ export const ConfigSchema = z.object({
   /** Certificates, proxy, and work without the internet; the user's own config only. */
   network: NetworkSchema.prefault({}),
   /** Bonobo, who reads what is typed in the TUI: answers questions, and says which command a request is for. */
+  /** Mandrill, whom the user talks with. */
+  chat: z
+    .object({
+      model: z.string().optional(),
+      effort: z.enum(EFFORT_LEVELS).default("high"),
+    })
+    .prefault({}),
   ask: z
     .object({
       model: z.string().optional(),
@@ -296,6 +303,7 @@ export function configLayers(file: string): { user: Json; project: Json; togethe
 /** The config sections whose agents each command may call. */
 const AGENTS_OF = {
   ask: ["ask"],
+  chat: ["chat"],
   describe: ["memory"],
   review: ["review"],
   index: ["index"],
@@ -320,7 +328,7 @@ export async function readyModels(c: MandrillConfig, command: keyof typeof AGENT
 
 function modelsFor(c: MandrillConfig, command: keyof typeof AGENTS_OF): string[] {
   const used = AGENTS_OF[command].filter((s) => !((s === "crew" || s === "memory") && !c[s].enabled));
-  return used.flatMap((s) => [c[s].model ?? c.model, ...(s === "crew" ? c.crew.models : []), ...(s === "work" && c.work.shell.mode === "auto" ? [c.work.shell.model ?? c.model] : [])]);
+  return used.flatMap((s) => [c[s].model ?? c.model, ...(s === "crew" ? c.crew.models : []), ...((s === "work" || s === "chat") && c.work.shell.mode === "auto" ? [c.work.shell.model ?? c.model] : [])]);
 }
 
 /** One file's settings as written, checked by themselves so that an error names the file it is in. */

@@ -17,7 +17,7 @@ import path from "node:path";
 export type AgentName = "bonobo" | "howler" | "tarsier" | "chimp" | "mandrill" | "silverback" | "orangutan" | "baboon" | "gibbon" | "capuchin" | "macaque" | "vervet" | "team";
 
 export interface Ctx {
-  command?: "review" | "index" | "do" | "plan" | "run" | "ask" | "describe" | "skill";
+  command?: "review" | "index" | "do" | "plan" | "run" | "ask" | "chat" | "describe" | "skill";
   runId?: string;
   planId?: string;
   nodeId?: string;

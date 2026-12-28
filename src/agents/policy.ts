@@ -54,6 +54,8 @@ export interface PolicyOptions {
   recallTool?: boolean;
   /** The agent has the skill tool. */
   skillTool?: boolean;
+  /** Mandrill's own tools in a conversation (src/chat/tools.ts), as this turn offers them. */
+  crewTools?: string[];
 }
 
 export const DEFAULT_LARGE_FILE_BYTES = 32_000;
@@ -150,6 +152,7 @@ export function decideToolCall(guard: WriteGuard, toolName: string, input: Recor
       return c.ok ? { allow: true } : refuse(c.reason);
     }
     default:
+      if (opts.crewTools?.includes(toolName)) return { allow: true };
       return refuse(`tool ${toolName} is not available to this agent`);
   }
 }

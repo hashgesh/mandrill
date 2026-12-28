@@ -48,6 +48,26 @@ interface Wire {
   efforts(effort: Effort): string[];
   /** Answers a refused request by asking for less; false = nothing to change. */
   relax(error: string): boolean;
+  /** What was said, as it is sent. */
+  said: Json[];
+  /** Shortens the oldest tool results until `keep` characters of them are left; whether that changed anything. */
+  prune(keep: number): boolean;
+}
+
+/** What was said in a conversation, in its provider's own format. */
+export type SaidBefore = Record<string, unknown>[];
+
+const REMOVED = "(removed to save room; call the tool again if this is needed)";
+/** `text`: where an item holds a tool's result, if it is one. */
+function pruneResults(said: Json[], keep: number, isResult: (m: Json) => boolean, field: string): boolean {
+  let changed = false;
+  for (const m of [...said].reverse()) {
+    if (!isResult(m) || m[field] === REMOVED) continue;
+    if ((keep -= String(m[field]).length) >= 0) continue;
+    m[field] = REMOVED;
+    changed = true;
+  }
+  return changed;
 }
 
 const schemaOf = (t: AgentTool): Json => {
@@ -56,13 +76,13 @@ const schemaOf = (t: AgentTool): Json => {
 };
 const n = (v: unknown): number => (typeof v === "number" ? v : 0);
 
-function chatWire(model: string, system: string, prompt: string, tools: (AgentTool & { schema: Json })[]): Wire {
-  const messages: Json[] = [{ role: "system", content: system }, { role: "user", content: prompt }];
+function chatWire(model: string, system: string, before: Json[], prompt: string, tools: (AgentTool & { schema: Json })[]): Wire {
+  const messages: Json[] = [...before, { role: "user", content: prompt }];
   return {
     path: "/chat/completions",
     body: (effort) => ({
       model,
-      messages,
+      messages: [{ role: "system", content: system }, ...messages],
       tools: tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } })),
       ...(effort ? { reasoning_effort: effort } : {}),
     }),
@@ -85,11 +105,13 @@ function chatWire(model: string, system: string, prompt: string, tools: (AgentTo
     },
     efforts: (e) => (e === "low" || e === "medium" ? [e] : ["high"]),
     relax: () => false,
+    said: messages,
+    prune: (keep) => pruneResults(messages, keep, (m) => m.role === "tool", "content"),
   };
 }
 
-function responsesWire(model: string, system: string, prompt: string, tools: (AgentTool & { schema: Json })[]): Wire {
-  const input: Json[] = [{ role: "user", content: prompt }];
+function responsesWire(model: string, system: string, before: Json[], prompt: string, tools: (AgentTool & { schema: Json })[]): Wire {
+  const input: Json[] = [...before, { role: "user", content: prompt }];
   // Nothing is stored at the provider, so the model's reasoning comes back encrypted, to be sent again.
   let encrypted = true;
   return {
@@ -125,6 +147,8 @@ function responsesWire(model: string, system: string, prompt: string, tools: (Ag
       encrypted = false;
       return true;
     },
+    said: input,
+    prune: (keep) => pruneResults(input, keep, (m) => m.type === "function_call_output", "output"),
   };
 }
 
@@ -188,9 +212,26 @@ export interface ExternalQuery {
   model: string;
   /** Mandrill's in-process tools (recall, run_gates), under their MCP names. */
   tools: AgentTool[];
+  /** A conversation rather than a single-use agent (runTalk, sdk.ts): plain text is its answer, and there is no report. */
+  talk?: {
+    before: SaidBefore;
+    compact?: boolean;
+    /** What the user typed since it was last asked, as it is put to the model. */
+    hear: () => Promise<string | null>;
+    /** What it is told once it is done, or null. */
+    next: () => Promise<string | null>;
+    onMessages: (said: SaidBefore) => void;
+  };
 }
 
-export async function* externalQuery({ prompt, options, provider, model, tools: own }: ExternalQuery): AsyncGenerator<SDKMessage> {
+/** Characters of a conversation at which old tool results go, and what is kept of them then, or when even that was too much. */
+const LONG = 400_000;
+const KEEP_RESULTS = 150_000;
+const KEEP_FEW = 20_000;
+const TOO_LONG = /context.{0,20}(?:length|window|size|limit)|too (?:long|many tokens|large)|maximum.{0,30}tokens|exceed.{0,40}tokens/i;
+const COMPACT = `Write a summary of this conversation that you will go on from instead of it: nothing else of it is kept. Say what the user asked for, in their words where it matters, and every rule or wish of theirs that still counts; what was done, with the files and names it touched; what was found out; what is open and comes next. Reply with the summary only.`;
+
+export async function* externalQuery({ prompt, options, provider, model, tools: own, talk }: ExternalQuery): AsyncGenerator<SDKMessage> {
   const started = Date.now();
   const cwd = options.cwd ?? process.cwd();
   const signal = options.abortController?.signal;
@@ -206,13 +247,13 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
     input: z.fromJSONSchema(reportSchema as Parameters<typeof z.fromJSONSchema>[0]) as AgentTool["input"],
     run: async () => "Received.",
   };
-  const tools = [...files.filter((t) => offered.includes(t.name)), ...own, report].map((t) => ({ ...t, schema: t === report ? reportSchema : schemaOf(t) }));
+  const tools = [...files.filter((t) => offered.includes(t.name)), ...own, ...(talk ? [] : [report])].map((t) => ({ ...t, schema: t === report ? reportSchema : schemaOf(t) }));
 
   const system = [
     typeof options.systemPrompt === "string" ? options.systemPrompt : "",
-    `You work through tool calls. ${files.length ? `The repository is at ${cwd}; paths may be relative to it. ` : ""}When you are finished, call ${STRUCTURED_OUTPUT_TOOL} with your result: nothing you write as plain text is read.`,
+    talk ? `You work in ${cwd}; paths may be relative to it. To do something, call the tool for it rather than saying that you will. A reply without a tool call ends your turn.` : `You work through tool calls. ${files.length ? `The repository is at ${cwd}; paths may be relative to it. ` : ""}When you are finished, call ${STRUCTURED_OUTPUT_TOOL} with your result: nothing you write as plain text is read.`,
   ].join("\n\n");
-  const wire = (provider.api === "responses" ? responsesWire : chatWire)(model, system, prompt, tools);
+  const wire = (provider.api === "responses" ? responsesWire : chatWire)(model, system, (talk?.before ?? []) as Json[], talk?.compact ? COMPACT : prompt, tools);
   const efforts: (string | null)[] = [...(options.effort ? wire.efforts(options.effort as Effort) : []), null];
 
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
@@ -236,6 +277,7 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
         failure = errorText(provider, { status, json: inner ? { error: inner } : res.json, text: res.text });
         if (status === 400 || status === 422) {
           if (wire.relax(failure)) continue;
+          if (talk && TOO_LONG.test(failure) && wire.prune(KEEP_FEW)) continue;
           // Which efforts a model takes, or whether it takes any, is known only by asking.
           if (efforts.length > 1 && /reasoning|effort|think/i.test(failure)) {
             efforts.shift();
@@ -289,6 +331,7 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
         yield result("error_max_turns");
         return;
       }
+      if (talk && JSON.stringify(wire.said).length > LONG) wire.prune(KEEP_RESULTS);
       const res = await respond();
       turns++;
       const t = wire.tokens(res);
@@ -304,6 +347,38 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
 
       const reply = wire.read(res);
       let done: Json | undefined;
+      if (talk) {
+        if (talk.compact) {
+          if (!reply.text.trim()) throw new Error(`${provider.name}/${model} wrote no summary`);
+          talk.onMessages([{ role: "user", content: `<earlier_conversation>\n${reply.text.trim()}\n</earlier_conversation>` }, { role: "assistant", content: "I go on from there." }]);
+          yield { type: "system", subtype: "compact_boundary" } as unknown as SDKMessage;
+          yield result("success");
+          return;
+        }
+        if (reply.text.trim()) yield { type: "assistant", message: { content: [{ type: "text", text: reply.text }] } } as unknown as SDKMessage;
+        const left = [...reply.calls];
+        try {
+          for (const call of reply.calls) {
+            signal?.throwIfAborted();
+            yield { type: "assistant", message: { content: [{ type: "tool_use", id: call.id, name: call.name, input: argsOf(call) }] } } as unknown as SDKMessage;
+            const { text } = await run(call);
+            left.shift();
+            wire.answer(call, text);
+            yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: call.id, content: text, is_error: text.startsWith("Error: ") }] } } as unknown as SDKMessage;
+          }
+        } finally {
+          // Each call needs an answer, or the provider takes nothing more of this conversation.
+          for (const call of left) wire.answer(call, "Stopped by the user.");
+          talk.onMessages(wire.said);
+        }
+        const more = (await talk.hear()) ?? (reply.calls.length ? null : await talk.next());
+        if (more !== null) wire.say(more);
+        else if (!reply.calls.length) {
+          yield result("success", { result: reply.text });
+          return;
+        }
+        continue;
+      }
       for (const call of reply.calls) {
         yield { type: "assistant", message: { content: [{ type: "tool_use", id: call.id, name: call.name, input: argsOf(call) }] } } as unknown as SDKMessage;
         const r = await run(call);

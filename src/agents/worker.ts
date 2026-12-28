@@ -108,6 +108,22 @@ function workerJsonSchema(answers = false): Record<string, unknown> {
   return schema;
 }
 
+/** The in-process `bash` tool. */
+export const shellTool = (shell: Shell) =>
+  tool(
+    "bash",
+    "Runs a shell command in the repository root and returns the end of its output. Each call starts anew: no directory or variable carries over, and there is no input to type into.",
+    {
+      command: z.string().describe("The command"),
+      description: z.string().optional().describe("What it is for, in a few words; the user reads this when asked to allow it"),
+      timeout: z.number().int().positive().optional().describe("Milliseconds after which it is stopped"),
+    },
+    async ({ command, description, timeout }) => {
+      const r = await shell(command, { why: description, timeoutMs: timeout });
+      return { content: [{ type: "text" as const, text: r.text }], isError: r.isError };
+    },
+  );
+
 export const runWorker: WorkerRunner = async (req) => {
   const denied: string[] = [];
   const policy = enforcePolicy(
@@ -118,23 +134,7 @@ export const runWorker: WorkerRunner = async (req) => {
   const handler = req.gateRuns && gateRunHandler(req.gateRuns);
   const shell = req.shell;
   const tools = [
-    ...(shell
-      ? [
-          tool(
-            "bash",
-            "Runs a shell command in the repository root and returns the end of its output. Each call starts anew: no directory or variable carries over, and there is no input to type into.",
-            {
-              command: z.string().describe("The command"),
-              description: z.string().optional().describe("What it is for, in a few words; the user reads this when asked to allow it"),
-              timeout: z.number().int().positive().optional().describe("Milliseconds after which it is stopped"),
-            },
-            async ({ command, description, timeout }) => {
-              const r = await shell(command, { why: description, timeoutMs: timeout });
-              return { content: [{ type: "text" as const, text: r.text }], isError: r.isError };
-            },
-          ),
-        ]
-      : []),
+    ...(shell ? [shellTool(shell)] : []),
     ...(handler
       ? [
           tool("run_gates", "Runs this task's gate commands in order, up to the first failure, and returns their output. Limited runs per session.", {}, async () => {

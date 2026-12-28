@@ -69,45 +69,70 @@ export interface DirectWork extends DirectOptions {
   skills: Skill[];
 }
 
+export interface FreeShell {
+  agent: string;
+  guard: WriteGuard;
+  /** For Vervet: what the user asked for. */
+  task: string;
+  signal?: AbortSignal;
+  onEvent?: (event: string) => void;
+  /** Has the last word on a command that is not one that only reads: why it may not run now, or null. */
+  hold?: (command: string) => string | null;
+}
+
+/** A shell without a task's contract around it: commands that change git may run too, each put to the user. */
+export function freeShell(paths: MandrillPaths, config: MandrillConfig, agents: Omit<DirectAgents, "worker">, o: FreeShell): Shell {
+  const { root } = paths;
+  const { mode, ask, deny, timeoutSec } = config.work.shell;
+  const given = () => [...config.work.shell.allow, ...agents.permissions.rules()];
+  const run: Shell = async (raw, { why, timeoutMs }) => {
+    const command = raw.trim();
+    if (o.hold && judgeCommand(command, o.guard, { mode: "ask", allow: [], ask: [], deny: [], gates: [], asksGit: true }).kind !== "allow") {
+      const held = o.hold(command);
+      if (held) return { text: `Not run: ${held}`, isError: true };
+    }
+    // Gates run unasked in a repository; elsewhere none do, so their commands are like any other.
+    const judge = () => judgeCommand(command, o.guard, { mode: mode === "off" ? "ask" : mode, allow: given(), ask, deny, gates: paths.plain ? [] : config.work.gates, asksGit: true });
+    const refused = await mayRun(judge, { root, agent: o.agent, command, why, task: o.task, mode, model: config.work.shell.model ?? config.model, permissions: agents.permissions, look: agents.look, signal: o.signal, onEvent: o.onEvent });
+    if (refused !== null) return { text: `Not run: ${refused}`, isError: true };
+    o.signal?.throwIfAborted();
+    const res = await agents.command(command, root, Math.min(timeoutMs ?? Infinity, timeoutSec * 1000), o.signal, shellEnv());
+    return { text: `${res.timedOut ? "Timed out and was stopped." : `Exit code ${res.exitCode ?? "none"}.`}\n\n${res.outputTail.trim() || "(no output)"}`, isError: false };
+  };
+  // One at a time, as each may change what the next one sees.
+  let turn: Promise<unknown> = Promise.resolve();
+  return (command, opts) => {
+    const next = turn.then(() => run(command, opts));
+    turn = next.catch(() => {});
+    return next;
+  };
+}
+
+/** What such a worker is told of its shell. */
+export function freeShellNote(config: MandrillConfig, permissions: Permissions): string {
+  const { mode, allow, timeoutSec } = config.work.shell;
+  if (mode === "off") return "You have no shell.";
+  return [
+    shellNote({ asks: permissions.asks, mode, rules: [...allow, ...permissions.rules()] }).split("\n").filter((l) => !/leave commits|writes contract makes|runs every gate/i.test(l)).join("\n"),
+    "- Commands that change git (add, commit, branch, tag, push, …) are put to the user each time. One command per call, so that they see what they allow.",
+    "- Start nothing that keeps running or waits for input.",
+    `- A command is stopped after ${timeoutSec} seconds.`,
+    ...(process.platform === "win32" ? ["- This is Windows, and commands run in cmd.exe; for PowerShell write powershell -NoProfile -Command \"…\"."] : []),
+  ].join("\n");
+}
+
 export async function runDirect(paths: MandrillPaths, config: MandrillConfig, agents: DirectAgents, work: DirectWork): Promise<DirectResult> {
   const { root } = paths;
   const runId = newRunId(new Date());
   const writes = work.writes?.length ? work.writes : config.work.writes;
   const folder = paths.plain ? new FolderGuard(root, writes, beforeDir(root, runId)) : null;
   const guard = folder ?? new WriteGuard(root, writes);
-  const { mode, ask, deny, timeoutSec } = config.work.shell;
-  const given = () => [...config.work.shell.allow, ...agents.permissions.rules()];
-
-  const runShell: Shell = async (raw, { why, timeoutMs }) => {
-    const command = raw.trim();
-    // Gates run unasked in a repository; here none do, so their commands are like any other.
-    const judge = () => judgeCommand(command, guard, { mode: mode === "off" ? "ask" : mode, allow: given(), ask, deny, gates: folder ? [] : config.work.gates, asksGit: true });
-    const refused = await mayRun(judge, { root, agent: "Capuchin", command, why, task: work.task, mode, model: config.work.shell.model ?? config.model, permissions: agents.permissions, look: agents.look, signal: work.signal, onEvent: work.onEvent });
-    if (refused !== null) return { text: `Not run: ${refused}`, isError: true };
-    work.signal?.throwIfAborted();
-    const res = await agents.command(command, root, Math.min(timeoutMs ?? Infinity, timeoutSec * 1000), work.signal, shellEnv());
-    return { text: `${res.timedOut ? "Timed out and was stopped." : `Exit code ${res.exitCode ?? "none"}.`}\n\n${res.outputTail.trim() || "(no output)"}`, isError: false };
-  };
-  // One at a time, as each may change what the next one sees.
-  let turn: Promise<unknown> = Promise.resolve();
-  const shell: Shell = (command, o) => {
-    const next = turn.then(() => runShell(command, o));
-    turn = next.catch(() => {});
-    return next;
-  };
+  const { mode } = config.work.shell;
+  const shell = freeShell(paths, config, agents, { agent: "Capuchin", guard, task: work.task, signal: work.signal, onEvent: work.onEvent });
 
   const snapshot = () => (folder ? new Map<string, string>() : snapshotDirty(root));
   const before = snapshot();
-  const commands =
-    mode === "off"
-      ? "You have no shell."
-      : [
-          shellNote({ asks: agents.permissions.asks, mode, rules: given() }).split("\n").filter((l) => !/leave commits|writes contract makes|runs every gate/i.test(l)).join("\n"),
-          "- Commands that change git (add, commit, branch, tag, push, …) are put to the user each time. One command per call, so that they see what they allow.",
-          "- Start nothing that keeps running or waits for input.",
-          `- A command is stopped after ${timeoutSec} seconds.`,
-          ...(process.platform === "win32" ? ["- This is Windows, and commands run in cmd.exe; for PowerShell write powershell -NoProfile -Command \"…\"."] : []),
-        ].join("\n");
+  const commands = freeShellNote(config, agents.permissions);
   const run = await withCtx({ runId }, () =>
     agents.worker({
       role: "capuchin",

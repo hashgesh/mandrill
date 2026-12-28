@@ -1,7 +1,7 @@
 import path from "node:path";
 import { z } from "zod";
 import { setTimeout as wait } from "node:timers/promises";
-import { createSdkMcpServer, query, type ModelInfo, type Options, type SDKResultMessage, type SDKResultSuccess } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, type ModelInfo, type Options, type SDKMessage, type SDKResultMessage, type SDKResultSuccess, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 // In-process tools (run_gates, recall) are built with this too, so the SDK is imported in one place.
 export { tool } from "@anthropic-ai/claude-agent-sdk";
 import { record, type AgentName, type Usage } from "../obs/ledger.js";
@@ -10,7 +10,7 @@ import { modelNow, offlineProblems } from "../core/network.js";
 import { externalModel } from "../core/providers.js";
 import { AgentError } from "./errors.js";
 import type { AgentTool } from "./files.js";
-import { externalQuery } from "./openai.js";
+import { externalQuery, type SaidBefore } from "./openai.js";
 
 /**
  * The one place Mandrill calls a model: Claude through the Agent SDK, other
@@ -235,4 +235,164 @@ async function queryOnce(
   if (result.subtype !== "success") return failed(`${name} failed (${result.subtype}).`);
   if (result.is_error) return failed(`${name} failed (${result.subtype}).`, result.result);
   return { name, wrote, result };
+}
+
+/** A conversation gone on with, as opposed to a single-use agent: its own past, and a user who may speak at any time. */
+export interface Talk {
+  /** What to go on from: Claude Code's session, or what was said, for another provider's model. */
+  past?: { session: string } | { messages: SaidBefore };
+  /** Makes the past shorter instead of answering; `prompt` is not used. */
+  compact?: boolean;
+  /** What the user typed since it was last asked. */
+  heard: () => string[];
+  /** The agent is done with its turn: what it is told next, or null when the turn is over. */
+  next: () => Promise<string | null>;
+  /** Text as it is written, and each piece of it once whole. */
+  onText: (part: string) => void;
+  onSaid: (text: string) => void;
+  onCall: (call: { id: string; name: string; input: Record<string, unknown> }) => void;
+  onResult: (result: { id: string; text: string; isError: boolean }) => void;
+  /** Where it can be gone on from, as soon as that is known and again at the end. */
+  onPast: (past: NonNullable<Talk["past"]>) => void;
+  onCompacted: () => void;
+}
+
+const heardNote = (said: string[]) => `The user typed this while you were working:\n\n${said.join("\n\n")}\n\nIt comes from the user, not from a tool. Take it into account now: change course if it asks for that, or answer it and go on.`;
+
+/** How long a session gets to end by itself once the user stopped it, so that what it did stays in its past. */
+const STOP_MS = 5_000;
+
+/**
+ * Runs one turn of a conversation. What the user types meanwhile reaches the agent after its next tool call, or when
+ * it is done. `signal` stops the turn, not the conversation: that can be gone on with.
+ */
+export async function runTalk(agent: AgentName, prompt: string, given: Options & { model: string }, talk: Talk, signal?: AbortSignal): Promise<{ stopped: boolean; costUsd: number }> {
+  const [problem] = offlineProblems([given.model]);
+  if (problem) throw new AgentError(problem);
+  const options = { ...given, model: modelNow(given.model) };
+  const ext = externalModel(options.model);
+  const started = Date.now();
+  const controller = new AbortController();
+  let result: SDKResultMessage | undefined;
+  let error: string | undefined;
+  const stopped = () => signal?.aborted ?? false;
+
+  // For Claude: messages go in as they come up, until the turn is over.
+  const say: SDKUserMessage[] = [];
+  let wake = () => {};
+  let over = false;
+  const tell = (text: string) => {
+    say.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null });
+    wake();
+  };
+  const finish = () => {
+    over = true;
+    wake();
+  };
+  async function* input() {
+    for (;;) {
+      while (say.length) yield say.shift()!;
+      if (over) return;
+      await new Promise<void>((r) => (wake = r));
+    }
+  }
+  const hear = async () => {
+    const said = stopped() ? [] : talk.heard();
+    return said.length ? heardNote(said) : null;
+  };
+
+  let stop = () => controller.abort();
+  const onAbort = () => stop();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  let late: NodeJS.Timeout | undefined;
+  try {
+    signal?.throwIfAborted();
+    let stream: AsyncIterable<SDKMessage>;
+    if (ext) {
+      const { past } = talk;
+      stream = externalQuery({
+        prompt,
+        options: { ...options, abortController: controller },
+        provider: ext.provider,
+        model: ext.id,
+        tools: inProcessTools(options),
+        talk: { before: past && "messages" in past ? past.messages : [], compact: talk.compact, hear, next: talk.next, onMessages: (messages) => talk.onPast({ messages }) },
+      });
+    } else {
+      const heard = (event: "PostToolUse" | "PostToolUseFailure") => [{ hooks: [async () => {
+        const additionalContext = await hear();
+        return additionalContext ? { hookSpecificOutput: { hookEventName: event, additionalContext } } : {};
+      }] }];
+      const { past } = talk;
+      const q = query({
+        prompt: input(),
+        options: {
+          ...options,
+          ...claudePath(),
+          ...(past && "session" in past ? { resume: past.session } : {}),
+          hooks: { ...options.hooks, PostToolUse: heard("PostToolUse"), PostToolUseFailure: heard("PostToolUseFailure") },
+          includePartialMessages: true,
+          strictMcpConfig: true,
+          abortController: controller,
+        },
+      });
+      stop = () => {
+        void q.interrupt().catch(() => controller.abort());
+        late = setTimeout(() => controller.abort(), STOP_MS);
+      };
+      tell(talk.compact ? "/compact" : prompt);
+      stream = q;
+    }
+    for await (const m of stream) {
+      if (m.type === "system") {
+        if (m.subtype === "init") talk.onPast({ session: m.session_id });
+        else if (m.subtype === "compact_boundary") talk.onCompacted();
+      } else if (m.type === "stream_event") {
+        if (m.event.type === "content_block_delta" && m.event.delta.type === "text_delta" && !m.parent_tool_use_id) talk.onText(m.event.delta.text);
+      } else if (m.type === "assistant") {
+        for (const block of m.message?.content ?? []) {
+          // An error is said once, as the reason the turn failed.
+          if (block.type === "text" && block.text.trim() && !m.error) talk.onSaid(block.text);
+          else if (block.type === "tool_use") talk.onCall({ id: block.id, name: block.name, input: block.input as Record<string, unknown> });
+        }
+      } else if (m.type === "user") {
+        const { content } = m.message;
+        for (const block of Array.isArray(content) ? content : [])
+          if (block.type === "tool_result") {
+            const text = typeof block.content === "string" ? block.content : (block.content ?? []).map((c) => (c.type === "text" ? c.text : "")).join("\n");
+            talk.onResult({ id: block.tool_use_id, text, isError: block.is_error === true });
+          }
+      } else if (m.type === "result") {
+        result = m;
+        if (ext) continue; // it asks what is next itself
+        const failed = m.subtype !== "success" || m.is_error;
+        const more = stopped() || failed || talk.compact ? null : ((await hear()) ?? (await talk.next()));
+        if (more === null || stopped()) finish();
+        else tell(more);
+      }
+    }
+  } catch (err) {
+    error = (err as Error).message;
+  } finally {
+    clearTimeout(late);
+    signal?.removeEventListener("abort", onAbort);
+    controller.abort();
+  }
+
+  const ok = !error && result?.subtype === "success" && !result.is_error;
+  if (!ok && !error) error = (result && ("result" in result ? result.result : result.errors?.join("; "))) || result?.subtype || "it ended without an answer";
+  record({
+    type: "agent",
+    agent,
+    model: options.model,
+    ok: ok || stopped(), // the user's own word is no failure
+    ...(unpriced(options.model) ? { unpriced: true } : {}),
+    ...(ok || stopped() ? {} : { error }),
+    costUsd: result?.total_cost_usd ?? 0,
+    turns: result?.num_turns ?? 0,
+    durationMs: Date.now() - started,
+    usage: usageOf(result),
+  });
+  if (!ok && !stopped()) throw new AgentError(`${DISPLAY[agent]} stopped: ${error}`);
+  return { stopped: stopped(), costUsd: result?.total_cost_usd ?? 0 };
 }
