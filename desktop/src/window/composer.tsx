@@ -102,7 +102,7 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
           {asking.options.map((o, i) => <button key={o} className={i ? "" : "primary"} onClick={() => send(o)}>{o[0]!.toUpperCase() + o.slice(1)}</button>)}
         </div>
       )}
-      {!asking && !text && stage === "following" && !project.busy && onChanges && (
+      {!asking && !text && stage === "following" && !project.apart && !project.busy && onChanges && (
         <div className="options"><button onClick={onChanges}>See the changes</button></div>
       )}
       <div className="box" data-shell={text.startsWith("!") || undefined}>

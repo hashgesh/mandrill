@@ -11,6 +11,14 @@ export interface PermissionMessage {
   id: number;
   question: PermissionQuestion;
 }
+/** The change was made beside other work, on a branch of its own (src/graph/apart.ts). */
+export interface ApartMessage {
+  type: "apart";
+  id: string;
+}
+export function tellApart(id: string): void {
+  if (process.env[ASK_ENV]) process.send?.({ type: "apart", id } satisfies ApartMessage);
+}
 export interface PermissionReply {
   type: "permission";
   id: number;

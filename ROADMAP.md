@@ -121,6 +121,9 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    oradan commit'lenir (`desktop/src/changes.ts`), biten plan düğmeyle birleştirilir, pencere arkadayken bildirim gelir
    (2026-12-27; sistem bildirimi gerçek bir masaüstünde denenmedi). Windows kurucusunu `desktop.yml` gerçek bir Windows'ta
    kurup güncelleyip kaldırarak dener (`desktop/installer-test.ps1`; 2026-12-28'de geçti, 0.4.0'ın üstüne kurulum dahil). *Sıradaki:* macOS kurulumunu denemek.
+0. **Aynı projede aynı anda çalışma (2026-12-28): yazıldı, gerçek modelle ve Windows'ta denenmedi.** Checkout doluysa ikinci `do` bir
+   worktree'de, kendi dalında çalışır (`src/graph/apart.ts`, kilitler `src/core/lock.ts`). Windows'ta paylaşılan klasörler artık junction ile
+   bağlanıyor (sembolik bağ yetki ister) ve worktree silinmeden önce bağlar tek tek çıkarılıyor. *Sıradaki:* bunu Windows'ta denemek.
 0. **Skill'ler, izin kuralları ve provider ekranı (2026-12-28): yazıldı, gerçek modelle denenmedi.** Depo, plugin ya da klasörden
    skill eklenir (`mandrill skill add`, `src/skills/`); işçiler okur, `/skill` birini doğrudan yaptırır. Kabuk kuralları deny > ask > allow;
    `auto` modunda Vervet (`src/agents/vervet.ts`) açıkta kalan komuta bakar, emin değilse kullanıcıya sorulur. `/providers` ekranı TUI'de ve

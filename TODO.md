@@ -14,4 +14,5 @@
 - [x] İnteraktif provider config ekranı (TUI ve masaüstü)
 - [x] Plugin ve skill eklenebilir olsun (skill-hive pakete dahil değil, eklenebiliyor)
 - [x] Classifier ve allow / deny / ask mantığı, Claude Code'daki gibi
+- [x] Aynı projede aynı anda çalışınca karışmasın: kilit, ama engel değil, worktree'de çalışsınlar
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

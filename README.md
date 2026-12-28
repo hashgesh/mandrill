@@ -102,6 +102,14 @@ failures up to `work.maxRepairs` times. It needs a clean working tree (or
 `work.format` holds formatter commands, e.g. `["npx prettier --write --ignore-unknown {files}"]`:
 Mandrill runs them on the files the agent changed, before the gates, so formatting
 does not cost a repair.
+
+Mandrill can be open more than once in a project: terminals, the TUI, the desktop app. While one `do` changes files in the
+checkout, the next one works in a worktree, from your last commit, and commits its change on a branch `mandrill/<id>`;
+`mandrill merge <id>` brings it into yours, `mandrill do --on <id> "…"` goes on with it, and `mandrill status` lists those
+waiting. `mandrill do --worktree` works that way from the start. The worktree gets your `node_modules`, unless
+`run.shareDirs` or `run.setup` say what it needs. Only what has to happen in the checkout itself waits its turn and says so:
+merging, running a skill, going on from uncommitted changes, and running one plan twice.
+
 A single tool policy, enforced on every call, limits reads
 to the repository (no secrets, no `.git/`) and writes to the `-w` contract.
 With `work.agentGateRuns` above 0, Capuchin and Macaque get one more tool,

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import picomatch from "picomatch";
 import type { ExploreRunner } from "../agents/gibbon.js";
@@ -14,6 +14,7 @@ import type { Finding } from "../review/findings.js";
 import { runReview } from "../review/review.js";
 import { dirtyPaths, runWork, type RunRecord, type WorkAgents } from "../work/run.js";
 import { addWorktree, branchExists, deleteBranch, git, headCommit, identityArgs, removeWorktree, removeWorktreesOf, revParse, worktreesRoot } from "./git.js";
+import { commitFiles, prepareWorktree } from "./worktree.js";
 import { applyExpansion, nodeDepth, type ExpansionLimits } from "./expand.js";
 import { agentFor, reassign, staffNodes, tidyAgent } from "./crew.js";
 import { agentNotes } from "./open.js";
@@ -416,20 +417,8 @@ export async function runGraph(
       }
     }
 
-    for (const d of config.run.shareDirs) {
-      const src = path.join(root, d);
-      const dest = path.join(dir, d);
-      if (existsSync(src) && !existsSync(dest)) {
-        mkdirSync(path.dirname(dest), { recursive: true });
-        symlinkSync(src, dest, "dir");
-      }
-    }
-    for (const cmd of config.run.setup) {
-      nodeLog(`setup: ${cmd}`);
-      const res = await agents.command(cmd, dir, config.work.gateTimeoutSec * 1000, signal);
-      if (signal.aborted) return fail("cancelled", "Interrupted.", 0, null);
-      if (!res.passed) return fail("failed", `Setup command "${cmd}" ${res.timedOut ? "timed out" : `exited with ${res.exitCode}`}.`, 0, null);
-    }
+    const unprepared = await prepareWorktree(root, dir, config, agents.command, { signal, onEvent: nodeLog });
+    if (unprepared) return fail(signal.aborted ? "cancelled" : "failed", unprepared, 0, null);
 
     const goal = nodeGoal(live(), node);
     const { record } = await runWork({ ...paths, root: dir }, config, agents, {
@@ -470,35 +459,21 @@ export async function runGraph(
       return fail(record.status === "cancelled" ? "cancelled" : "failed", [record.reason, help?.diagnosis].filter(Boolean).join(" Mandrill: ") || null, spent, relRecord);
     }
 
-    const identity = identityArgs(dir);
-    let commit: string;
+    let commit: string | null;
     try {
-      // A path an agent created and a later attempt deleted is neither on disk nor tracked; skip it.
-      const stageable = record.files.filter(
-        (f) => existsSync(path.join(dir, f)) || git(dir, ["cat-file", "-e", `HEAD:${f}`], { ok: [0, 1, 128] }).status === 0,
-      );
-      if (stageable.length) git(dir, ["add", "-A", "--", ...stageable.map((f) => `:(literal)${f}`)]);
-      if (git(dir, ["diff", "--cached", "--quiet"], { ok: [0, 1] }).status === 0) {
+      commit = commitFiles(dir, record.files, `mandrill(${node.id}): ${firstLine(node.goal)}\n\nPlan ${graph.id}, node ${node.id}.`);
+      if (!commit) {
         // Gates passed but the agents' changes cancel out: nothing to merge.
         removeWorktree(root, dir);
         deleteBranch(root, nodeBranch);
         return { status: "passed", reason: "No net changes to commit.", runRecord: relRecord, commit: null, costUsd: record.costUsd };
       }
-      git(dir, [
-        ...identity,
-        "commit",
-        "-q",
-        "--no-verify",
-        "-m",
-        `mandrill(${node.id}): ${firstLine(node.goal)}\n\nPlan ${graph.id}, node ${node.id}.`,
-      ]);
-      commit = revParse(dir, "HEAD");
     } catch (err) {
       return fail("failed", `Committing the node's changes failed: ${(err as Error).message}`, record.costUsd, relRecord);
     }
 
     const merged = await serialize(() => {
-      const res = git(integration, [...identity, "merge", "--no-ff", "--no-verify", "-q", "-m", `mandrill: merge ${node.id}`, nodeBranch], {
+      const res = git(integration, [...identityArgs(dir), "merge", "--no-ff", "--no-verify", "-q", "-m", `mandrill: merge ${node.id}`, nodeBranch], {
         ok: [0, 1, 128],
       });
       if (res.status !== 0) {

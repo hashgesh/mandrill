@@ -22,6 +22,8 @@ export interface Project extends Pick<ConversationState, "model" | "verbose" | "
   asking: AskedQuestion | null;
   /** What plain text goes on with: a plan under review, a change just made. */
   stage: "reviewing" | "following" | null;
+  /** The change being followed is on a branch of its own, not in the folder. */
+  apart: boolean;
 }
 
 /** `from` is where `entries` go in the conversation; 0 starts it anew. */

@@ -165,3 +165,18 @@ describe("Conversation", () => {
     expect(talk.working).toBe(false);
   });
 });
+
+describe("a change made beside other work", () => {
+  it("is gone on with on its own branch, and named for the merge", async () => {
+    const talk = talkTo(`
+      if (args[0] === "do" && !args.includes("--questions")) { say(args.join(" ")); process.send({ type: "apart", id: "x1" }, () => process.disconnect()); }
+      else if (args[0] === "ask") say(JSON.stringify({ intent: "continue", reply: "" }));
+      else say("[]");`);
+    talk.submit("/do add it");
+    await until(talk, (s) => s.planning?.stage === "following");
+    expect(talk.state.planning).toMatchObject({ apart: "x1" });
+    expect(said(talk.state, "info").join("\n")).toContain("/merge x1");
+    talk.submit("and more");
+    await until(talk, (s) => said(s, "out").some((l) => l.includes("do --on x1 --")));
+  });
+});

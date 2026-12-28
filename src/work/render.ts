@@ -33,9 +33,10 @@ export function renderRun(record: RunRecord, recordPath: string, color = process
   lines.push(...openPointLines(open, (t) => paint("yellow", t)));
   const status =
     record.status === "passed"
-      ? paint("green", "Passed: all gates green. Changes are in your working tree, uncommitted.")
+      ? paint("green", record.apart ? `Passed: all gates green. The change is on branch ${record.apart.branch}; mandrill merge ${record.apart.id} brings it into yours.` : "Passed: all gates green. Changes are in your working tree, uncommitted.")
       : paint("red", `${record.status[0]?.toUpperCase()}${record.status.slice(1)}: ${record.reason ?? ""}`);
   lines.push(status);
+  if (record.apart && record.status !== "passed") lines.push(`What was done is on branch ${record.apart.branch}; mandrill do --on ${record.apart.id} "…" goes on with it.`);
   if (record.files.length) lines.push(`Files: ${record.files.join(", ")}`);
   lines.push(paint("gray", `${record.model} · total $${record.costUsd.toFixed(4)} · ${recordPath}`));
   return lines.join("\n");

@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { AskOutput, Intent } from "../agents/bonobo.js";
 import { modelSources, type ModelSource } from "../agents/models.js";
-import { ASK_ENV, type PermissionMessage, type PermissionReply } from "../cli-ask.js";
+import { ASK_ENV, type ApartMessage, type PermissionMessage, type PermissionReply } from "../cli-ask.js";
 import { loadConfig, MODEL_ENV, saveUserModel } from "../core/config.js";
 import { providerViews, removeProvider, saveProvider, type ProviderEdit, type ProviderView } from "../core/provider-edit.js";
 import { modelProblems } from "../core/providers.js";
@@ -46,7 +46,8 @@ export type Planning =
   | { stage: "confirming"; goal: string }
   | { stage: "approving"; draftId: string }
   | { stage: "reviewing"; planId: string }
-  | { stage: "following"; task: string }
+  /** `apart`: the change is on branch mandrill/<apart>, made beside other work. */
+  | { stage: "following"; task: string; apart?: string }
   | { stage: "merging"; planId: string; into: string }
   | null;
 
@@ -83,7 +84,7 @@ export function stepLabel(args: string[]): string | null {
   if (command === "ask") return null;
   if (args.includes("--questions")) return command === "plan" ? "Work for a plan: seeing what to ask first" : "One change: seeing what to ask first";
   if (command === "plan") return args.includes("--save") ? "Writing the plan" : args.includes("--revise") ? "Changing the plan" : "Planning";
-  if (command === "do") return args.includes("--allow-dirty") ? "Going on with the change" : "Making the change";
+  if (command === "do") return args.includes("--allow-dirty") || args.includes("--on") ? "Going on with the change" : "Making the change";
   if (command === "review") return "Reviewing the uncommitted changes";
   if (command === "describe") return "Describing the project";
   if (command === "permissions" || (command === "skill" && rest[0] === "list")) return null;
@@ -188,6 +189,8 @@ export class Conversation {
   readonly history: string[];
   state: ConversationState;
   private child: ChildProcess | null = null;
+  /** The branch of its own the last command left its change on, if it did. */
+  private apart: string | null = null;
   private timer: NodeJS.Timeout | null = null;
   private listeners = new Set<() => void>();
   private told = false;
@@ -425,7 +428,9 @@ export class Conversation {
     if (!planning) return;
     this.set({ planning: null });
     this.info(
-      planning.stage === "following"
+      planning.stage === "following" && planning.apart
+        ? `Kept mandrill/${planning.apart}. /merge ${planning.apart} brings it into your branch.`
+        : planning.stage === "following"
         ? 'Done with this change. Commit it when it is right: !git commit -am "…"'
         : planning.stage === "merging"
           ? `Kept mandrill/${planning.planId}. /merge merges it later.`
@@ -465,7 +470,9 @@ export class Conversation {
       env: { ...process.env, NO_COLOR: "1", [MODEL_ENV]: this.state.model, ...(p.own ? { ...this.o.cli.env, [ASK_ENV]: "1" } : {}) },
       stdio: ["pipe", "pipe", "pipe", ...(p.own ? (["ipc"] as const) : [])],
     }) as ChildProcessWithoutNullStreams;
-    proc.on("message", (m: PermissionMessage) => {
+    this.apart = null;
+    proc.on("message", (m: PermissionMessage | ApartMessage) => {
+      if (m?.type === "apart") this.apart = m.id;
       if (m?.type === "permission") this.set({ permit: { id: m.id, question: m.question, since: Date.now() } });
     });
     this.child = proc;
@@ -551,13 +558,15 @@ export class Conversation {
     this.set({ planning: { stage: "approving", draftId: graph.id } });
     this.add({ kind: "ask", text: `${verdict} Write it as plan ${graph.id}?` });
   };
-  /** fast-do: one change; afterwards follow-ups keep changing it (its result is uncommitted, so --allow-dirty). */
-  private doTask(task: string, followUp = false): void {
+  /** fast-do: one change; afterwards follow-ups keep changing it: uncommitted in the checkout, so --allow-dirty, or on its own branch. */
+  private doTask(task: string, following?: { apart?: string }): void {
     if (!this.child) this.set({ fastDo: { task, steps: [] }, graphShown: true }); // its steps show as a graph while it works
-    this.runCli(["do", ...(followUp ? ["--allow-dirty"] : []), "--", task], (code) => {
+    this.runCli(["do", ...(following ? (following.apart ? ["--on", following.apart] : ["--allow-dirty"]) : []), "--", task], (code) => {
       this.set({ fastDo: null, graphShown: false });
       if (code !== 0 && code !== 1) return this.set({ planning: null }); // 1: a gate failed, the change is still there to follow up
-      this.set({ planning: { stage: "following", task } });
+      const { apart } = this;
+      this.set({ planning: { stage: "following", task, ...(apart ? { apart } : {}) } });
+      if (apart) return this.info(`The change is committed on branch mandrill/${apart}. Say what to change next${code === 0 ? `, or /merge ${apart} to bring it into your branch` : ""}.`);
       this.info("The change is in your working tree, uncommitted (!git diff shows it). Say what to change next, or start something else.");
     });
   }
@@ -633,7 +642,7 @@ export class Conversation {
     const situation = [
       snap && planFacts(snap),
       planning?.stage === "reviewing" && "The user is reviewing that plan before it runs.",
-      planning?.stage === "following" && `A change was just made and is uncommitted: ${planning.task.split("\n")[0]}`,
+      planning?.stage === "following" && `A change was just made and is ${planning.apart ? "on a branch of its own" : "uncommitted"}: ${planning.task.split("\n")[0]}`,
     ].filter(Boolean).join("\n");
     const talk = talkOf(entries);
     this.runCli(
@@ -674,7 +683,7 @@ export class Conversation {
       case "revise":
         return planning?.stage === "reviewing" ? this.revisePlan(planning.planId, task) : undefined;
       case "continue":
-        return planning?.stage === "following" ? this.doTask(`${planning.task}\n\nThen, after looking at the result, the user asked: ${task}`, true) : undefined;
+        return planning?.stage === "following" ? this.doTask(`${planning.task}\n\nThen, after looking at the result, the user asked: ${task}`, planning) : undefined;
       case "plan":
       case "do":
         this.set({ planning: null, ...(intent === "plan" ? { pinned: null } : {}) });

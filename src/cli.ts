@@ -24,13 +24,15 @@ import { addRules, changePermissions, readPermissions, removeRule, RULE_KINDS, S
 import { runSkill } from "./skills/run.js";
 import { addedSources, addSkills, findSkill, loadSkills, removeSkills, SkillError } from "./skills/store.js";
 import { checkModels, ConfigError, loadConfig } from "./core/config.js";
+import { CHECKOUT, holderOf, inTurn, MEMORY, sayHolder, takeLock } from "./core/lock.js";
 import { ignoreState, initProject } from "./core/init.js";
 import { memoryAccess } from "./memory/access.js";
 import { describe } from "./memory/describe.js";
 import { loadDescription } from "./memory/store.js";
-import { finishedDo, finishedRun, remember } from "./memory/remember.js";
+import { finishedDo, finishedRun, remember, type FinishedWork } from "./memory/remember.js";
 import { keyNote, providers } from "./core/providers.js";
 import { ScanError } from "./index/files.js";
+import { changesApart, runApart } from "./graph/apart.js";
 import { runGraph } from "./graph/execute.js";
 import { GitError, headCommit } from "./graph/git.js";
 import { mergePlan } from "./graph/merge.js";
@@ -52,9 +54,9 @@ import { ReviewInputError, runReview } from "./review/review.js";
 import { runCommandGate } from "./work/gates.js";
 import { renderRun } from "./work/render.js";
 import { permissions } from "./work/shell.js";
-import { asker } from "./cli-ask.js";
+import { asker, tellApart } from "./cli-ask.js";
 import { update, UpdateError } from "./core/update.js";
-import { dirtyPaths, runWork, WorkInputError } from "./work/run.js";
+import { dirtyPaths, runWork, WorkInputError, type RunRecord } from "./work/run.js";
 
 /** Exit codes: 0 = ok / gate passed, 1 = gate failed, 2 = usage or runtime error. */
 const EXIT_GATE_FAILED = 1;
@@ -81,6 +83,16 @@ function repoPaths(command?: Ctx["command"]): MandrillPaths {
 }
 
 class UsageError extends Error {}
+
+/** For work that needs the checkout to itself and cannot be done beside it. The process holds it until it ends. */
+function takeCheckout(paths: MandrillPaths, what: string): void {
+  const got = takeLock(paths, CHECKOUT, what);
+  if ("holder" in got) throw new UsageError(`Another Mandrill is changing files in this checkout: ${sayHolder(got.holder)}. Try again when it is done.`);
+}
+function takePlan(paths: MandrillPaths, id: string, what: string): void {
+  const got = takeLock(paths, id, what);
+  if ("holder" in got) throw new UsageError(`Another Mandrill is at work on ${id}: ${sayHolder(got.holder)}.`);
+}
 
 
 interface ReviewFlags {
@@ -286,12 +298,14 @@ program
     }),
   )
   .option("--allow-dirty", "run even with uncommitted changes (gates also see them)")
+  .option("--worktree", "work on a branch of its own beside the checkout, as happens by itself while another Mandrill changes files here")
+  .option("--on <id>", "go on with a change that is on a branch of its own")
   .option("--questions", "only ask what needs settling before the change; changes nothing")
   .option("--json", "print the run record (or the questions) as JSON")
   .action(
     async (
       task: string[],
-      flags: { writes?: string[]; gate?: string[]; reads?: string[]; review: boolean; maxRepairs?: number; allowDirty?: boolean; questions?: boolean; json?: boolean },
+      flags: { writes?: string[]; gate?: string[]; reads?: string[]; review: boolean; maxRepairs?: number; allowDirty?: boolean; worktree?: boolean; on?: string; questions?: boolean; json?: boolean },
       cmd: Command,
     ) => {
       const paths = repoPaths("do");
@@ -310,28 +324,39 @@ program
         );
         return;
       }
-      const { record, recordPath } = await runWork(
-        paths,
-        config,
-        { worker: runWorker, reviewer: howler, command: runCommandGate, permissions: permissions(paths.root, asker()), look: vervet },
-        {
-          goal: task.join(" "),
-          writes: flags.writes,
-          commands: flags.gate,
-          contextGlobs: flags.reads,
-          // Only an explicit --no-review overrides config work.review.
-          review: explicitFlag(cmd, "review", flags.review),
-          maxRepairs: flags.maxRepairs,
-          allowDirty: flags.allowDirty,
-          signal: ac.signal,
-          onEvent: log,
-        },
-      );
+      let apart = flags.worktree || flags.on !== undefined;
+      if (apart && flags.allowDirty) throw new UsageError("--allow-dirty is about the changes in the checkout; a worktree does not have them.");
+      if (!apart) {
+        const got = takeLock(paths, CHECKOUT, "mandrill do");
+        if ("holder" in got) {
+          // It builds on changes that are only in the checkout, so it cannot go elsewhere.
+          if (flags.allowDirty) throw new UsageError(`Another Mandrill is changing files in this checkout: ${sayHolder(got.holder)}. This work goes on from the uncommitted changes there; try again when it is done.`);
+          log(`Another Mandrill is changing files in this checkout (${sayHolder(got.holder)}), so this is done beside it, in a worktree.`);
+          apart = true;
+        }
+      }
+      const agents = { worker: runWorker, reviewer: howler, command: runCommandGate, permissions: permissions(paths.root, asker()), look: vervet };
+      const work = {
+        goal: task.join(" "),
+        writes: flags.writes,
+        commands: flags.gate,
+        contextGlobs: flags.reads,
+        // Only an explicit --no-review overrides config work.review.
+        review: explicitFlag(cmd, "review", flags.review),
+        maxRepairs: flags.maxRepairs,
+        allowDirty: flags.allowDirty,
+        signal: ac.signal,
+        onEvent: log,
+      };
+      const done: { record: RunRecord; recordPath: string; finished?: () => FinishedWork } = apart ? await runApart(paths, config, agents, work, flags.on) : await runWork(paths, config, agents, work);
+      const { record, recordPath } = done;
+      if (record.apart) tellApart(record.apart.id);
 
       if (flags.json) console.log(JSON.stringify(record, null, 2));
       else console.log(renderRun(record, path.relative(paths.root, recordPath), undefined, runPoints(paths, record)));
       if (record.status !== "passed") process.exitCode = record.status === "failed" ? EXIT_GATE_FAILED : EXIT_ERROR;
-      await remember(paths, config, chimp, () => finishedDo(paths, record), { signal: ac.signal, onEvent: log });
+      const finished = done.finished ?? (() => finishedDo(paths, record));
+      await inTurn(paths, MEMORY, "mandrill do", () => remember(paths, config, chimp, finished, { signal: ac.signal, onEvent: log }), { signal: ac.signal });
     },
   );
 
@@ -399,14 +424,16 @@ program
 
 program
   .command("merge")
-  .description("Merge a finished plan's branch mandrill/<plan> into the branch checked out, then delete it.")
+  .description("Merge the branch mandrill/<plan> of a finished plan, or of a change made in a worktree, into the branch checked out, then delete it.")
   .argument("[plan]", "plan id (default: the newest plan)")
   .action((planId: string | undefined) => {
     const paths = repoPaths(); // no agents, so nothing for the ledger
     const id = planId ?? listGraphs(paths)[0];
     if (!id) throw new UsageError('No plans yet. Create one with mandrill plan "<goal>".');
+    takePlan(paths, id, "mandrill merge");
+    takeCheckout(paths, "mandrill merge");
     const r = mergePlan(paths, id);
-    console.log(`Merged ${r.branch} into ${r.into} (${r.commit.slice(0, 9)}); the plan branch is deleted.`);
+    console.log(`Merged ${r.branch} into ${r.into} (${r.commit.slice(0, 9)}); that branch is deleted.`);
   });
 
 program
@@ -430,6 +457,7 @@ program
     const id = planId ?? listGraphs(paths)[0];
     if (!id) throw new UsageError('No plans yet. Create one with mandrill plan "<goal>".');
     const graph = loadGraph(paths, id);
+    takePlan(paths, id, "mandrill run");
 
     if (!flags.yes) {
       if (!process.stdin.isTTY) throw new UsageError(`Not a terminal, so cannot ask. Re-run with --yes to run plan ${id}.`);
@@ -451,7 +479,8 @@ program
     });
     const runConfig = flags.concurrency ? { ...config, run: { ...config.run, concurrency: flags.concurrency } } : config;
     const result = await runGraph(paths, runConfig, graph, { worker: runWorker, reviewer: howler, command: runCommandGate, permissions: permissions(paths.root, asker()), look: vervet, explorer: gibbon, staffer: mandrill, rescuer: mandrillRescue }, {
-      allowDirty: flags.allowDirty,
+      // What another Mandrill has changed so far is no change the user forgot to commit.
+      allowDirty: flags.allowDirty || holderOf(paths, CHECKOUT) !== null,
       signal: ac.signal,
       onEvent: (e) => {
         if (!flags.json) console.error(e);
@@ -469,8 +498,10 @@ program
         if (!flags.json) console.error(e);
       },
     };
-    await remember(paths, config, chimp, () => finishedRun(paths, result.graph, state), after);
-    await updateKept(paths, config, mandrillKeep, result.graph, state, after);
+    await inTurn(paths, MEMORY, "mandrill run", async () => {
+      await remember(paths, config, chimp, () => finishedRun(paths, result.graph, state), after);
+      await updateKept(paths, config, mandrillKeep, result.graph, state, after);
+    }, { signal: ac.signal });
   });
 
 program
@@ -528,6 +559,9 @@ program
       const progress = r.run ? `${r.passed}/${r.nodes} passed${r.done ? " ✔" : ""}` : `not run (${r.nodes} nodes)`;
       console.log(`${r.id}  ${progress.padEnd(18)}  ${r.goal.length > 70 ? `${r.goal.slice(0, 67)}...` : r.goal}`);
     }
+    const apart = changesApart(paths);
+    if (apart.length) console.log("\nChanges on branches of their own, for mandrill merge <id>:");
+    for (const { id, record } of apart) console.log(`${id}  ${record.status.padEnd(9)}  ${record.node.goal.split("\n")[0]!.slice(0, 70)}`);
   });
 
 function printQuestions({ questions, brief }: Interview, json?: boolean): void {
@@ -703,6 +737,7 @@ skillCommand
     const paths = repoPaths("skill");
     const config = loadConfig(paths.config);
     checkModels(config, "skill");
+    takeCheckout(paths, "mandrill skill run"); // it is about this checkout: its changes, its branch
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
     console.error("Capuchin is working…");

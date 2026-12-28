@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, session, shell, type MenuItemConstructorOptions } from "electron";
 import updater from "electron-updater";
 import { loadConfig } from "mandrill-cli/dist/core/config.js";
+import { CHECKOUT, holderOf } from "mandrill-cli/dist/core/lock.js";
 import { findRepoRoot, mandrillPaths } from "mandrill-cli/dist/core/paths.js";
 import { branchExists } from "mandrill-cli/dist/graph/git.js";
 import { loadState } from "mandrill-cli/dist/graph/store.js";
@@ -157,6 +158,7 @@ class Desk {
       branch: this.branch(),
       asking: asking(planning) ?? null,
       stage: planning?.stage === "reviewing" || planning?.stage === "following" ? planning.stage : null,
+      apart: planning?.stage === "following" && !!planning.apart,
     };
     this.send("project", project);
     this.notify(project, entries.findLast((e) => e.kind === "bad" || e.kind === "ok" || e.kind === "answer"));
@@ -283,6 +285,7 @@ async function commitChanges(desk: Desk, value: unknown): Promise<string> {
   if (!desk.talk) throw new Error("no folder is open");
   if (desk.talk.working) throw new Error("Mandrill is at work; commit when it is done.");
   const { root } = desk.talk.o.paths;
+  if (holderOf(desk.talk.o.paths, CHECKOUT)) throw new Error("Another Mandrill is changing files here; commit when it is done.");
   const wanted = new Set(texts(files));
   // Only what git says is changed; a renamed file takes its old name along.
   const changed = (await changesIn(root)).files.filter((f) => wanted.has(f.path));

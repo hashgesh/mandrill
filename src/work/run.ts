@@ -65,6 +65,8 @@ export interface RunRecord {
   /** The crew agent that did the work and its repairs; absent = Capuchin and Macaque. */
   crewAgent?: string;
   attempts: Attempt[];
+  /** Done beside other work, on a branch of its own that holds the changes: src/graph/apart.ts. */
+  apart?: { id: string; branch: string };
   /** Files the agents changed (not counting changes present before the run). */
   files: string[];
   /** Files changed by gate commands (formatters, builds, lockfiles); not checked against the contract. */

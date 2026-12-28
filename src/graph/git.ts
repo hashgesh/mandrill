@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -51,7 +52,23 @@ export function addWorktree(repoRoot: string, dir: string, opts: { branch: strin
   git(repoRoot, args);
 }
 
+/** Takes the links out of a directory, never what they lead to. */
+export function unlinkAll(dir: string): void {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const at = path.join(dir, e.name);
+    if (e.isSymbolicLink()) {
+      try {
+        unlinkSync(at);
+      } catch {
+        rmdirSync(at); // a junction; this too leaves alone what it leads to
+      }
+    } else if (e.isDirectory()) unlinkAll(at);
+  }
+}
+
 export function removeWorktree(repoRoot: string, dir: string): void {
+  // Git may go through a junction, and would then empty the user's own node_modules.
+  if (process.platform === "win32" && existsSync(dir)) unlinkAll(dir);
   git(repoRoot, ["worktree", "remove", "--force", dir], { ok: [0, 128] });
   git(repoRoot, ["worktree", "prune"]);
 }

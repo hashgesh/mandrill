@@ -85,6 +85,9 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   `desktop.yml` releases the desktop installers for the same version; installed apps update from that release.
 - Bonobo (`mandrill ask`) only picks among the intents it is offered (`intentsFor`, `src/tui/commands.ts`); code
   checks the pick and starts the work. Merging still asks the user.
+- Several Mandrills may work in one project. `src/core/lock.ts` says who holds what (`.mandrill/cache/locks/`): the checkout, a plan or
+  change by its id, the memory. `do` finds the checkout taken and works in a worktree instead (`src/graph/apart.ts`); whatever changes files
+  or HEAD in the checkout takes its lock first. A lock whose process died, or that went silent, counts for nothing.
 - Control flow is deterministic (`src/work/run.ts`, `src/graph/troop.ts`), not agents
   chatting. Plan graphs are validated by code (`src/graph/schema.ts`): no cycles,
   disjoint writes for nodes that can run in parallel.
