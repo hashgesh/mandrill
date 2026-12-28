@@ -25,5 +25,6 @@
 - [x] Mandrill ile karşılıklı konuşabileyim: işi kime yaptırırsa yaptırsın, Claude Code ve OpenCode gibi kendim yönlendireyim; Mandrill'i ayıran işleyişi olsun, diğer yönleri benzer olsun ki kullanıcı yabancılık çekmesin
 - [x] Cevap akarak gelsin
 - [x] Mandrill'in sunduğu seçenekler Claude Code gibi olsun
-- [x] Status line olsun, ccstatusline kullanabilsin
+- [x] Status line olsun, ccstatusline kullanabilsin (CLI için)
+- [x] Masaüstünde status bar olsun
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

@@ -28,7 +28,7 @@ import type { DoStep } from "./graph.js";
 import { panelRows, type PanelRow, type Tab } from "./panel.js";
 import { NOT_ANSWERED } from "./question.js";
 import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loadSettings, newSessionId, rewriteSession, saveSettings, sessionsDir, type SessionEntry, type SessionInfo } from "./session.js";
-import { CCSTATUSLINE, claudeStatusLine, ownStatus, runStatus, statusInput, type StatusFacts } from "./status.js";
+import { CCSTATUSLINE, claudeStatusLine, ownStatus, runStatus, statusInput, statusParts, type OwnStatus, type StatusFacts } from "./status.js";
 
 /**
  * A conversation with Mandrill, without a screen: what was said, what is at work, what waits for an answer. The TUI and
@@ -133,7 +133,7 @@ export function planFacts({ graph, state }: Pick<Snapshot, "graph" | "state">): 
 }
 
 /** /help: what can be typed, then the keys of the screen it is typed in. */
-export const helpText = (keys: string[]): string =>
+export const helpText = (keys: string[], without: string[] = []): string =>
   [
     "Type what you want and press enter. You talk with Mandrill: it answers, changes files, runs commands and remembers the conversation.",
     "Type while it works to steer it: it reads that after its next step. esc stops it. /undo takes back your last message and the files edited for it.",
@@ -144,7 +144,7 @@ export const helpText = (keys: string[]): string =>
     "  /review    Howler looks over the uncommitted changes",
     "In plan mode (shift+tab) it looks and proposes, and changes nothing.",
     "Commands:",
-    ...COMMANDS.map((c) => `  /${`${c.name}${c.args ? ` ${c.args}` : ""}`.padEnd(18)}${c.description}`),
+    ...COMMANDS.filter((c) => !without.includes(c.name)).map((c) => `  /${`${c.name}${c.args ? ` ${c.args}` : ""}`.padEnd(18)}${c.description}`),
     "  !<command>          run a shell command in the repository, e.g. !git status; Mandrill sees what it said",
     ...keys,
   ].join("\n");
@@ -183,6 +183,8 @@ export interface ConversationState {
   queued: string[];
   /** Questions of Mandrill's, waiting for the answers. */
   question: { id: number; asked: Asked } | null;
+  /** What a status bar shows. */
+  bar: OwnStatus | null;
   /** The status line; `own` when Mandrill printed it itself. */
   status: { lines: string[]; own: boolean; padding: number };
   /** A command an agent wants to run, waiting for the user's word. */
@@ -204,6 +206,8 @@ export interface ConversationOptions {
   continueLast?: boolean;
   /** Installed another way than from npm: no notice of a new version there, and no /update. */
   ownInstaller?: boolean;
+  /** The screen has a status bar of its own; the status line, and with it the user's command, belongs to the terminal. */
+  statusBar?: boolean;
   /** Where the /model list comes from; tests give their own. */
   sources?: (cwd: string) => ModelSource[];
   /** What /help says; the TUI's keys are not the desktop app's. */
@@ -288,6 +292,7 @@ export class Conversation {
       mode: "build",
       queued: [],
       question: null,
+      bar: null,
       status: { lines: [], own: true, padding: 0 },
       permit: null,
       latest: null,
@@ -356,7 +361,6 @@ export class Conversation {
     }
     const { enabled, command, padding, refreshInterval } = config.statusLine;
     const show = (lines: string[], own: boolean) => !drawing.signal.aborted && !same(this.state.status, { lines, own, padding }) && this.set({ status: { lines, own, padding } });
-    if (!enabled) return void show([], true);
     const facts: StatusFacts = {
       root: paths.root, session, version,
       title: entries.find((e) => e.kind === "user")?.text.split("\n")[0]!.slice(0, 80) ?? null,
@@ -367,13 +371,18 @@ export class Conversation {
       branch: isRepo ? currentBranch(paths.root) : null,
       meter: this.meter, costUsd: this.costUsd,
     };
-    if (!command?.trim()) show([ownStatus(facts)], true);
+    if (this.o.statusBar) {
+      const bar = statusParts(facts);
+      return same(this.state.bar, bar) ? undefined : this.set({ bar });
+    }
+    if (!enabled) show([], true);
+    else if (!command?.trim()) show([ownStatus(facts)], true);
     else {
       const r = await runStatus(command, statusInput(facts), { cwd: paths.root, columns: Math.max(10, this.size.columns - 2 * padding), rows: this.size.rows, signal: drawing.signal });
       if ("lines" in r) show(r.lines, false);
       else show([`${ownStatus(facts)} · the status line's command failed: ${r.problem}`], true);
     }
-    if (refreshInterval && !drawing.signal.aborted) this.redraw(refreshInterval * 1000);
+    if (enabled && refreshInterval && !drawing.signal.aborted) this.redraw(refreshInterval * 1000);
   }
   /** /statusline: what it is, or what it is from now on. */
   private setStatusLine(wish: string | null): void {
@@ -1026,6 +1035,7 @@ export class Conversation {
     if (this.child && (action.kind === "clear" || action.kind === "resume" || action.kind === "undo")) return this.info("Something is still at work; esc stops it.");
     if (action.kind === "statusline") {
       if (text !== undefined) this.add({ kind: "user", text });
+      if (this.o.statusBar) return this.info("The status line is the terminal's: type this in mandrill there. This window has a status bar of its own.");
       return this.setStatusLine(action.command);
     }
     if (action.kind === "undo") return this.undo();

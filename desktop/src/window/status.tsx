@@ -1,18 +1,19 @@
 import type { Project } from "../shared.js";
-import { pieces } from "./ansi.js";
 
-/** The status line under the composer; what a command prints keeps its colours. */
-export function Status({ status }: { status: Project["status"] }) {
-  if (!status.lines.length) return null;
+/** Along the bottom: the branch, how full the context is, what the conversation cost and changed. The model stands beside it, under the list. */
+export function StatusBar({ bar }: { bar: Project["bar"] }) {
+  if (!bar) return null;
+  const { branch, context, used, cost, added, removed } = bar;
   return (
-    <div className="status" data-own={status.own || undefined} aria-label="Status line">
-      {status.lines.map((l, i) => (
-        <div key={i}>
-          {pieces(l).map((p, j) => (
-            <span key={j} style={{ color: p.color, background: p.background, fontWeight: p.bold ? 600 : undefined, opacity: p.dim ? 0.65 : undefined, fontStyle: p.italic ? "italic" : undefined, textDecoration: p.underline ? "underline" : undefined }}>{p.text}</span>
-          ))}
-        </div>
-      ))}
+    <div className="bar" role="group" aria-label="Status bar">
+      {branch && <span title="Branch checked out">⎇ {branch}</span>}
+      {context && (
+        <span title={used === null ? "Tokens the model has before it" : "How full the model's context is; /compact makes room"}>
+          Context {used !== null && <meter min={0} max={100} high={80} optimum={0} value={used} />} {context}
+        </span>
+      )}
+      {cost && <span title="What this conversation cost, the crew's work included">{cost}</span>}
+      {added + removed > 0 && <span title="Lines Mandrill's own edits put in and took out"><ins>+{added}</ins> <del>-{removed}</del></span>}
     </div>
   );
 }

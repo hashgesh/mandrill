@@ -11,7 +11,7 @@ import { Providers } from "./providers.js";
 import { Question } from "./question.js";
 import { SettingsWindow } from "./settings.js";
 import { Mascot } from "./mascot.js";
-import { Status } from "./status.js";
+import { StatusBar } from "./status.js";
 import { Todo, Transcript, Writing } from "./talk.js";
 
 declare global {
@@ -368,7 +368,7 @@ function App() {
           )}
           {project.todo.length > 0 && !project.permit && <Todo items={project.todo} />}
           {project.permit ? <Permit key={project.permit.since} permit={project.permit} /> : project.asking ? <Question key={project.asking.id} asked={project.asking} working={project.busy !== null} /> : <Composer project={project} waiting={waiting} text={text} setText={setText} onChanges={changed > 0 && !changes ? () => setChanges({ plan: null }) : null} />}
-          {!project.permit && !project.asking && <Status status={project.status} />}
+          <StatusBar bar={project.bar} />
         </div>
       </main>
       {showPlan && <PlanView project={project} waiting={waiting} now={now} onRun={(id) => void mandrill.submit(`/run ${id}`)} onChanges={(plan) => setChanges({ plan })} onMerge={(id) => void mandrill.submit(`/merge ${id}`)} onClose={() => void mandrill.showGraph(false)} />}

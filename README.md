@@ -67,13 +67,14 @@ reads, changes files in your folder and runs commands, much as Claude Code and O
 
 ### Status line
 
-The line under the input shows the model, the branch, how full the context is, what the conversation cost and the lines it changed.
+In the terminal, the line under the input shows the model, the branch, how full the context is, what the conversation cost and the lines it changed.
 A command of yours can print it instead: it gets the JSON that Claude Code gives its `statusLine` command, so what is made for that works here.
 
 - `/statusline ccstatusline` uses [ccstatusline](https://github.com/sirmalloc/ccstatusline); run `npx -y ccstatusline@latest` in a terminal to choose what it shows.
 - `/statusline claude` takes the one set in Claude Code, `/statusline <command>` any other; `/statusline default`, `off` and `on` do as they say.
 - `statusLine.padding` and `statusLine.refreshInterval` in the settings are as in Claude Code. A project can never set any of this: the command runs without asking.
-- The desktop app shows the same line, in its colours. What a command cannot know stays empty, such as how much another provider's model can hold.
+- The status line is the terminal's. The desktop app has a status bar of its own, with the branch, the context, the cost and the changed lines.
+- What a command cannot know stays empty, such as how much another provider's model can hold.
 
 ### Settings
 

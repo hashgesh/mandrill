@@ -45,7 +45,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   before edits, checks at its end; `tools.ts` is the crew it can call; `store.ts` keeps what `/undo` and the next turn need, beside the session; `events.ts` is all that passes
   between it and a screen.
 - `src/tui/question.ts` — how questions are answered (rows, tabs, keys), for the TUI (`questionview.tsx`) and the desktop window alike;
-  `src/tui/status.ts` — the status line: Mandrill's own, or a command's that gets Claude Code's JSON.
+  `src/tui/status.ts` — the status line: Mandrill's own, or a command's that gets Claude Code's JSON. The terminal's only; the desktop has a bar of its own (`statusBar`).
 - `src/skills/` — SKILL.md files the user added (`store.ts`), the marketplaces they come from (`market.ts`), how both are fetched (`source.ts`) and carrying one out (`run.ts`); none ship with the package. `src/agents/skill.ts` is how agents read them.
 - `src/tui/` — `conversation.ts` holds a conversation without a screen (it runs the CLI itself, never a pipeline of its own); the Ink app draws it (`graph.ts` draws plans, `theme.ts` holds the colours); `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
   (zod), paths, init. Build output and `bench/results/` are gitignored.

@@ -91,16 +91,35 @@ export function statusInput(f: StatusFacts): Record<string, unknown> {
 
 const thousands = (n: number) => (n < 1000 ? `${n}` : `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`);
 
+/** What Mandrill shows of itself: a line in the terminal, a bar in the desktop app. */
+export interface OwnStatus {
+  model: string;
+  branch: string | null;
+  /** "25%", or how much it is when nobody knows what the model can hold; null before anything was said. */
+  context: string | null;
+  /** 0-100, when that is known. */
+  used: number | null;
+  cost: string | null;
+  added: number;
+  removed: number;
+}
+export function statusParts(f: StatusFacts): OwnStatus {
+  const used = usedPercent(f.meter);
+  return {
+    model: modelName(f.model),
+    branch: f.branch,
+    context: used !== null ? `${used}%` : held(f.meter) > 0 ? thousands(held(f.meter)) : null,
+    used,
+    cost: f.costUsd > 0 ? usd(f.costUsd) : null,
+    added: f.meter?.added ?? 0,
+    removed: f.meter?.removed ?? 0,
+  };
+}
+
 /** Mandrill's own line. */
 export function ownStatus(f: StatusFacts): string {
-  const used = usedPercent(f.meter);
-  return [
-    modelName(f.model),
-    f.branch && `⎇ ${f.branch}`,
-    used !== null ? `context ${used}%` : held(f.meter) > 0 && `context ${thousands(held(f.meter))}`,
-    f.costUsd > 0 && usd(f.costUsd),
-    f.meter && f.meter.added + f.meter.removed > 0 && `+${f.meter.added} -${f.meter.removed}`,
-  ].filter(Boolean).join(" · ");
+  const s = statusParts(f);
+  return [s.model, s.branch && `⎇ ${s.branch}`, s.context && `context ${s.context}`, s.cost, s.added + s.removed > 0 && `+${s.added} -${s.removed}`].filter(Boolean).join(" · ");
 }
 
 /** Colours and links are kept; whatever else would move the cursor or change the terminal is not. */

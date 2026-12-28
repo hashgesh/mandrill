@@ -119,4 +119,23 @@ describe("the status line", () => {
       talk.stop();
     }
   });
+
+  it("leaves the user's command alone where the screen has a bar of its own", async () => {
+    vi.stubEnv("XDG_CONFIG_HOME", temp());
+    vi.stubEnv("XDG_STATE_HOME", temp());
+    const paths = mandrillPaths(tempRepo());
+    saveSetting(paths, "user", "statusLine.command", "exit 9");
+    const none = () => {};
+    const talk = new Conversation({ paths, packageName: "m", version: "1.0.0", model: "claude-opus-5-5", cli: { command: process.execPath, args: ["-e", ""] }, ownInstaller: true, statusBar: true, help: "", onPanel: none, onProviders: none, onSettings: none, onQuit: none, onDraft: none });
+    try {
+      talk.start();
+      await vi.waitFor(() => expect(talk.state.bar).toMatchObject({ model: "Opus 5.5", context: null, cost: null }), { timeout: 5000 });
+      expect(talk.state.status.lines).toEqual([]);
+      talk.submit("/statusline default");
+      expect(talk.state.entries.at(-1)!.text).toMatch(/the terminal's/);
+      expect(loadConfig(paths.config).statusLine.command).toBe("exit 9");
+    } finally {
+      talk.stop();
+    }
+  });
 });

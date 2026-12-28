@@ -36,6 +36,7 @@ const provider = http.createServer((req, res) => {
     if (hold) await new Promise((r) => (release = r));
     (calls ?? []).forEach(([name, input], index) => send({ tool_calls: [{ index, id: `c${index}`, type: "function", function: { name, arguments: JSON.stringify(input) } }] }));
     send({}, "stop");
+    res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 12000, completion_tokens: 9 } })}\n\n`);
     res.end("data: [DONE]\n\n");
   });
 });
@@ -95,7 +96,8 @@ try {
   await page.getByText("Review your answers").waitFor();
   await page.keyboard.press("Enter");
   await page.getByText("→ Berlin, Lyon, Ankara 2").waitFor();
-  await page.locator(".status", { hasText: "⎇ main" }).waitFor();
+  await page.locator(".bar", { hasText: "⎇ main" }).filter({ hasText: "Context 12k" }).filter({ hasText: "+1 -1" }).waitFor();
+  if (process.env.MANDRILL_BAR_SHOT) await page.screenshot({ path: process.env.MANDRILL_BAR_SHOT });
   await page.getByText("Raised to 9.").waitFor();
   await page.getByRole("button", { name: "Stop" }).waitFor({ state: "detached" });
   assert.match(readFileSync(path.join(repo, "price.ts"), "utf8"), /= 9;/);
@@ -127,7 +129,7 @@ try {
     const node = (s) => ({ status: s, reason: null, runRecord: null, commit: null, costUsd: 0, startedAt: null, finishedAt: null });
     const nodes = ["store", "page"].map((id, i) => ({ id, kind: "work", goal: id, dependsOn: i ? ["store"] : [], writes: [], reads: [], gates: { commands: null, review: null } }));
     send("project", {
-      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", status: { lines: [], own: true, padding: 0 }, todo: [], queued: [], mode: "build", model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
+      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", bar: null, todo: [], queued: [], mode: "build", model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
       graph: { graph: { version: 1, id: "add-cart", goal: "Add a cart", summary: "", createdAt: "", model: "m", costUsd: 0, expansions: [], nodes }, state: { nodes: { store: node(status), page: node("pending") } }, steps: false, workers: {} },
     });
   }, [status, phase]);

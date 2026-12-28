@@ -37,9 +37,11 @@ const CLI = load.resolve("mandrill-cli/dist/cli.js");
 const { name: packageName, version } = load("mandrill-cli/package.json") as { name: string; version: string };
 const PAGE = path.join(import.meta.dirname, "window", "index.html");
 
+/** Commands of the terminal's: the app comes with an installer, and has a status bar instead of the status line. */
+const NOT_HERE = ["update", "statusline"];
 const HELP = helpText([
   "Keys: enter sends, shift+enter starts a new line · ↑↓ history · ctrl+g plan · ctrl+d changes · ctrl+o more or less detail · shift+tab plan mode · esc interrupts",
-]);
+], NOT_HERE);
 
 /** How long changes gather before a window is told. */
 const TELL_MS = 40;
@@ -70,6 +72,7 @@ class Desk {
       model,
       cli: { command: process.execPath, args: [CLI], env: { ELECTRON_RUN_AS_NODE: "1" } },
       ownInstaller: true,
+      statusBar: true,
       help: HELP,
       onPanel: (tab) => this.send("panel", tab),
       onProviders: () => this.send("providers", null),
@@ -167,7 +170,7 @@ class Desk {
       graph: shown && { ...shown, workers: Object.fromEntries(shown.graph.nodes.map((n) => [n.id, agentFor(shown.graph, n.id)?.name ?? ""])) },
       branch: this.branch(),
       asking: askingIn({ question: s.question, planning }) ?? null,
-      status: s.status,
+      bar: s.bar,
       writing: s.writing,
       todo: s.todo,
       queued: s.queued,
@@ -351,7 +354,8 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
   settings: (d): SettingsOf => {
     const paths = settingsPaths(d);
     try {
-      return { views: settingViews(paths), project: paths.plain ? null : path.basename(paths.root), problem: "" };
+      const views = settingViews(paths).filter((v) => !v.path.startsWith("statusLine.")); // the terminal's
+      return { views, project: paths.plain ? null : path.basename(paths.root), problem: "" };
     } catch (err) {
       return { views: [], project: null, problem: (err as Error).message };
     }
@@ -397,7 +401,7 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
     const typed = text(v);
     const mention = /(?:^|\s)@\S*$/.test(typed);
     const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, models, files: mention ? d.talk.mentionFiles() : [], skills: typed.startsWith("/skill ") ? d.talk.skills() : [], plugins: PICKS_PLUGIN.test(typed) ? d.talk.plugins() : [] });
-    return items.filter((i) => i.key !== "update").slice(0, picksModel(typed) ? 1000 : 50);
+    return items.filter((i) => !NOT_HERE.includes(i.key)).slice(0, picksModel(typed) ? 1000 : 50);
   },
   history: (d) => d.talk?.history ?? [],
   panel: (d, v) => d.talk?.panel(tab(v)) ?? [],
