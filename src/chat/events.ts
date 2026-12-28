@@ -18,8 +18,10 @@ export interface ToolShown {
 }
 
 export type ChatEvent =
+  /** It can be told what to do. */
+  | { kind: "ready" }
   /** Text as it is written; "said" brings each piece once whole. */
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; /** A new reply begins; what was written of the last one goes. */ start?: boolean }
   | { kind: "said"; text: string }
   /** What it is at right now. */
   | { kind: "doing"; text: string }
@@ -35,7 +37,7 @@ export type ChatEvent =
   /** Carries out a setting the user agreed to that belongs to the screen. */
   | { kind: "perform"; command: string }
   /** What the user typed meanwhile has reached the agent. */
-  | { kind: "heard" }
+  | { kind: "heard"; count: number }
   | { kind: "info"; text: string }
   | { kind: "bad"; text: string };
 
@@ -52,6 +54,8 @@ export type ToChat =
 
 export interface TurnAsked {
   text: string;
+  /** As it stands in the transcript, when that is not `text`. */
+  typed?: string;
   /** The transcript so far, for an agent that has no past of its own, and what was added since it last spoke. */
   talk: string;
   since: string;

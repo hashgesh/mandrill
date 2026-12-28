@@ -46,6 +46,33 @@ function LogLine({ line }: { line: string }) {
   return <div className="line" data-mark={mark}>{line || " "}</div>;
 }
 
+/** Rows of a change, and of a command's output, before the rest is folded away. */
+const DIFF_ROWS = 16;
+const OUTPUT_ROWS = 6;
+
+/** A file changed or a command run: what it was, and what came of it. */
+function Tool({ title, tool, verbose }: { title: string; tool: NonNullable<Entry["tool"]>; verbose: boolean }) {
+  const [all, setAll] = useState(false);
+  const lines = tool.detail ? tool.detail.split("\n") : [];
+  const most = verbose || all ? Infinity : tool.diff ? DIFF_ROWS : OUTPUT_ROWS;
+  const shown = lines.length <= most ? lines : tool.diff ? lines.slice(0, most) : lines.slice(-most);
+  return (
+    <div className="tool" data-bad={tool.bad || undefined}>
+      <b>{title}</b>
+      {shown.length > 0 && <pre>{shown.map((l, i) => <span key={i} data-mark={tool.diff ? l[0] : undefined}>{l || " "}</span>)}</pre>}
+      {shown.length < lines.length && <button onClick={() => setAll(true)}>Show {lines.length - shown.length} more lines</button>}
+    </div>
+  );
+}
+
+/** What Mandrill is saying right now. */
+export const Writing = ({ text }: { text: string }) => <div className="said answer" aria-live="polite"><Prose text={text} /></div>;
+
+/** Its steps for the work under way. */
+export const Todo = ({ items }: { items: { text: string; status: "open" | "now" | "done" }[] }) => (
+  <ul className="todo">{items.map((t, i) => <li key={i} data-status={t.status}>{t.text}</li>)}</ul>
+);
+
 const One = memo(function One({ entry: e, verbose }: { entry: Entry; verbose: boolean }) {
   switch (e.kind) {
     case "user":
@@ -54,6 +81,8 @@ const One = memo(function One({ entry: e, verbose }: { entry: Entry; verbose: bo
       return <div className="said answer"><Prose text={e.text} /><Copy text={() => e.text} /></div>;
     case "ask":
       return <div className="said ask"><Prose text={e.text.replace(/^(Silverback asks \(\d+\/\d+\)): /, "**$1**\n\n")} /></div>;
+    case "tool":
+      return <Tool title={e.text} tool={e.tool ?? { detail: "" }} verbose={verbose} />;
     case "step":
       return <div className="step"><span>{e.text}</span>{verbose && e.command && <code>{e.command}</code>}</div>;
     case "ok":

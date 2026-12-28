@@ -176,8 +176,8 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
 
   const files = () => guard.changed().map((p) => ({ path: p, was: existsSync(path.join(before, p)), left: printOf(path.join(root, p)) }));
   const { past } = state;
-  const turn = { prompt: asked.text, past, before, files: [] as ReturnType<typeof files> };
-  if (!asked.compact) state.turns.push(turn);
+  const turn = { prompt: asked.typed ?? asked.text, past: past && ("messages" in past ? { count: past.messages.length } : { session: past.session, at: past.at }), before, files: [] as ReturnType<typeof files> };
+  if (!asked.compact) state.turns.push(turn as ChatState["turns"][number]);
   const keep = () => {
     turn.files = files();
     saveChat(root, o.session, state);
@@ -209,7 +209,7 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
         compact: asked.compact,
         heard: () => {
           const said = d.heard();
-          if (said.length) d.tell({ kind: "heard" });
+          if (said.length) d.tell({ kind: "heard", count: said.length });
           return said;
         },
         next: async () => {
@@ -224,7 +224,7 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
           }
           return `Mandrill ran the project's checks on the changes, and one failed. Fix the cause, or if it failed before your change too, say so.\n\n${failed}`;
         },
-        onText: (text) => d.tell({ kind: "text", text }),
+        onText: (text, start) => d.tell({ kind: "text", text, ...(start ? { start } : {}) }),
         onSaid: (text) => d.tell({ kind: "said", text }),
         onCall: (c) => {
           calls.set(c.id, c);
@@ -239,7 +239,12 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
           state.past = p;
           keep();
         },
-        onCompacted: () => d.tell({ kind: "info", text: "The conversation so far was summed up, to make room." }),
+        // The messages before it are gone, and with them the places to go back to.
+        onCompacted: () => {
+          if (of !== "claude") state.turns.length = 0;
+          keep();
+          d.tell({ kind: "info", text: "The conversation so far was summed up, to make room." });
+        },
       },
     });
   try {
@@ -250,7 +255,7 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
     return await withCtx({ runId }, () =>
       go(past).catch((err: Error) => {
         // Claude Code clears old sessions away; the transcript stands in for one.
-        if (!past || asked.compact || !/no conversation found/i.test(err.message)) throw err;
+        if (!past || asked.compact || !/no (?:conversation|message) found/i.test(err.message)) throw err;
         return go(null);
       }),
     );

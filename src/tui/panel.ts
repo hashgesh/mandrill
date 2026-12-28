@@ -61,9 +61,10 @@ export function credentials(model: string, env: NodeJS.ProcessEnv = process.env)
 }
 
 const AGENTS_BY_SECTION = [
+  ["chat", "Mandrill"],
   ["ask", "Bonobo"],
   ["plan", "Silverback"],
-  ["crew", "Mandrill"],
+  ["crew", "Mandrill, staffing"],
   ["work", "Capuchin"],
   ["review", "Howler"],
   ["explore", "Gibbon"],

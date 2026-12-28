@@ -10,7 +10,7 @@ import { openLines, searchHistory, View, type ViewProps } from "../src/tui/app.j
 import { activeAgents, agentsIn, shortPhase } from "../src/tui/agents.js";
 import { parsePhase, planFacts, stepLabel } from "../src/tui/conversation.js";
 import { menuItems as realMenu, picksModel } from "../src/tui/commands.js";
-import { answerMenu, argHint, atToken, ghostFor, intentsFor, menuItems as menuFor, parseInput, settingOf, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
+import { answerMenu, argHint, atToken, ghostFor, menuItems as menuFor, parseInput, settingOf, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
 import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
 import { at as textAt, edit, EMPTY, insert, verticalMove } from "../src/tui/editor.js";
 import { headerRows } from "../src/tui/banner.js";
@@ -201,30 +201,14 @@ describe("commands", () => {
     expect(parseInput("/nope", null)).toMatchObject({ kind: "error", message: expect.stringMatching(/Unknown command \/nope/) });
   });
 
-  it("offers Bonobo only what can be done now", () => {
-    const always = ["answer", "do", "plan", "review", "setup", "settings"];
-    const run = (statuses: ("passed" | "failed")[], passed?: boolean): GraphState => ({
-      version: 1, graphId: "g", branch: "b", baseCommit: "c", updatedAt: at(0),
-      nodes: Object.fromEntries(statuses.map((status, i) => [`n${i}`, { ...fresh, status }])),
-      ...(passed === undefined ? {} : { finalReview: { passed, reviewPath: "r", costUsd: 0, at: at(0) } }),
-    }) as GraphState;
-    expect(intentsFor({ plain: true, hasPlan: true, hasSkills: true })).toEqual(["answer", "do", "skill", "settings"]);
-    expect(intentsFor({ hasPlan: false })).toEqual(always);
-    expect(intentsFor({ hasPlan: true, stage: "reviewing" })).toEqual([...always, "run", "revise"]);
-    expect(intentsFor({ hasPlan: true, state: run(["passed", "failed"]) })).toEqual([...always, "run"]);
-    expect(intentsFor({ hasPlan: true, state: run(["passed"], true) })).toEqual([...always, "merge"]);
-    expect(intentsFor({ hasPlan: true, state: run(["passed"], false) })).not.toContain("merge"); // its final review failed
-    expect(intentsFor({ hasPlan: false, stage: "following" })).toEqual([...always, "continue"]);
-  });
-
-  it("gives Bonobo the end of the conversation, without tool calls and within bounds", () => {
+  it("gives an agent the end of the conversation, without tool calls and within bounds", () => {
     expect(talkOf([{ kind: "user", text: "hi" }, { kind: "out", text: "  Bonobo › Read a.ts\n  Bonobo › Read b.ts" }, { kind: "answer", text: "hello" }])).toBe("User: hi\nMandrill: hello");
     const long = talkOf(Array.from({ length: 50 }, (_, i) => ({ kind: "answer" as const, text: `${i} ${"x".repeat(5000)}` })));
     expect(long.length).toBeLessThan(6100);
     expect(long).toContain("Mandrill: 49 x"); // the newest is kept
   });
 
-  it("tells Bonobo how the plan on screen stands", () => {
+  it("tells Mandrill how the plan on screen stands", () => {
     const g = { ...graphOf([node("a"), node("b", ["a"])]), goal: "two\nmore" };
     expect(planFacts({ graph: g, state: null })).toMatch(/^The plan on screen is \S+ \(not run yet\): two\n- a: .*\n- b: .* \(after a\)$/);
     const nodes = { a: { ...fresh, status: "failed" as const, reason: "gate npm test failed" }, b: { ...fresh, status: "blocked" as const } };
@@ -249,7 +233,6 @@ describe("commands", () => {
   });
 
   it("says what a command does in words", () => {
-    expect(stepLabel(["ask", "--json", "--", "x"])).toBeNull();
     expect(stepLabel(["do", "--questions", "--json", "--", "x"])).toBe("One change: seeing what to ask first");
     expect(stepLabel(["run", "--yes", "p1"])).toBe("Running plan p1");
     expect(stepLabel(["stats"])).toBe("mandrill stats");
@@ -736,7 +719,7 @@ describe("View", () => {
     expect(out).toContain("in memory");
     expect(draw(props({ width: 180, planning: { ...answering, answers: ["redis"] } }))).toContain("type your answer, or - to let it decide");
     expect(draw(props({ width: 180, planning: { stage: "following", task: "t" } }))).toContain("type changes to go on with this change");
-    expect(draw(props({ width: 180, planning: { stage: "reviewing", planId: graph.id } }))).toContain("reviewing the plan: type changes, /run executes it");
+    expect(draw(props({ width: 180, planning: { stage: "reviewing", planId: graph.id } }))).toContain("the plan is ready: say what to change, /run executes it");
     const confirming = draw(props({ width: 180, planning: { stage: "confirming", goal: "g" } }));
     expect(confirming).toContain("the brief: plan it?");
     expect(confirming).toContain("yes, plan it");

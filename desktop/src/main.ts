@@ -18,7 +18,7 @@ import { currentBranch } from "mandrill-cli/dist/graph/merge.js";
 import { summarize } from "mandrill-cli/dist/graph/troop.js";
 import { agentFor } from "mandrill-cli/dist/graph/crew.js";
 import { menuItems, PICKS_PLUGIN, picksModel, type ModelChoice } from "mandrill-cli/dist/tui/commands.js";
-import { asking, Conversation, helpText, testProvider } from "mandrill-cli/dist/tui/conversation.js";
+import { askingIn, Conversation, helpText, testProvider } from "mandrill-cli/dist/tui/conversation.js";
 import { doSnapshot } from "mandrill-cli/dist/tui/graph.js";
 import { TABS, type Tab } from "mandrill-cli/dist/tui/panel.js";
 import type { SessionInfo } from "mandrill-cli/dist/tui/session.js";
@@ -38,7 +38,7 @@ const { name: packageName, version } = load("mandrill-cli/package.json") as { na
 const PAGE = path.join(import.meta.dirname, "window", "index.html");
 
 const HELP = helpText([
-  "Keys: enter sends, shift+enter starts a new line · ↑↓ history · ctrl+g plan · ctrl+d changes · ctrl+o more or less detail · esc interrupts",
+  "Keys: enter sends, shift+enter starts a new line · ↑↓ history · ctrl+g plan · ctrl+d changes · ctrl+o more or less detail · shift+tab plan mode · esc interrupts",
 ]);
 
 /** How long changes gather before a window is told. */
@@ -75,6 +75,7 @@ class Desk {
       onProviders: () => this.send("providers", null),
       onSettings: () => openSettings(this),
       onQuit: () => this.window.close(),
+      onDraft: (text) => this.send("draft", text),
     });
     this.talk = talk;
     this.sessions = talk.sessions();
@@ -138,7 +139,7 @@ class Desk {
     this.telling = null;
     if (!this.talk) return;
     const { entries, session: id, snap, fastDo, planning, busy, ...s } = this.talk.state;
-    const from = all || id !== this.session || entries.length < this.sent.length ? 0 : this.sent.length;
+    const from = all || id !== this.session || entries.length < this.sent.length || entries[this.sent.length - 1] !== this.sent.at(-1) ? 0 : this.sent.length;
     if (all || from < entries.length || id !== this.session) this.send("said", { from, entries: entries.slice(from) } satisfies Said);
     // Listing conversations reads them all; only a new one changes what the list shows.
     if (id !== this.session || (entries.length > 0 && !this.sessions.some((x) => x.id === id))) this.sessions = this.talk.sessions();
@@ -165,7 +166,11 @@ class Desk {
       sessions: this.sessions,
       graph: shown && { ...shown, workers: Object.fromEntries(shown.graph.nodes.map((n) => [n.id, agentFor(shown.graph, n.id)?.name ?? ""])) },
       branch: this.branch(),
-      asking: asking(planning) ?? null,
+      asking: askingIn({ question: s.question, planning }) ?? null,
+      writing: s.writing,
+      todo: s.todo,
+      queued: s.queued,
+      mode: s.mode,
       stage: planning?.stage === "reviewing" || planning?.stage === "following" ? planning.stage : null,
       apart: planning?.stage === "following" && !!planning.apart,
     };
@@ -375,6 +380,7 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
   interrupt: (d) => d.talk?.interrupt(),
   leave: (d) => d.talk?.leave(),
   settle: (d, v) => d.talk?.settlePermit(answer(v)),
+  setMode: (d, v) => d.talk?.setMode(v === "plan" ? "plan" : "build"),
   setVerbose: (d, v) => d.talk?.setVerbose(v === true),
   showGraph: (d, v) => d.talk?.showGraph(v === true),
   showPlan: (d, v) => {

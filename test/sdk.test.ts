@@ -34,7 +34,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 }));
 
 const sdk = await import("../src/agents/sdk.js");
-const { runQuery } = sdk;
+const { runQuery, runTalk } = sdk;
 const { AgentError } = await import("../src/agents/errors.js");
 const { configureLedger, memorySink, withCtx } = await import("../src/obs/ledger.js");
 
@@ -197,5 +197,50 @@ describe("tool trace", () => {
   it("keeps a tool line to its first line, cut short", () => {
     expect(toolLine("Bash", { command: "npm test\necho done" })).toBe("Bash npm test");
     expect(toolLine("Grep", { pattern: "x".repeat(150) })).toHaveLength(105);
+  });
+});
+
+describe("runTalk", () => {
+  const talk = (over: object = {}) => ({ heard: () => [] as string[], next: async () => null, onText: vi.fn(), onSaid: vi.fn(), onCall: vi.fn(), onResult: vi.fn(), onPast: vi.fn(), onCompacted: vi.fn(), ...over });
+  const init = { type: "system", subtype: "init", session_id: "s1" };
+  const reply = { type: "assistant", uuid: "u9", parent_tool_use_id: null, message: { content: [{ type: "text", text: "Hello" }] } };
+  const piece = (text: string) => ({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+
+  it("goes on with Claude's session, says each piece, and tells where to go on from", async () => {
+    const ledger = memorySink();
+    configureLedger(ledger);
+    messages = [init, { type: "stream_event", parent_tool_use_id: null, event: { type: "message_start" } }, piece("Hel"), piece("lo"), reply, result()];
+    const t = talk({ past: { session: "s0", at: "u1" } });
+    expect(await runTalk("mandrill", "hi", { model: "m" }, t)).toEqual({ stopped: false, costUsd: 0.12 });
+    expect(lastOptions).toMatchObject({ resume: "s0", includePartialMessages: true });
+    expect(lastOptions.resumeSessionAt).toBeUndefined();
+    expect(t.onText.mock.calls).toEqual([["", true], ["Hel"], ["lo"]]);
+    expect(t.onSaid.mock.calls).toEqual([["Hello"]]);
+    expect(t.onPast.mock.calls.map((c) => c[0])).toEqual([{ session: "s1", at: "u1" }, { session: "s1", at: "u9" }]);
+    expect(ledger.entries).toHaveLength(1);
+  });
+
+  it("goes back to an earlier place once the last turn was taken back", async () => {
+    messages = [init, reply, result()];
+    await runTalk("mandrill", "hi", { model: "m" }, talk({ past: { session: "s0", at: "u1", cut: true } }));
+    expect(lastOptions).toMatchObject({ resume: "s0", resumeSessionAt: "u1" });
+  });
+
+  it("gives what the user typed to the agent after a tool call, once", async () => {
+    messages = [init, reply, result()];
+    const typed = ["use tabs"];
+    await runTalk("mandrill", "hi", { model: "m" }, talk({ heard: () => typed.splice(0), next: async () => null }));
+    typed.push("and more");
+    const [hook] = (lastOptions.hooks as Record<string, { hooks: (() => Promise<Record<string, never>>)[] }[]>).PostToolUse![0]!.hooks;
+    expect(JSON.stringify(await hook!())).toMatch(/PostToolUse.*and more/);
+    expect(await hook!()).toEqual({});
+  });
+
+  it("says why a turn failed, but takes the user's own stop for no failure", async () => {
+    messages = [init, result({ subtype: "error_during_execution", is_error: true, errors: ["No conversation found with session ID: s0"] })];
+    await expect(runTalk("mandrill", "hi", { model: "m" }, talk())).rejects.toThrow(/No conversation found/);
+    const ac = new AbortController();
+    ac.abort();
+    expect(await runTalk("mandrill", "hi", { model: "m" }, talk(), ac.signal)).toMatchObject({ stopped: true });
   });
 });

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -22,6 +23,25 @@ writeFileSync(
   path.join(plan, "graph.json"),
   JSON.stringify({ version: 1, id: "add-cart", goal: "Add a cart", summary: "", createdAt: new Date().toISOString(), model: "m", costUsd: 0, expansions: [], nodes: [node("store", []), node("page", ["store"])] }),
 );
+
+// Mandrill's model: a server here that streams what the test has it say. `hold` lets the test look before the reply ends.
+const replies = [];
+let release = () => {};
+const provider = http.createServer((req, res) => {
+  req.resume().on("end", async () => {
+    const { text, calls, hold } = replies.shift() ?? { text: "(nothing more to say)" };
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const send = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
+    if (text) send({ content: text });
+    if (hold) await new Promise((r) => (release = r));
+    (calls ?? []).forEach(([name, input], index) => send({ tool_calls: [{ index, id: `c${index}`, type: "function", function: { name, arguments: JSON.stringify(input) } }] }));
+    send({}, "stop");
+    res.end("data: [DONE]\n\n");
+  });
+});
+await new Promise((r) => provider.listen(0, "127.0.0.1", r));
+mkdirSync(path.join(temp, "config", "mandrill"), { recursive: true });
+writeFileSync(path.join(temp, "config", "mandrill", "config.json"), JSON.stringify({ model: "local/m", providers: { local: { baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, key: false } } }));
 
 const packaged = process.env.MANDRILL_APP;
 const app = await _electron.launch({
@@ -47,6 +67,33 @@ try {
   await page.locator(".out", { hasText: "from-the-shell" }).waitFor();
   await page.locator(".end", { hasText: "done in" }).waitFor();
 
+  // Talking with Mandrill: its words as they come, steering it meanwhile, its edits, its question, and taking it all back.
+  replies.push(
+    { text: "I look at **price.ts** first.", calls: [["Read", { file_path: "price.ts" }]], hold: true },
+    { calls: [["mcp__mandrill__todo", { items: [{ text: "raise it", status: "now" }, { text: "tell them", status: "open" }] }], ["Edit", { file_path: "price.ts", old_string: "= 1;", new_string: "= 9;" }], ["mcp__mandrill__ask_user", { question: "Round it?", options: ["yes", "no"] }]] },
+    { text: "Raised to 9." },
+  );
+  await say("Raise the price");
+  await page.locator("[aria-live=polite] strong", { hasText: "price.ts" }).waitFor();
+  await say("by a lot");
+  await page.locator(".waits", { hasText: "by a lot" }).waitFor();
+  release();
+  await page.locator(".tool", { hasText: "Update(price.ts)" }).locator("[data-mark='+']", { hasText: "= 9;" }).waitFor();
+  await page.locator(".todo [data-status=now]", { hasText: "raise it" }).waitFor();
+  assert.equal(await page.locator(".waits").count(), 0);
+  if (process.env.MANDRILL_CHAT_SHOT) await page.screenshot({ path: process.env.MANDRILL_CHAT_SHOT });
+  await page.getByRole("button", { name: "No", exact: true }).click();
+  await page.getByText("Raised to 9.").waitFor();
+  await page.getByRole("button", { name: "Stop" }).waitFor({ state: "detached" });
+  assert.match(readFileSync(path.join(repo, "price.ts"), "utf8"), /= 9;/);
+  await say("/undo");
+  await page.getByText("as they were before: price.ts").waitFor();
+  assert.equal(await input.inputValue(), "Raise the price");
+  assert.match(readFileSync(path.join(repo, "price.ts"), "utf8"), /= 1;/);
+  await input.fill("");
+  await input.press("Shift+Tab");
+  await page.getByRole("button", { name: "Plan", exact: true, pressed: true }).click();
+
   // The bundled CLI, run by the app's own program.
   await say("/memory nothing-like-this");
   await page.locator(".end", { hasText: "done in" }).nth(1).waitFor();
@@ -67,7 +114,7 @@ try {
     const node = (s) => ({ status: s, reason: null, runRecord: null, commit: null, costUsd: 0, startedAt: null, finishedAt: null });
     const nodes = ["store", "page"].map((id, i) => ({ id, kind: "work", goal: id, dependsOn: i ? ["store"] : [], writes: [], reads: [], gates: { commands: null, review: null } }));
     send("project", {
-      root: "/x", name: "shop", standIn: { model: null, chosen: false }, model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
+      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", todo: [], queued: [], mode: "build", model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
       graph: { graph: { version: 1, id: "add-cart", goal: "Add a cart", summary: "", createdAt: "", model: "m", costUsd: 0, expansions: [], nodes }, state: { nodes: { store: node(status), page: node("pending") } }, steps: false, workers: {} },
     });
   }, [status, phase]);
@@ -136,7 +183,7 @@ try {
   await settings.getByLabel("Certificate file").press("Enter");
   await settings.getByRole("alert").filter({ hasText: "no certificate file" }).waitFor();
   await settings.getByRole("button", { name: "Try the connection" }).click();
-  await settings.getByRole("status").filter({ hasText: "work offline" }).waitFor();
+  await settings.getByRole("status").filter({ hasText: /^127\.0\.0\.1:\d+ answers/ }).waitFor();
   if (process.env.MANDRILL_SETTINGS_SHOT) await settings.screenshot({ path: process.env.MANDRILL_SETTINGS_SHOT });
   const own = JSON.parse(readFileSync(path.join(temp, "config", "mandrill", "config.json"), "utf8"));
   assert.equal(own.network.mode, "offline");
@@ -162,5 +209,7 @@ try {
   console.log("the app works");
 } finally {
   await app.close();
+  provider.closeAllConnections();
+  provider.close();
   rmSync(temp, { recursive: true, force: true });
 }

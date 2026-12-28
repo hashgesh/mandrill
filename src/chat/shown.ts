@@ -38,7 +38,7 @@ export function callShown(name: string, input: Record<string, unknown>, cwd: str
 export function resultShown(name: string, input: Record<string, unknown>, result: { text: string; isError: boolean }, cwd: string): ToolShown | null {
   const tool = own(name);
   const file = typeof input.file_path === "string" ? path.relative(cwd, path.resolve(cwd, input.file_path)) : "";
-  const reason = result.text.replace(/^Error: /, "").replace(/<\/?tool_use_error>/g, "").replace(/^Refused by the node contract: /, "").trim();
+  const reason = result.text.replace(/^Error: /, "").replace(/<\/?tool_use_error>/g, "").replace(/^(?:PreToolUse:\S+ hook error: )?Refused by the node contract: /, "").trim();
   if (tool === "bash") {
     const [head = "", ...rest] = result.text.split("\n");
     const bad = result.isError || !/^Exit code 0\./.test(head);

@@ -10,7 +10,7 @@ import { AtWork, PlanView } from "./graph.js";
 import { Providers } from "./providers.js";
 import { SettingsWindow } from "./settings.js";
 import { Mascot } from "./mascot.js";
-import { Transcript } from "./talk.js";
+import { Todo, Transcript, Writing } from "./talk.js";
 
 declare global {
   interface Window {
@@ -241,6 +241,7 @@ function App() {
     mandrill.onProject(setProject);
     mandrill.onSaid((s) => setEntries((all) => [...all.slice(0, s.from), ...s.entries]));
     mandrill.onPanel(setTab);
+    mandrill.onDraft(setText);
     mandrill.onProviders(() => setProviders(true));
     mandrill.onUpdate(setUpdate);
     mandrill.onClaude(setClaude);
@@ -333,7 +334,11 @@ function App() {
         </div>
         <div className="scroll" ref={scroller} onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; setAway(!atEnd.current); }}>
           {entries.length ? (
-            <div className="column"><Transcript entries={entries} verbose={project.verbose} /></div>
+            <div className="column">
+              <Transcript entries={entries} verbose={project.verbose} />
+              {project.writing.trim() && <Writing text={project.writing} />}
+              {project.queued.map((q, i) => <div key={i} className="said user waits" title="Mandrill takes this up after its next step">{q}</div>)}
+            </div>
           ) : (
             <div className="empty">
               <Mascot height={216} working={project.busy !== null} done={done} />
@@ -359,6 +364,7 @@ function App() {
               <time>{took(now - project.busy.since)}</time>
             </div>
           )}
+          {project.todo.length > 0 && !project.permit && <Todo items={project.todo} />}
           {project.permit ? <Permit key={project.permit.since} permit={project.permit} /> : <Composer project={project} waiting={waiting} text={text} setText={setText} onChanges={changed > 0 && !changes ? () => setChanges({ plan: null }) : null} />}
         </div>
       </main>

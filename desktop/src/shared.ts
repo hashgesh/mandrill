@@ -10,7 +10,7 @@ import type { PermissionAnswer } from "../../src/work/shell.js";
 /** What passes between the main process, which holds the conversation, and a window, which only draws it. */
 
 /** A folder at work, without its conversation's entries: those come as they are said. */
-export interface Project extends Pick<ConversationState, "model" | "verbose" | "models" | "busy" | "phases" | "planPhase" | "crew" | "graphShown" | "permit" | "isRepo" | "session"> {
+export interface Project extends Pick<ConversationState, "model" | "verbose" | "models" | "busy" | "phases" | "planPhase" | "crew" | "graphShown" | "writing" | "todo" | "queued" | "mode" | "permit" | "isRepo" | "session"> {
   root: string;
   name: string;
   /** The model for work without the internet, and whether the user chose to work so. */
@@ -87,6 +87,7 @@ export interface Bridge {
   interrupt(): Promise<void>;
   leave(): Promise<void>;
   settle(answer: PermissionAnswer): Promise<void>;
+  setMode(mode: "build" | "plan"): Promise<void>;
   setVerbose(on: boolean): Promise<void>;
   showGraph(on: boolean): Promise<void>;
   showPlan(id: string): Promise<void>;
@@ -129,6 +130,8 @@ export interface Bridge {
   onSettings(listener: () => void): void;
   onProject(listener: (p: Project) => void): void;
   onSaid(listener: (s: Said) => void): void;
+  /** Text to have in the input, such as a message taken back. */
+  onDraft(listener: (text: string) => void): void;
   onPanel(listener: (tab: Tab) => void): void;
   /** Tries again to fetch Claude Code. */
   getClaude(): Promise<void>;

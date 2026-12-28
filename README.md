@@ -32,8 +32,9 @@ npx mandrill do "add input validation to parseConfig" -w "src/**" -w "test/**" -
 npx mandrill plan "add rate limiting to the API"   # Silverback plans a graph of nodes
 npx mandrill run --yes            # Troop runs the newest plan; result on branch mandrill/<plan>
 npx mandrill status [plan]        # plans, or one plan's node states
-npx mandrill                      # the TUI: say what you want; live plan graph, /commands (/model picks the model), !shell, ctrl+o or /verbose for every tool call, /status for a panel with the setup, settings, usage and plan
+npx mandrill                      # the TUI: talk with Mandrill; live plan graph, /commands (/model picks the model), !shell, ctrl+o or /verbose for every tool call, /status for a panel with the setup, settings, usage and plan
 npx mandrill ask "how does the cache work?"        # Bonobo answers from the code, or names the command for the job
+npx mandrill chat "rename the flag to --quiet"     # one turn of that conversation, without a screen
 npx mandrill -c                   # the TUI, continuing the last conversation here (/resume picks any)
 npx mandrill stats [--since 7d] [--plan <id>]      # cost, tokens, gate and repair rates
 npx mandrill agents               # the agent roster
@@ -41,6 +42,25 @@ npx mandrill agents               # the agent roster
 
 In the TUI, selecting text with the mouse copies it. On Windows that needs Node 22.17 or later (or 24.2); with an older one the
 terminal selects by itself, and the wheel does not scroll. `npm uninstall -g mandrill-cli` removes the command; close Mandrill first.
+
+### Talking with Mandrill
+
+Type what you want, in the TUI or the desktop app. Mandrill is one agent that keeps the whole conversation: it answers,
+reads, changes files in your folder and runs commands, much as Claude Code and OpenCode do.
+
+- The answer appears as it is written, a changed file as a diff, a command with its output (ctrl+o shows all of it).
+- Type while it works to steer it: it reads that after its next step. Until then the message is grey. `esc` stops it; what it did stays,
+  and it remembers.
+- It asks before a command it does not know, by the rules under "Commands agents run", and about every git command that changes
+  something. It does not ask before editing a file: `/undo` takes back your last message, the files edited for it and
+  what was said since, and puts the message back into the input. What commands or the crew changed stays.
+- After changes the project's checks (`work.gates`) run by themselves; what fails goes back to Mandrill to repair, `work.maxRepairs` times.
+- `shift+tab`, or `tab` on an empty line, is plan mode: it looks and proposes, and changes nothing.
+- It reads `CLAUDE.md` (with its `@imports`) and `AGENTS.md`, and your own `~/.claude/CLAUDE.md`. `/compact` sums the conversation up when it
+  has grown long, `!command` runs one of yours and lets Mandrill see its output, `/clear` starts anew, `/resume` goes back to an earlier one.
+- It has a crew and calls on it when the work is worth it, or when you say so: a plan from Silverback, a single checked change from Capuchin,
+  a review from Howler. Running a plan, merging a branch and changing Mandrill's settings always wait for your yes.
+- `chat.model` and `chat.effort` in the settings are its own.
 
 ### Settings
 
@@ -193,7 +213,7 @@ mandrill skill list                      # also: update, remove
 mandrill skill run conventional-commit "commit what I changed"
 ```
 
-- In a conversation, say it: "add the skills of hashgesh/skill-hive". Mandrill shows the command it understood and runs it when you say yes.
+- In a conversation, say it: "add the skills of hashgesh/skill-hive". Mandrill shows you the command and runs it when you say yes.
 - Marketplaces work as in Claude Code: a repository, the address of a `marketplace.json`, or a folder on your computer.
 
   ```bash
@@ -205,7 +225,7 @@ mandrill skill run conventional-commit "commit what I changed"
   In the TUI and the desktop app: `/skills marketplace add …` and `/skills install `, which lists them (`/plugin` works too).
   Plugins given as npm packages are not supported.
 - They are kept for you in every project, or with `--project` in `.mandrill/skills/` for everyone who works on this one.
-- Capuchin and Macaque see which skills there are and read the one that fits their task. `/skill` has Capuchin carry one
+- Capuchin and Macaque see which skills there are and read the one that fits their task. `/skill` has Mandrill carry one
   out, and plain words do too ("commit these changes"). Then every command that changes git is put to you, in any mode.
 - Of a plugin only its skills are used, never its hooks, servers or commands. A skill is instructions to an agent, so add
   only those you trust. `"skills": { "off": ["code-quality"] }` in the config leaves some out, `"enabled": false` all.
@@ -223,12 +243,7 @@ its goal, the checks can run). Silverback fixes what they reject, for up to
 `plan.reviewRounds` rounds (default 3). The plan is written only when you say so,
 under the name Silverback gave it: `.mandrill/graphs/<name>/graph.json` and
 `plan.md` (`--yes` writes without asking; `--save <name>` writes a kept draft).
-In the TUI there is no mode to pick: Bonobo, a read-only agent, reads each message, answers it if it is a
-question, or says whether it asks for one change, a plan, a review, or going on with what is on screen; code
-then starts that, with your words as you typed them. `/do`, `/plan` and `/review` decide it yourself. Each
-message is a small model call; `ask.model` sets a cheaper model for it.
-
-For a plan, Silverback first interviews you in up to three rounds of questions,
+In the TUI just say what you want built, or `/plan` it yourself. For `/plan`, Silverback first interviews you in up to three rounds of questions,
 then shows a brief to approve before it plans. `mandrill run` hands it to Troop, a deterministic
 scheduler: each node runs as a `mandrill do` in its own git worktree (kept outside
 the repository, under `~/.cache/mandrill/worktrees/`), branched from the plan branch so it sees its dependencies' work;
@@ -282,7 +297,7 @@ project stands. Commit it to share it; it is public where the repository is.
 `mandrill describe ["what it should say"]` (`/describe` in the TUI) adds `DESCRIPTION.md`: what the
 project is, how it is built, its commands and rules, read from the code and from what you say about it.
 Run it again when the project has changed; it keeps what you wrote or edited there.
-Later work starts from it: Bonobo, Silverback and Mandrill get both pages, the open plans,
+Later work starts from it: Silverback and Mandrill get both pages, the open plans,
 newer commits and related notes, workers get the notes on their files, and all of
 them can search it with the `recall` tool. Reading is code, not a model call, and a
 note whose files have changed since says so. `mandrill memory [words]` shows it to

@@ -1,5 +1,6 @@
 import { Box, render, renderToString, Text, useAnimation, useApp, useInput, usePaste, useStdin, useWindowSize } from "ink";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { TodoItem } from "../chat/events.js";
 import type { MandrillPaths } from "../core/paths.js";
 import type { OpenPoint } from "../graph/open.js";
 import type { GraphState } from "../graph/schema.js";
@@ -8,7 +9,7 @@ import { copy } from "./clipboard.js";
 import { mouseEvents, mouseWorks, MOUSE_OFF, MOUSE_ON, paint, selectedParts, textOf, type Cell, type Part } from "./select.js";
 import { activeAgents, AGENTS, stopsOf } from "./agents.js";
 import { answerMenu, argHint, atToken, ghostFor, menuItems, PICKS_PLUGIN, picksModel, type MenuItem, type ModelGroup, type PluginChoice } from "./commands.js";
-import { asking, Conversation, helpText, type Busy, type Entry, type Planning } from "./conversation.js";
+import { asking, askingIn, Conversation, helpText, type Busy, type ConversationState, type Entry, type Planning } from "./conversation.js";
 import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
 import { Gradient, Header, headerRows, Welcome } from "./banner.js";
@@ -29,6 +30,10 @@ const CTRL_C_WINDOW_MS = 2000;
 const WHEEL_LINES = 3;
 const PERMIT_GUARD_MS = 600;
 const COPIED_MS = 2500;
+/** Rows of a change, and of a command's output, unless every detail is wanted. */
+const DIFF_ROWS = 16;
+const OUTPUT_ROWS = 5;
+const TODO_ROWS = 5;
 
 /** ctrl+r: a search back through the prompt history. */
 export interface Search {
@@ -64,6 +69,12 @@ export interface ViewProps {
   entries: Entry[];
   editor: EditorState;
   planning: Planning;
+  /** What Mandrill is writing, its list of steps, what waits to be taken up, and its question. */
+  writing?: string;
+  todo?: TodoItem[];
+  queued?: string[];
+  question?: ConversationState["question"];
+  mode?: "build" | "plan";
   search: Search | null;
   history: string[];
   /** The repository's files, for "@" mentions; empty unless one is being typed. */
@@ -275,6 +286,33 @@ function transcriptLines(all: Entry[], width: number, verbose: boolean): ReactNo
       });
       return;
     }
+    if (e.kind === "tool") {
+      gap(`${i}`);
+      lines.push(
+        <Text key={`${i}-title`} wrap="truncate-end">
+          <Text color={e.tool?.bad ? STATUS_COLOR.failed : STATUS_COLOR.passed}>● </Text>
+          <Text bold>{e.text}</Text>
+        </Text>,
+      );
+      const detail = (e.tool?.detail ?? "").split("\n").filter((l, j, all) => l || all.length > 1 || j > 0);
+      const most = verbose ? Infinity : e.tool?.diff ? DIFF_ROWS : OUTPUT_ROWS;
+      // A change is read from its start, output from its end.
+      const shown = detail.length <= most ? detail : e.tool?.diff ? detail.slice(0, most) : detail.slice(-most);
+      const rest = detail.length - shown.length;
+      const more = <Text key={`${i}-more`} color={MUTED} wrap="truncate-end">{`     … ${rest} more line(s), ctrl+o shows them`}</Text>;
+      if (rest && !e.tool?.diff) lines.push(more);
+      shown.forEach((l, j) => {
+        const mark = e.tool?.diff ? l[0] : "";
+        lines.push(
+          <Text key={`${i}-${j}`} color={mark === "+" ? STATUS_COLOR.passed : mark === "-" ? STATUS_COLOR.failed : MUTED} wrap="truncate-end">
+            {j === 0 && !(rest && !e.tool?.diff) ? "  ⎿  " : "     "}
+            {l.replaceAll("\t", "  ") || " "}
+          </Text>,
+        );
+      });
+      if (rest && e.tool?.diff) lines.push(more);
+      return;
+    }
     // Long rows wrap beside their mark; an agent's tool call stays one row, so results stand out.
     const rows = e.text.split("\n").flatMap((row) => (/ › /.test(row) ? [row] : wrapRow(row, Math.max(20, width - 5))));
     if (e.kind === "user" || e.kind === "ask" || e.kind === "step" || entries[i - 1]?.kind === "user") gap(`${i}`);
@@ -349,8 +387,6 @@ function placeholder(planning: Planning): string {
       return "say what to change next, or start something else";
     case "merging":
       return "pick below (↑↓ enter), or type y or n";
-    case "setting":
-      return "pick below, or say it differently";
     case "confirming":
       return "pick below, or say what Silverback got wrong";
     case "approving":
@@ -452,14 +488,13 @@ const STAGE_HINT: Record<NonNullable<Planning>["stage"], string> = {
   answering: "answering Silverback's questions · esc stops",
   confirming: "the brief: plan it? · esc stops",
   approving: "the plan is reviewed: write it? · esc keeps the draft",
-  reviewing: "reviewing the plan: type changes, /run executes it · esc stops",
+  reviewing: "the plan is ready: say what to change, /run executes it · esc leaves it",
   following: "type changes to go on with this change · esc when done",
-  setting: "a setting of Mandrill: change it? · esc leaves it",
   merging: "the plan is done: merge it? · esc keeps the branch",
 };
 
 /** The line under the input: where things stand and the keys that matter now. */
-function StatusLine(p: { planning: Planning; shell: boolean; quitArmed: boolean; notice?: string | null; graph: "shown" | "hidden" | null; verbose: boolean; width: number }) {
+function StatusLine(p: { planning: Planning; mode: "build" | "plan"; shell: boolean; quitArmed: boolean; notice?: string | null; graph: "shown" | "hidden" | null; verbose: boolean; width: number }) {
   const count = p.planning?.stage === "answering" ? `${p.planning.answers.length + 1}/${p.planning.questions.length} · ` : "";
   return (
     <Box justifyContent="space-between" width={p.width} paddingX={2} height={1}>
@@ -479,7 +514,7 @@ function StatusLine(p: { planning: Planning; shell: boolean; quitArmed: boolean;
               {STAGE_HINT[p.planning.stage]}
             </Text>
           ) : (
-            `/ commands · @ files · ! shell · ctrl+o ${p.verbose ? "less" : "more"} detail`
+            (p.mode === "plan" ? "⏸ plan mode, changes nothing (shift+tab) · " : "") + `/ commands · @ files · ! shell · ctrl+o ${p.verbose ? "less" : "more"} detail`
           )}
         </Text>
       </Box>
@@ -490,6 +525,20 @@ function StatusLine(p: { planning: Planning; shell: boolean; quitArmed: boolean;
       )}
     </Box>
   );
+}
+
+/** Mandrill's steps, at most a few: from the last one done on. */
+function todoRows(todo: TodoItem[]): ReactNode[] {
+  const now = todo.findIndex((t) => t.status !== "done");
+  const from = Math.max(0, Math.min((now < 0 ? todo.length : now) - 1, todo.length - TODO_ROWS));
+  const rest = todo.length - from - TODO_ROWS;
+  return todo.slice(from, from + TODO_ROWS).map((t, i) => (
+    <Text key={i} color={t.status === "now" ? ACCENT : MUTED} bold={t.status === "now"} wrap="truncate-end">
+      {"  "}
+      {t.status === "done" ? "☒" : "☐"} {t.text}
+      {rest > 0 && i === TODO_ROWS - 1 ? `  (+${rest} more)` : ""}
+    </Text>
+  ));
 }
 
 /** Above the input: who is at work, on what and for how long. The row stays when idle, so the input does not jump. */
@@ -519,7 +568,7 @@ function Activity({ busy, active, now, frame, width }: { busy: Busy | null; acti
 export function View(p: ViewProps) {
   const menu = p.search || p.panel || p.providers || p.settings || p.permit
     ? []
-    : [...answerMenu(asking(p.planning), p.editor.text), ...menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins })];
+    : [...answerMenu(askingIn({ question: p.question ?? null, planning: p.planning }), p.editor.text), ...menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins })];
   const ghost = menu.length || p.search || p.editor.cursor !== p.editor.text.length ? "" : ghostFor(p.editor.text, p.history);
   const sugg = Math.min(MAX_SUGGESTIONS, menu.length) + (menu.length > MAX_SUGGESTIONS ? 1 : 0); // and how many there are
   const inputRows = (p.search ? 1 : p.editor.text.split("\n").length) + 2;
@@ -527,9 +576,12 @@ export function View(p: ViewProps) {
   const body = p.height - top;
   const size = panelSize(body - 1);
   const permitRows = p.permit ? permitHeight(p.permit.question, p.width, body - 1) : 0;
-  const fixed = 1 + (p.permit ? permitRows : p.panel || p.providers || p.settings ? size.height : inputRows + 1 + sugg); // activity, then the panel, or input box, status line and menu
+  const steps = p.permit ? [] : todoRows(p.todo ?? []);
+  const fixed = 1 + steps.length + (p.permit ? permitRows : p.panel || p.providers || p.settings ? size.height : inputRows + 1 + sugg); // activity, then the panel, or input box, status line and menu
   const rows = Math.max(0, body - fixed);
-  const all = transcriptLines(p.entries, p.width, p.verbose);
+  // What is being written reads as what was said; what waits stands under it, greyed.
+  const all = transcriptLines(p.writing?.trim() ? [...p.entries, { kind: "answer", text: p.writing }] : p.entries, p.width, p.verbose);
+  (p.queued ?? []).forEach((q, i) => all.push(<Text key={`queued-${i}`} color={MUTED} wrap="truncate-end">{` ❯ ${q.split("\n")[0]}`}</Text>));
   const scroll = Math.min(p.scroll, Math.max(0, all.length - rows));
   // When scrolled up, the last row says how much is below.
   const shown = scroll > 0 ? all.slice(all.length - scroll - rows + 1, all.length - scroll) : rows ? all.slice(-rows) : [];
@@ -563,6 +615,7 @@ export function View(p: ViewProps) {
         ) : (
           <Welcome width={p.width} height={rows} plan={last ?? undefined} />
         )}
+        {steps}
         <Activity busy={p.busy} active={atWork} now={p.now} frame={p.frame} width={p.width} />
         {p.permit ? (
           <Permit permit={p.permit} width={p.width} height={permitRows} />
@@ -574,9 +627,9 @@ export function View(p: ViewProps) {
           <Panel panel={p.panel} width={p.width} height={size.height} room={size.room} />
         ) : (
           <>
-            <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={placeholder(p.planning)} search={p.search} history={p.history} width={p.width} />
+            <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={p.question ? (p.question.question.options.length ? "pick an answer below (↑↓ enter), or type your own" : "type your answer") : p.busy ? "type to steer it; esc stops it" : placeholder(p.planning)} search={p.search} history={p.history} width={p.width} />
             {sugg > 0 && <Suggestions items={menu} selected={p.menuIdx} />}
-            <StatusLine planning={p.planning} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} notice={p.notice} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={p.width} />
+            <StatusLine planning={p.question ? null : p.planning} mode={p.mode ?? "build"} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} notice={p.notice} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={p.width} />
           </>
         )}
       </Box>
@@ -600,7 +653,7 @@ const HELP = helpText([
   "/providers adds model providers and their keys; /skills add <owner/repo> adds skills; /permissions says which commands run unasked.",
   "/run, /open, /resume, /model and /skill list what to pick from; type to narrow the list.",
   "Editing: ←→ move · alt+b/f by word · ctrl+a/e line start/end · ctrl+w/u/k delete · \\ then enter or alt+enter for a new line",
-  "Keys: ↑↓ history · ctrl+g graph or conversation · ctrl+o more or less detail · ctrl+r search history · PgUp/PgDn or the wheel scroll · select with the mouse to copy · esc interrupt · ctrl+c clear, twice to quit",
+  "Keys: ↑↓ history · ctrl+g graph or conversation · ctrl+o more or less detail · ctrl+r search history · PgUp/PgDn or the wheel scroll · select with the mouse to copy · shift+tab or tab plan mode · esc interrupt · ctrl+c clear, twice to quit",
   "Start with mandrill -c to continue the last conversation.",
 ]);
 
@@ -626,6 +679,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
         onProviders: () => onProviders.current(),
         onSettings: () => onSettings.current(),
         onQuit: () => exit(),
+        onDraft: (text) => setEditor(at(text)),
       }),
   );
   const s = useSyncExternalStore(talk.subscribe, () => talk.state);
@@ -918,13 +972,14 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       }
       return;
     }
-    const menu = [...answerMenu(asking(planning), editor.text), ...menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, models, files: mentionFiles(), skills: typedSkills(), plugins: typedPlugins() })];
+    const menu = [...answerMenu(askingIn(s), editor.text), ...menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, models, files: mentionFiles(), skills: typedSkills(), plugins: typedPlugins() })];
     const picked = menu[Math.min(menuIdx, menu.length - 1)];
     const ghost = menu.length || editor.cursor !== editor.text.length ? "" : ghostFor(editor.text, history);
     if (key.tab) {
-      if (key.shift) return;
+      if (key.shift) return talk.setMode(s.mode === "plan" ? "build" : "plan");
       if (picked) setEditor(at(picked.complete));
       else if (ghost) setEditor(at(editor.text + ghost));
+      else if (!editor.text) talk.setMode(s.mode === "plan" ? "build" : "plan");
       return;
     }
     if (key.rightArrow && ghost) return setEditor(at(editor.text + ghost));
@@ -981,6 +1036,11 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       entries={s.entries}
       editor={editor}
       planning={planning}
+      writing={s.writing}
+      todo={s.todo}
+      queued={s.queued}
+      question={s.question}
+      mode={s.mode}
       search={search}
       history={history}
       files={mentionFiles()}

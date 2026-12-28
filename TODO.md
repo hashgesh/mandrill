@@ -22,4 +22,6 @@
 - [x] Marketplace ekleme Claude Code gibi olsun: lokalden de başka adresten de
 - [x] Konfigürasyon ayrı pencerede, tüm ayarlar seçilebilsin; sertifika gerekiyorsa path verilebilsin
 - [x] Online ve offline çalışabilsin
+- [x] Mandrill ile karşılıklı konuşabileyim: işi kime yaptırırsa yaptırsın, Claude Code ve OpenCode gibi kendim yönlendireyim; Mandrill'i ayıran işleyişi olsun, diğer yönleri benzer olsun ki kullanıcı yabancılık çekmesin
+- [x] Cevap akarak gelsin
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

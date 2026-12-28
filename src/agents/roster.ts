@@ -7,14 +7,14 @@ export const ROSTER = {
   bonobo: {
     name: "Bonobo",
     animal: "Bonobo",
-    role: "Karşılayıcı: yazılanı okur; soruyu koda bakarak cevaplar, işi plana, tek değişikliğe veya review'a yönlendirir.",
+    role: "Tek soru: koda bakarak cevaplar, işse hangi komutun işi olduğunu söyler.",
     llm: true,
     status: "available",
   },
   mandrill: {
     name: "Mandrill",
     animal: "Mandril",
-    role: "Danışman: planın her work düğümü için uzman ajan üretir ve atar, takılan düğüme yeni ajan önerir, iyi çalışanları projede saklar.",
+    role: "Baş: kullanıcıyla konuşur, işi kendi yapar ya da ekibine verir. Danışman: planın her work düğümü için uzman ajan üretir ve atar, takılan düğüme yeni ajan önerir, iyi çalışanları projede saklar.",
     llm: true,
     status: "available",
   },

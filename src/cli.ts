@@ -61,6 +61,7 @@ import { runCommandGate } from "./work/gates.js";
 import { renderRun } from "./work/render.js";
 import { permissions } from "./work/shell.js";
 import { asker, tellApart } from "./cli-ask.js";
+import { newSessionId } from "./tui/session.js";
 import { update, UpdateError } from "./core/update.js";
 import { dirtyPaths, runWork, WorkInputError, type RunRecord } from "./work/run.js";
 
@@ -303,6 +304,29 @@ program
     else if (intent === "answer") console.log(answer);
     else if (intent === "settings") console.log(`In mandrill's own window: ${said.command}`);
     else console.log(`This is work for mandrill ${skill ? `skill run ${skill}` : intent}. Nothing was changed.`);
+  });
+
+program
+  .command("chat")
+  .description("Talk with Mandrill: it answers, changes files, runs commands and calls on its crew. Plain `mandrill` does this on a screen.")
+  .argument("[message...]", "what you want, in plain words")
+  .option("--session <id>", "the conversation to go on with; a new name starts one")
+  .option("--plan-mode", "look and think, but change nothing")
+  .action(async (message: string[], flags: { session?: string; planMode?: boolean }) => {
+    const text = message.join(" ").trim();
+    const screen = !text && !!process.send && !!flags.session;
+    if (!text && !screen) throw new UsageError("Say what you want, or type mandrill alone for a conversation.");
+    const paths = repoPaths("chat", { folder: true });
+    const config = loadConfig(paths.config);
+    await readyModels(config, "chat", (l) => console.error(l));
+    // Loaded only here: it brings the crew's tools along.
+    const { chatInTerminal, chatThroughScreen } = await import("./chat/cli.js");
+    try {
+      if (screen) await chatThroughScreen(paths, config, flags.session!);
+      else await chatInTerminal(paths, config, flags.session ?? newSessionId(), { text, talk: "", since: "", planMode: flags.planMode });
+    } finally {
+      if (process.connected) process.disconnect(); // else listening to the screen keeps this process
+    }
   });
 
 program

@@ -11,7 +11,8 @@
 
 | bileşen | komut / ayar | durum |
 |---|---|---|
-| Bonobo (karşılama) | `mandrill ask`, TUI | kod hazır; yönlendirmesi gerçek modelle denenmedi |
+| Mandrill (sohbet) | TUI, masaüstü, `mandrill chat` | kod hazır; gerçek modelle denenmedi |
+| Bonobo (tek soru) | `mandrill ask` | kod hazır; gerçek modelle denenmedi |
 | Chimp (proje tanımı) | `mandrill describe` | kod hazır; gerçek modelle denenmedi |
 | Howler (review kapısı) | `mandrill review [--goal]` | hazır |
 | Tarsier (indeks) | `mandrill index` | hazır |
@@ -121,9 +122,14 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    oradan commit'lenir (`desktop/src/changes.ts`), biten plan düğmeyle birleştirilir, pencere arkadayken bildirim gelir
    (2026-12-27; sistem bildirimi gerçek bir masaüstünde denenmedi). Windows kurucusunu `desktop.yml` gerçek bir Windows'ta
    kurup güncelleyip kaldırarak dener (`desktop/installer-test.ps1`; 2026-12-28'de geçti, 0.4.0'ın üstüne kurulum dahil). *Sıradaki:* macOS kurulumunu denemek.
+0. **Mandrill ile sohbet (2026-12-28): yazıldı, gerçek modelle denenmedi.** Düz yazı artık bir yönlendiriciye değil, konuşmanın tamamını bilen
+   Mandrill'e gider (`src/chat/`, `src/agents/talk.ts`): okur, dosya değiştirir, komut çalıştırır, ekibini (plan, tek iş, inceleme) araç olarak çağırır.
+   Çalışırken yazılan bir sonraki araç çağrısından sonra ona ulaşır; esc durdurur, `/undo` son mesajı ve dosya değişikliklerini geri alır, shift+tab plan
+   modu. Cevap akarak gelir, başka sağlayıcıların modellerinde de. Gerçek Claude programı sahte bir sunucuyla, TUI ve masaüstü sahte bir sağlayıcıyla denendi.
+   *Sıradaki:* gerçek modelle bir iş gününün tipik işleri (soru, düzeltme, araya girme, plan) ve maliyeti; ölçüt önceden yazılır.
 0. **Depo dışı iş, ayar penceresi, çevrimdışı çalışma, marketplace (2026-12-28): yazıldı, gerçek modelle denenmedi.** Git deposu
    olmayan klasörde `do`, soru ve skill çalışıyor (plan, kapı, inceleme yok; değişen dosyanın eskisi saklanıyor); proje içindeyken `/setup` ya da
-   düz yazıyla projeden bağımsız iş ev klasöründe yapılıyor. "Şu skill'i ekle" gibi istekleri Bonobo ayar komutuna çeviriyor, kullanıcı onaylıyor.
+   düz yazıyla projeden bağımsız iş ev klasöründe yapılıyor. "Şu skill'i ekle" gibi istekleri Mandrill ayar komutuna çeviriyor, kullanıcı onaylıyor.
    `/settings` ve masaüstünde ayrı pencere bütün ayarları gösteriyor; sertifika dosyası, proxy ve çevrimdışı model `network` altında.
    Marketplace'ler Claude Code'daki gibi (`anthropics/skills` ile denendi). *Denenmedi:* gerçek kurumsal proxy, Windows ve macOS sertifika deposu.
 0. **Aynı projede aynı anda çalışma (2026-12-28): yazıldı, gerçek modelle denenmedi.** Checkout doluysa ikinci `do` bir
@@ -137,13 +143,10 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    komut çalıştırabiliyor (`src/work/shell.ts`): gate'ler ve düz okumalar hemen, gerisi kullanıcıya sorularak
    (`work.shell`). Paket adı `mandrill-cli`; `mandrill update` yerel bir npm kaydıyla baştan sona denendi.
    *Sıradaki:* gerçek modelle `do` ve `bench/criteria.ts` ölçütleri.
-0. **TUI yenilendi, mod seçimi kalktı (2026-12-25): yazıldı, yönlendirme gerçek modelle denenmedi.** Düz yazı
-   Bonobo'ya gider (`mandrill ask`): cevaplar ya da o an mümkün olan işlerden birini seçer (`intentsFor`), işi
+0. **TUI yenilendi, mod seçimi kalktı (2026-12-25): yönlendirmenin yerini 2026-12-28'de Mandrill ile sohbet aldı.** Düz yazı
+   Bonobo'ya giderdi (`mandrill ask`): cevaplar ya da o an mümkün olan işlerden birini seçer (`intentsFor`), işi
    kod başlatır. Grafik: dolgulu kartlar, adım başına bir satır, birleşmeyen çizgilere ayrı yol, yere göre
    sıkışan düzen. Sığmayan grafikte TUI'nin çökmesi de düzeldi. Sahte sunucuyla uçtan uca denendi.
-   *Sıradaki:* niyeti önceden belli 20-30 mesajla (TR/EN; soru, tek değişiklik, plan, "çalıştır", "bunu da ekle")
-   gerçek denemede doğruluk ve mesaj başı maliyet. *Bitti:* en az %90 doğru, yanlışların hiçbiri sormadan iş
-   başlatmıyor; daha ucuz `ask.model` aynı ölçütle seçildi.
 0. **Model sağlayıcıları (2026-12-25): yazıldı, gerçek sağlayıcıyla denenmedi.** `<sağlayıcı>/<model>` adı her
    ajan için geçerli: openai, openrouter, gemini, deepseek, ollama ve config'e eklenen OpenAI uyumlu adresler
    (`src/core/providers.ts`, `src/agents/openai.ts`, `src/agents/files.ts`). Kullanıcının PC'sinde push edilmemiş

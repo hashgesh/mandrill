@@ -22,8 +22,9 @@ export interface CrewDeps {
   planMode: boolean;
 }
 
-const YES = /^\s*(y|yes|e|evet)\b/i;
-const NO = /^\s*(n|no|h|hay[ıi]r)\b/i;
+/** Only a plain yes: "yes, but smaller" is something to say to the agent, not a go-ahead. */
+const yes = (answer: string, option: string) => answer === option || /^\s*(y|yes|e|evet|ok|tamam)[\s.!]*$/i.test(answer);
+const no = (answer: string) => /^\s*(n|no|h|hay[ıi]r)[\s.!]*$/i.test(answer);
 const MAX_OUT = 20_000;
 const cut = (s: string) => (s.length > MAX_OUT ? `…${s.slice(-MAX_OUT)}` : s);
 
@@ -72,7 +73,7 @@ export function crewTools(d: CrewDeps) {
       if (!s.looks) {
         if (!d.ask) return said("Nobody can be asked now, so nothing was changed.", true);
         const answer = await d.ask({ question: `Run ${s.command}?`, options: ["yes, do it", "no"] });
-        if (!YES.test(answer)) return said(`Not changed. The user said: ${answer}`);
+        if (!yes(answer, "yes, do it")) return said(`Not changed. The user said: ${answer}`);
       }
       if (s.action.kind === "cli") return report(await d.cli(s.action.args));
       d.tell({ kind: "perform", command: s.command });
@@ -101,12 +102,13 @@ export function crewTools(d: CrewDeps) {
       const verdict = !graph.review ? "" : graph.review.approved ? "Orangutan and Baboon approved it. " : "Orangutan and Baboon still had objections; they are under Plan review. ";
       if (!d.ask) return said(`The plan stays a draft, ${graph.id}, as nobody can be asked now.\n\n${cut(renderPlanMarkdown(graph))}`);
       const answer = await d.ask({ question: `${verdict}Run this plan?`, options: ["yes, run it", "keep it for later", "no"] });
-      if (NO.test(answer)) return said(`The user does not want this plan. It stays a draft, ${graph.id}.`);
-      if (!YES.test(answer) && answer !== "keep it for later") return said(`Not run yet. About this plan (draft ${graph.id}) the user says: ${answer}\nTo change the plan, call plan again with revise: "${graph.id}".`);
+      if (no(answer)) return said(`The user does not want this plan. It stays a draft, ${graph.id}.`);
+      const go = yes(answer, "yes, run it");
+      if (!go && answer !== "keep it for later") return said(`Not run yet. About this plan (draft ${graph.id}) the user says: ${answer}\nTo change the plan, call plan again with revise: "${graph.id}".`);
       const kept = await d.cli(["plan", "--save", graph.id]);
       if (kept.code !== 0) return report(kept);
       d.tell({ kind: "plan", id: graph.id });
-      if (!YES.test(answer)) return said(`Kept as plan ${graph.id}; the user runs it later.`);
+      if (!go) return said(`Kept as plan ${graph.id}; the user runs it later.`);
       return run(graph.id);
     },
   );
@@ -126,9 +128,13 @@ export function crewTools(d: CrewDeps) {
     review,
     tool(
       "run_plan",
-      "Carries out a plan the user has accepted, or goes on with one that stopped; parts that passed are kept. Only when the user wants it run.",
-      { plan: z.string().describe("Its id"), without_uncommitted: z.boolean().optional().describe("Run although there are uncommitted changes, which the parts will not see; ask the user first") },
-      ({ plan: id, without_uncommitted }) => run(id, without_uncommitted ? ["--allow-dirty"] : []),
+      "Carries out a plan the user has accepted, or goes on with one that stopped; parts that passed are kept. The user is asked first.",
+      { plan: z.string().describe("Its id"), without_uncommitted: z.boolean().optional().describe("Run although there are uncommitted changes, which the parts will not see") },
+      async ({ plan: id, without_uncommitted }) => {
+        if (!d.ask) return said("Nobody can be asked now, so nothing was run.", true);
+        const answer = await d.ask({ question: `Run plan ${id}${without_uncommitted ? ", without the uncommitted changes" : ""}?`, options: ["yes, run it", "no"] });
+        return yes(answer, "yes, run it") ? run(id, without_uncommitted ? ["--allow-dirty"] : []) : said(`Not run. The user said: ${answer}`);
+      },
     ),
     tool(
       "delegate",
@@ -148,7 +154,7 @@ export function crewTools(d: CrewDeps) {
       async ({ id }) => {
         if (!d.ask) return said("Nobody can be asked now, so nothing was merged.", true);
         const answer = await d.ask({ question: `Merge mandrill/${id} into the branch checked out?`, options: ["yes, merge it", "no, keep the branch for now"] });
-        return YES.test(answer) ? report(await d.cli(["merge", id])) : said(`Not merged. The user said: ${answer}`);
+        return yes(answer, "yes, merge it") ? report(await d.cli(["merge", id])) : said(`Not merged. The user said: ${answer}`);
       },
     ),
   ];

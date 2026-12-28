@@ -48,6 +48,8 @@ interface Wire {
   efforts(effort: Effort): string[];
   /** Answers a refused request by asking for less; false = nothing to change. */
   relax(error: string): boolean;
+  /** What asks for the reply as it is written, and what puts its events together into the whole one; null while it is not over. */
+  streams: { body: Json; gather: (onText: (t: string) => void) => { take: (event: Json) => void; whole: () => Json | null } };
   /** What was said, as it is sent. */
   said: Json[];
   /** Shortens the oldest tool results until `keep` characters of them are left; whether that changed anything. */
@@ -77,6 +79,8 @@ const schemaOf = (t: AgentTool): Json => {
 const n = (v: unknown): number => (typeof v === "number" ? v : 0);
 
 function chatWire(model: string, system: string, before: Json[], prompt: string, tools: (AgentTool & { schema: Json })[]): Wire {
+  /** Some servers do not know the option that tells the tokens of a streamed reply. */
+  let counted = true;
   const messages: Json[] = [...before, { role: "user", content: prompt }];
   return {
     path: "/chat/completions",
@@ -104,7 +108,17 @@ function chatWire(model: string, system: string, before: Json[], prompt: string,
       return { input: Math.max(n(u?.prompt_tokens) - cacheRead, 0), output: n(u?.completion_tokens), cacheRead };
     },
     efforts: (e) => (e === "low" || e === "medium" ? [e] : ["high"]),
-    relax: () => false,
+    relax(error) {
+      if (!counted || !/stream_options/i.test(error)) return false;
+      counted = false;
+      return true;
+    },
+    streams: {
+      get body() {
+        return { stream: true, ...(counted ? { stream_options: { include_usage: true } } : {}) };
+      },
+      gather: gatherChat,
+    },
     said: messages,
     prune: (keep) => pruneResults(messages, keep, (m) => m.role === "tool", "content"),
   };
@@ -147,13 +161,85 @@ function responsesWire(model: string, system: string, before: Json[], prompt: st
       encrypted = false;
       return true;
     },
+    streams: {
+      body: { stream: true },
+      gather: (onText) => {
+        let whole: Json | null = null;
+        return {
+          take: (e) => {
+            if (e.type === "response.output_text.delta") onText(String(e.delta ?? ""));
+            else if (e.type === "response.completed" || e.type === "response.incomplete") whole = e.response as Json;
+            else if (e.type === "response.failed") whole = { error: e.response?.error ?? { message: "the response failed" } };
+            else if (e.type === "error") whole = { error: e.error ?? { message: e.message, code: e.code } };
+          },
+          whole: () => whole,
+        };
+      },
+    },
     said: input,
     prune: (keep) => pruneResults(input, keep, (m) => m.type === "function_call_output", "output"),
   };
 }
 
+/** Puts a streamed chat completion together as the one it would have been unstreamed. */
+function gatherChat(onText: (t: string) => void) {
+  const message: Json = { role: "assistant", content: "" };
+  const calls: Json[] = [];
+  let usage: Json | undefined;
+  let error: unknown;
+  let over = false;
+  return {
+    take(e: Json) {
+      if (e.error) error = e.error;
+      if (e.usage) usage = e.usage as Json;
+      const choice = e.choices?.[0] as Json | undefined;
+      if (choice?.finish_reason) over = true;
+      const { content, tool_calls, reasoning_content, reasoning_details } = (choice?.delta ?? {}) as Json;
+      if (typeof content === "string" && content) {
+        message.content += content;
+        onText(content);
+      }
+      if (typeof reasoning_content === "string") message.reasoning_content = (message.reasoning_content ?? "") + reasoning_content;
+      if (Array.isArray(reasoning_details)) message.reasoning_details = [...(message.reasoning_details ?? []), ...reasoning_details];
+      for (const part of (tool_calls ?? []) as Json[]) {
+        // Without an index, a new id begins a new call.
+        const at = typeof part.index === "number" ? part.index : part.id && calls.at(-1)?.id !== part.id ? calls.length : Math.max(0, calls.length - 1);
+        const { index: _index, function: f, ...rest } = part;
+        const call = (calls[at] ??= { type: "function", function: { name: "", arguments: "" } });
+        for (const [k, v] of Object.entries(rest)) if (v) call[k] = v;
+        if (f?.name) call.function.name = f.name;
+        if (f?.arguments) call.function.arguments += f.arguments;
+      }
+    },
+    whole: (): Json | null => {
+      if (error) return { error };
+      if (!over) return null;
+      const all = calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id ?? `call_${i}` }));
+      return { choices: [{ message: { ...message, ...(all.length ? { tool_calls: all } : {}) } }], usage };
+    },
+  };
+}
+
+/** The data of each server-sent event, as it comes in. */
+function eventsOf(take: (event: Json) => void): (chunk: string) => void {
+  let rest = "";
+  return (chunk) => {
+    const lines = (rest + chunk).split(/\r?\n/);
+    rest = lines.pop()!;
+    for (const line of lines) {
+      const data = /^data: ?(.*)$/.exec(line)?.[1];
+      if (!data || data === "[DONE]") continue;
+      try {
+        take(JSON.parse(data) as Json);
+      } catch {
+        // A comment or something of the server's own.
+      }
+    }
+  };
+}
+
 /** One HTTP exchange. Not `fetch`, which gives up on a response that takes longer than five minutes to start. */
-export function request(p: Provider, method: "GET" | "POST", route: string, body?: Json, signal?: AbortSignal): Promise<{ status: number; retryAfter: number; json: Json | null; text: string }> {
+export function request(p: Provider, method: "GET" | "POST", route: string, body?: Json, signal?: AbortSignal, stream?: ReturnType<Wire["streams"]["gather"]>): Promise<{ status: number; retryAfter: number; json: Json | null; text: string }> {
   const url = new URL(p.baseUrl + route);
   const data = body && JSON.stringify(body);
   const key = providerKey(p);
@@ -165,11 +251,22 @@ export function request(p: Provider, method: "GET" | "POST", route: string, body
       { method, signal, ...connection(url), headers: { accept: "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}), ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } },
       (res) => {
         const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
+        // A server that does not stream answers whole, and one that refuses says why.
+        const streamed = stream && res.statusCode === 200 && /event-stream/.test(res.headers["content-type"] ?? "");
+        if (streamed) {
+          const take = eventsOf(stream.take);
+          const decoder = new TextDecoder();
+          res.on("data", (c: Buffer) => take(decoder.decode(c, { stream: true })));
+          res.on("end", () => take("\n"));
+        } else res.on("data", (c: Buffer) => chunks.push(c));
         res.on("error", reject);
         res.on("end", () => {
           const text = Buffer.concat(chunks).toString("utf8");
           let json: Json | null = null;
+          if (streamed) {
+            json = stream.whole();
+            return json ? resolve({ status: 200, retryAfter: 0, json, text: JSON.stringify(json.error ?? "") }) : reject(new Error("the connection closed before the reply was whole"));
+          }
           try {
             json = JSON.parse(text) as Json;
           } catch {
@@ -220,6 +317,8 @@ export interface ExternalQuery {
     hear: () => Promise<string | null>;
     /** What it is told once it is done, or null. */
     next: () => Promise<string | null>;
+    /** The reply as it is written; `start` when one begins, also again after a broken connection. */
+    onText: (part: string, start?: boolean) => void;
     onMessages: (said: SaidBefore) => void;
   };
 }
@@ -254,6 +353,7 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
     talk ? `You work in ${cwd}; paths may be relative to it. To do something, call the tool for it rather than saying that you will. A reply without a tool call ends your turn.` : `You work through tool calls. ${files.length ? `The repository is at ${cwd}; paths may be relative to it. ` : ""}When you are finished, call ${STRUCTURED_OUTPUT_TOOL} with your result: nothing you write as plain text is read.`,
   ].join("\n\n");
   const wire = (provider.api === "responses" ? responsesWire : chatWire)(model, system, (talk?.before ?? []) as Json[], talk?.compact ? COMPACT : prompt, tools);
+  if (talk && !talk.compact) talk.onMessages(wire.said); // kept also when the user stops the first reply
   const efforts: (string | null)[] = [...(options.effort ? wire.efforts(options.effort as Effort) : []), null];
 
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
@@ -269,7 +369,9 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
       let failure: string;
       let retryAfter = 0;
       try {
-        const res = await request(provider, "POST", wire.path, wire.body(efforts[0]!), signal);
+        const stream = talk && !talk.compact ? wire.streams : undefined;
+        if (stream) talk!.onText("", true);
+        const res = await request(provider, "POST", wire.path, { ...wire.body(efforts[0]!), ...stream?.body }, signal, stream?.gather((t) => talk!.onText(t)));
         // Some report a failure inside a 200.
         const inner = res.json?.error ?? res.json?.choices?.[0]?.error;
         if (res.status === 200 && res.json && !inner) return res.json;

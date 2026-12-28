@@ -8,6 +8,8 @@ Commands, layout, invariants and test rules are in AGENTS.md; edit them there, n
 
 ## How a run flows
 
+- **A conversation** (`src/chat/turn.ts`): plain text in the TUI or the desktop app starts `mandrill chat` (`Conversation.talkTo`), one process per turn over an IPC
+  channel. Mandrill works in the user's own folder and calls the stages below as tools; at the end of the turn code runs `work.gates` if files changed.
 - **`plan`** (`src/graph/plan.ts`): Silverback drafts a graph, `validateGraph` checks it, then
   Orangutan (against the goal) and Baboon (against the repo) review it; Silverback revises for
   up to `plan.reviewRounds` rounds. Nothing is saved as a plan until the user accepts it.

@@ -19,8 +19,8 @@ export interface UndoFile {
 export interface Turn {
   /** What the user typed. */
   prompt: string;
-  /** Null: nothing had been said before it. */
-  past: ChatState["past"];
+  /** Where the agent's past ended before it, as how many messages for other providers' models. Null: nothing had been said. */
+  past: { session: string; at?: string } | { count: number } | null;
   /** The folder with the copies. */
   before: string;
   files: UndoFile[];
@@ -28,7 +28,7 @@ export interface Turn {
 export interface ChatState {
   /** "claude", or the provider whose format the messages are in. */
   of: string;
-  past: (NonNullable<Talk["past"]> & { /** The last thing said, to go back to in Claude's session. */ at?: string }) | null;
+  past: NonNullable<Talk["past"]> | null;
   turns: Turn[];
 }
 
@@ -47,7 +47,6 @@ export function loadChat(root: string, session: string): ChatState | null {
 export function saveChat(root: string, session: string, state: ChatState): void {
   const file = fileOf(root, session);
   mkdirSync(path.dirname(file), { recursive: true });
-  // Messages of other providers' models are kept with the turns only as far as they can still be gone back to.
   writeFileSync(file, JSON.stringify({ ...state, turns: state.turns.slice(-TURNS_KEPT) }), { mode: 0o600 });
 }
 
@@ -71,6 +70,12 @@ export function undoTurn(root: string, session: string): { prompt: string; resto
     else rmSync(file, { force: true });
     restored.push(f.path);
   }
-  saveChat(root, session, { ...state, past: turn.past });
+  const { past } = turn;
+  const { past: now } = state;
+  saveChat(root, session, {
+    ...state,
+    // Without a place to go back to, the agent reads the transcript instead.
+    past: past && "session" in past && past.at ? { ...past, cut: true } : past && "count" in past && now && "messages" in now ? { messages: now.messages.slice(0, past.count) } : null,
+  });
   return { prompt: turn.prompt, restored, kept };
 }

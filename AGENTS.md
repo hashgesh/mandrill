@@ -33,7 +33,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 
 - `src/cli.ts` — commander entry and all commands. Exit codes are contractual: `0`
   ok/gate passed, `1` gate failed, `2` usage or runtime error.
-- `src/agents/` — monkey-named roles (Bonobo reads TUI messages, Howler review, Tarsier index, Silverback plan,
+- `src/agents/` — monkey-named roles (Bonobo answers `mandrill ask`, Howler review, Tarsier index, Silverback plan,
   Orangutan + Baboon plan review, Mandrill staffing, Chimp memory, Vervet commands in auto mode, Capuchin work, Macaque repair, Gibbon explore; see `roster.ts`). `sdk.ts` is the only
   code that calls the Agent SDK; `policy.ts` is the only tool-access decision. `openai.ts` (with `files.ts`, its
   file tools) runs the same agents on other providers, which `src/core/providers.ts` defines.
@@ -41,6 +41,9 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   also holds plan validation, the deterministic Troop scheduler, and git worktree/merge.
 - `src/work/direct.ts` — work without gates or commits: carrying out a skill, and any `do` in a folder without git (`paths.plain`, from `workPaths`)
   or with `--home`. There `FolderGuard` copies a file before it is changed, and state lies in the user's state folder, not in the folder.
+- `src/chat/` — the conversation with Mandrill itself (`mandrill chat`, one process per turn; its agent is `src/agents/talk.ts`). `turn.ts` runs a turn: guard, copies
+  before edits, checks at its end; `tools.ts` is the crew it can call; `store.ts` keeps what `/undo` and the next turn need, beside the session; `events.ts` is all that passes
+  between it and a screen.
 - `src/skills/` — SKILL.md files the user added (`store.ts`), the marketplaces they come from (`market.ts`), how both are fetched (`source.ts`) and carrying one out (`run.ts`); none ship with the package. `src/agents/skill.ts` is how agents read them.
 - `src/tui/` — `conversation.ts` holds a conversation without a screen (it runs the CLI itself, never a pipeline of its own); the Ink app draws it (`graph.ts` draws plans, `theme.ts` holds the colours); `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
   (zod), paths, init. Build output and `bench/results/` are gitignored.
@@ -65,7 +68,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - `network` in a project's config is dropped (`together`, `src/core/config.ts`): certificates and the proxy are the user's own.
   `src/core/network.ts` applies them to this process and to what it starts, and says which model works offline; `runQuery` asks it for every call.
 - Work without git must not call git: `WriteGuard`, `files.ts` and the CLI's `repoPaths` have their own way there, and secrets stay as guarded.
-- A setting Bonobo names is only taken from the list in `settingOf` (`src/tui/commands.ts`), and one that changes something waits for the user's yes.
+- A setting an agent names is only taken from the list in `settingOf` (`src/tui/commands.ts`), and one that changes something waits for the user's yes.
 - A marketplace may only point into itself or at https/ssh addresses, never at a folder of this computer.
 - Keys typed into `/providers` (`src/core/keys.ts`) are bound to the address they were given for, and never enter the conversation, its
   history, a log or the desktop window. Both screens go through `src/core/provider-edit.ts`.
@@ -92,8 +95,10 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - The npm package is `mandrill-cli`, the command `mandrill`. Every published build gets its own version.
   `.github/workflows/publish.yml` publishes when `main` gets a new version in `package.json`; so change it only to release.
   `desktop.yml` releases the desktop installers for the same version; installed apps update from that release.
-- Bonobo (`mandrill ask`) only picks among the intents it is offered (`intentsFor`, `src/tui/commands.ts`); code
-  checks the pick and starts the work. Merging still asks the user.
+- In a conversation Mandrill calls its crew only through `src/chat/tools.ts`, which runs the CLI's own commands. Running a plan, merging and
+  changing settings wait for the user's plain yes, asked by that code, never by the agent's word. Its edits are not asked about, so each file is copied first (`TalkGuard`).
+- `runTalk` (`src/agents/sdk.ts`) is the one call that is a conversation rather than single-use; what the user types meanwhile goes in after a tool call.
+- Bonobo (`mandrill ask`) only picks among the intents it is offered; it starts nothing.
 - Several Mandrills may work in one project. `src/core/lock.ts` says who holds what (`.mandrill/cache/locks/`): the checkout, a plan or
   change by its id, the memory. `do` finds the checkout taken and works in a worktree instead (`src/graph/apart.ts`); whatever changes files
   or HEAD in the checkout takes its lock first. A lock whose process died, or that went silent, counts for nothing.

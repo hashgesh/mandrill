@@ -1,6 +1,6 @@
 import type { EFFORT_LEVELS } from "../core/config.js";
 import type { WriteGuard } from "../work/contract.js";
-import { enforcePolicy } from "./policy.js";
+import { enforcePolicy, GATE_TOOL, RECALL_TOOL, SHELL_TOOL, SKILL_TOOL } from "./policy.js";
 import { mandrillServer, runTalk, type Talk } from "./sdk.js";
 import { READ_TOOLS, WRITE_TOOLS } from "./worker.js";
 
@@ -58,7 +58,8 @@ The user has plan mode on: look, think and propose, but change nothing. Files ca
 
 export const talkWith: TalkRunner = (req) => {
   const names = req.tools.map((t) => `mcp__mandrill__${t.name}`);
-  const policy = enforcePolicy(req.guard, { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines, crewTools: names }, []);
+  const has = (tool: string) => names.includes(tool);
+  const policy = enforcePolicy(req.guard, { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines, gateTool: has(GATE_TOOL), shellTool: has(SHELL_TOOL), recallTool: has(RECALL_TOOL), skillTool: has(SKILL_TOOL), crewTools: names }, []);
   return runTalk(
     "mandrill",
     req.prompt,

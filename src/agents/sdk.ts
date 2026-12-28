@@ -240,7 +240,7 @@ async function queryOnce(
 /** A conversation gone on with, as opposed to a single-use agent: its own past, and a user who may speak at any time. */
 export interface Talk {
   /** What to go on from: Claude Code's session, or what was said, for another provider's model. */
-  past?: { session: string } | { messages: SaidBefore };
+  past?: { session: string; /** The last thing the agent said there. */ at?: string; /** Forgets what came after `at`. */ cut?: true } | { messages: SaidBefore };
   /** Makes the past shorter instead of answering; `prompt` is not used. */
   compact?: boolean;
   /** What the user typed since it was last asked. */
@@ -248,7 +248,7 @@ export interface Talk {
   /** The agent is done with its turn: what it is told next, or null when the turn is over. */
   next: () => Promise<string | null>;
   /** Text as it is written, and each piece of it once whole. */
-  onText: (part: string) => void;
+  onText: (part: string, start?: boolean) => void;
   onSaid: (text: string) => void;
   onCall: (call: { id: string; name: string; input: Record<string, unknown> }) => void;
   onResult: (result: { id: string; text: string; isError: boolean }) => void;
@@ -301,6 +301,8 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
     return said.length ? heardNote(said) : null;
   };
 
+  const { past } = talk;
+  let session = "";
   let stop = () => controller.abort();
   const onAbort = () => stop();
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -309,27 +311,25 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
     signal?.throwIfAborted();
     let stream: AsyncIterable<SDKMessage>;
     if (ext) {
-      const { past } = talk;
       stream = externalQuery({
         prompt,
         options: { ...options, abortController: controller },
         provider: ext.provider,
         model: ext.id,
         tools: inProcessTools(options),
-        talk: { before: past && "messages" in past ? past.messages : [], compact: talk.compact, hear, next: talk.next, onMessages: (messages) => talk.onPast({ messages }) },
+        talk: { before: past && "messages" in past ? past.messages : [], compact: talk.compact, hear, next: talk.next, onText: talk.onText, onMessages: (messages) => talk.onPast({ messages }) },
       });
     } else {
       const heard = (event: "PostToolUse" | "PostToolUseFailure") => [{ hooks: [async () => {
         const additionalContext = await hear();
         return additionalContext ? { hookSpecificOutput: { hookEventName: event, additionalContext } } : {};
       }] }];
-      const { past } = talk;
       const q = query({
         prompt: input(),
         options: {
           ...options,
           ...claudePath(),
-          ...(past && "session" in past ? { resume: past.session } : {}),
+          ...(past && "session" in past ? { resume: past.session, ...(past.cut && past.at ? { resumeSessionAt: past.at } : {}) } : {}),
           hooks: { ...options.hooks, PostToolUse: heard("PostToolUse"), PostToolUseFailure: heard("PostToolUseFailure") },
           includePartialMessages: true,
           strictMcpConfig: true,
@@ -345,11 +345,14 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
     }
     for await (const m of stream) {
       if (m.type === "system") {
-        if (m.subtype === "init") talk.onPast({ session: m.session_id });
+        if (m.subtype === "init") session = m.session_id;
+        if (m.subtype === "init") talk.onPast({ session, ...(past && "at" in past ? { at: past.at } : {}) });
         else if (m.subtype === "compact_boundary") talk.onCompacted();
       } else if (m.type === "stream_event") {
+        if (m.event.type === "message_start" && !m.parent_tool_use_id) talk.onText("", true);
         if (m.event.type === "content_block_delta" && m.event.delta.type === "text_delta" && !m.parent_tool_use_id) talk.onText(m.event.delta.text);
       } else if (m.type === "assistant") {
+        if (!ext && !m.parent_tool_use_id) talk.onPast({ session, at: m.uuid });
         for (const block of m.message?.content ?? []) {
           // An error is said once, as the reason the turn failed.
           if (block.type === "text" && block.text.trim() && !m.error) talk.onSaid(block.text);

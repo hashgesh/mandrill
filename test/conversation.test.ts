@@ -1,11 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ModelSource } from "../src/agents/models.js";
 import { loadConfig } from "../src/core/config.js";
 import { workPaths, mandrillPaths } from "../src/core/paths.js";
-import { Conversation, type ConversationOptions, type ConversationState } from "../src/tui/conversation.js";
+import { loadChat, printOf, saveChat } from "../src/chat/store.js";
+import { askingIn, Conversation, type ConversationOptions, type ConversationState } from "../src/tui/conversation.js";
 import { tempRepo } from "./helpers.js";
 
 /** A stand-in for the CLI: answers each call by its first arguments, as the real one would print it. No model is called. */
@@ -15,6 +16,19 @@ function fakeCli(cases: string): string[] {
   chmodSync(file, 0o755);
   return [file];
 }
+
+/** `mandrill chat` as the real one speaks over its channel; `body` gets the turn it was given. */
+const chat = (body: string) => `
+  const tell = (event) => process.send({ type: "chat", event });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (args[0] !== "chat") process.exit(3);
+  process.on("message", async (m) => {
+    if (m.type !== "start") return;
+    const { turn } = m;
+    await (async () => { ${body} })();
+    if (process.connected) process.disconnect();
+  });
+  tell({ kind: "ready" });`;
 
 function talkTo(cases: string, over: Partial<ConversationOptions> = {}): Conversation {
   return new Conversation({
@@ -29,13 +43,14 @@ function talkTo(cases: string, over: Partial<ConversationOptions> = {}): Convers
     onProviders: () => {},
     onSettings: () => {},
     onQuit: () => {},
+    onDraft: () => {},
     ...over,
   });
 }
 
 const until = (talk: Conversation, when: (s: ConversationState) => boolean) =>
   new Promise<ConversationState>((resolve, reject) => {
-    const late = setTimeout(() => reject(new Error(`still ${JSON.stringify(talk.state)}`)), 10_000);
+    const late = setTimeout(() => reject(new Error(`still ${JSON.stringify(talk.state)}`)), 4_500);
     const check = () => {
       if (!when(talk.state)) return;
       clearTimeout(late);
@@ -48,42 +63,111 @@ const until = (talk: Conversation, when: (s: ConversationState) => boolean) =>
 const said = (s: ConversationState, kind: string) => s.entries.filter((e) => e.kind === kind).map((e) => e.text);
 
 describe("Conversation", () => {
-  it("answers plain text through Bonobo, tells its listeners, and keeps the conversation for later", async () => {
-    const talk = talkTo(`say({ intent: "answer", answer: "It is " + args.at(-1), context: "" });`);
+  it("answers through Mandrill as it is written, tells its listeners, and keeps the conversation for later", async () => {
+    const talk = talkTo(chat(`tell({ kind: "text", text: "It ", start: true }); tell({ kind: "text", text: "is" }); await sleep(100); tell({ kind: "said", text: "It is " + turn.text });`));
     talk.submit("what is this?");
-    expect(talk.state.busy?.label).toBe("reading your message");
-    expect(talk.state.crew).toEqual(["Bonobo"]);
-    const s = await until(talk, (s) => !s.busy && s.entries.length === 2);
+    expect(talk.state.crew).toEqual(["Mandrill"]);
+    await until(talk, (s) => s.writing === "It is");
+    const s = await until(talk, (s) => !s.busy);
+    expect(s.writing).toBe("");
     expect(s.entries.map((e) => [e.kind, e.text])).toEqual([["user", "what is this?"], ["answer", "It is what is this?"]]);
     const later = new Conversation({ ...talk.o, continueLast: true });
     expect(later.state.entries.slice(0, 2)).toEqual(s.entries);
     expect(later.history).toEqual(["what is this?"]);
   });
 
-  it("changes a setting said in plain words, once the user says yes", async () => {
-    const talk = talkTo(`
-      if (has("ask")) say({ intent: "settings", answer: "", context: null, command: args.at(-1).includes("bad") ? "/run x" : "/skills add a/b" });
-      else say(args.join(" "));`);
-    talk.submit("I want to add the skills of a/b");
-    await until(talk, (s) => s.planning?.stage === "setting");
-    expect(said(talk.state, "out")).toEqual([]);
-    talk.submit("no");
-    expect(talk.state.planning).toBeNull();
-    talk.submit("add them after all");
-    await until(talk, (s) => s.planning?.stage === "setting");
-    talk.submit("yes, do it");
-    const s = await until(talk, (s) => !s.busy && said(s, "out").length > 0);
-    expect(said(s, "out")).toEqual(["skill add -- a/b"]);
-    talk.submit("bad");
-    expect(said(await until(talk, (s) => !s.busy && said(s, "bad").length > 0), "bad")[0]).toMatch(/which setting/);
+  it("tells Mandrill what happened since its last turn, and whether it may change anything", async () => {
+    const talk = talkTo(chat(`tell({ kind: "said", text: JSON.stringify(turn) });`));
+    talk.submit("one");
+    await until(talk, (s) => !s.busy);
+    talk.submit("!echo from-shell");
+    await until(talk, (s) => !s.busy);
+    talk.submit("/mode");
+    talk.submit("two");
+    await until(talk, (s) => !s.busy);
+    const [first, second] = said(talk.state, "answer").map((t) => JSON.parse(t));
+    expect(first).toEqual({ text: "one", talk: "", since: "" });
+    expect(second).toMatchObject({ text: "two", planMode: true, since: "User ran: echo from-shell\nOutput: from-shell" });
+    expect(second.talk).toContain("User: one");
   });
 
-  it("does work apart from a project at once, in the home folder or where there is no repository", async () => {
-    const talk = talkTo(`say(has("ask") ? { intent: "setup", answer: "", context: null } : args.filter((a) => !a.startsWith("--conversation")).join(" "));`);
-    talk.submit("install docker");
+  it("hands on what is typed while Mandrill works, and keeps what comes too late or is a command for afterwards", async () => {
+    const talk = talkTo(chat(`
+      if (turn.text !== "start") return tell({ kind: "said", text: "then " + turn.text });
+      tell({ kind: "doing", text: "x" });
+      process.on("message", async (m) => { if (m.text !== "left") return; tell({ kind: "heard", count: 1 }); });
+      await sleep(500);`));
+    talk.submit("start");
+    await until(talk, (s) => s.busy?.label === "x");
+    for (const t of ["left", "and more", "!echo cmd", "last"]) talk.submit(t);
+    expect(talk.state.queued).toHaveLength(4);
+    const s = await until(talk, (s) => !s.busy && said(s, "answer").includes("then last"));
+    expect(s.entries.filter((e) => e.kind !== "ok").map((e) => e.text)).toEqual(["start", "left", "and more", "then and more", "echo cmd", "echo cmd", "cmd", "last", "then last"]);
+    expect(s.queued).toEqual([]);
+  });
+
+  it("puts Mandrill's question to the user, and stops its turn when asked to, but not the conversation", async () => {
+    const talk = talkTo(chat(`
+      process.on("message", (m) => { if (m.type === "answer") tell({ kind: "text", text: "you said " + m.text }); if (m.type === "interrupt") process.exit(130); });
+      tell({ kind: "ask", id: 7, question: { question: "Which?", options: ["a", "b"] } }); await sleep(60_000);`));
+    talk.submit("go");
+    await until(talk, (s) => s.question !== null);
+    expect(askingIn(talk.state)?.options).toEqual(["a", "b"]);
+    talk.submit("b");
+    await until(talk, (s) => s.writing === "you said b");
+    talk.interrupt();
+    const s = await until(talk, (s) => !s.busy);
+    expect(s.entries.map((e) => [e.kind, e.text]).slice(1)).toEqual([["ask", "Which?"], ["user", "b"], ["answer", "you said b"], ["info", expect.stringMatching(/^Stopped/)]]);
+  });
+
+  it("shows the crew at work for Mandrill, and what it changed itself", async () => {
+    const talk = talkTo(chat(`
+      tell({ kind: "todo", items: [{ text: "a", status: "now" }] });
+      tell({ kind: "crew", args: ["do", "--", "add x"] }); tell({ kind: "line", text: "Capuchin is working…" }); await sleep(150); tell({ kind: "crewDone" }); await sleep(100);
+      tell({ kind: "tool", tool: { title: "Update(a.ts)", detail: "- 1\\n+ 2", diff: true } });
+      tell({ kind: "perform", command: "/model other" }); tell({ kind: "perform", command: "/run x" });`));
+    talk.submit("go");
+    const during = await until(talk, (s) => !!s.fastDo?.steps.length);
+    expect([during.fastDo, during.graphShown, during.crew]).toMatchObject([{ task: "add x" }, true, ["Capuchin"]]);
+    const s = await until(talk, (s) => !s.busy);
+    expect([s.fastDo, s.graphShown, s.model, s.todo.length]).toEqual([null, false, "other", 1]);
+    expect(s.entries.find((e) => e.kind === "tool")).toMatchObject({ text: "Update(a.ts)", tool: { detail: "- 1\n+ 2", diff: true } });
+  });
+
+  it("takes the last message back: its edits, the conversation since, and the words into the input", async () => {
+    const drafts: string[] = [];
+    const talk = talkTo(chat(`tell({ kind: "said", text: "ok" });`), { onDraft: (t) => drafts.push(t) });
+    const { root } = talk.o.paths;
+    talk.submit("/undo");
+    expect(said(talk.state, "info").at(-1)).toMatch(/nothing to take back/);
+    for (const t of ["first", "second"]) {
+      talk.submit(t);
+      await until(talk, (s) => !s.busy);
+    }
+    const before = path.join(root, "copies");
+    mkdirSync(before);
+    writeFileSync(path.join(before, "app.ts"), "old\n");
+    writeFileSync(path.join(root, "app.ts"), "new\n");
+    writeFileSync(path.join(root, "made.ts"), "x");
+    writeFileSync(path.join(root, "mine.ts"), "changed by hand since");
+    const file = (p: string, was: boolean) => ({ path: p, was, left: printOf(path.join(root, p)) });
+    saveChat(root, talk.state.session, { of: "claude", past: { session: "s", at: "u2" }, turns: [{ prompt: "second", past: { session: "s", at: "u1" }, before, files: [file("app.ts", true), file("made.ts", false), { path: "mine.ts", was: false, left: "other" }] }] });
+    talk.submit("/undo");
+    expect([readFileSync(path.join(root, "app.ts"), "utf8"), existsSync(path.join(root, "made.ts")), existsSync(path.join(root, "mine.ts"))]).toEqual(["old\n", false, true]);
+    expect(drafts).toEqual(["second"]);
+    expect(said(talk.state, "user")).toEqual(["/undo", "first"].slice(1));
+    expect(said(talk.state, "info").at(-1)).toMatch(/app\.ts, made\.ts.*left alone: mine\.ts/);
+    expect(loadChat(root, talk.state.session)?.past).toEqual({ session: "s", at: "u1", cut: true });
+    expect(new Conversation({ ...talk.o, continueLast: true }).state.entries.some((e) => e.text === "second")).toBe(false);
+  });
+
+  it("does /setup and /do at once in the home folder or where there is no repository", async () => {
+    const cli = `say(args.filter((a) => !a.startsWith("--conversation")).join(" "));`;
+    const talk = talkTo(cli);
+    talk.submit("/setup install docker");
     expect(said(await until(talk, (s) => said(s, "answer").length > 0), "answer")).toEqual(["do --home -- install docker"]);
-    const plain = talkTo(`say(has("ask") ? { intent: "do", answer: "", context: null } : args.filter((a) => !a.startsWith("--conversation")).join(" "));`, { paths: workPaths(mkdtempSync(path.join(tmpdir(), "mandrill-plain-"))) });
-    plain.submit("set it up");
+    const plain = talkTo(cli, { paths: workPaths(mkdtempSync(path.join(tmpdir(), "mandrill-plain-"))) });
+    plain.submit("/do set it up");
     expect(said(await until(plain, (s) => said(s, "answer").length > 0), "answer")).toEqual(["do -- set it up"]);
   });
 
@@ -123,11 +207,10 @@ describe("Conversation", () => {
     const talk = talkTo(`if (has("index")) setInterval(() => {}, 1000); else { console.error("no"); process.exitCode = 2; }`);
     talk.submit("/index");
     talk.submit("/memory");
-    expect(said(talk.state, "info")).toEqual(["Busy with the last command; esc interrupts it."]);
+    expect(talk.state.queued).toEqual(["/memory"]); // it waits its turn
     talk.interrupt();
-    await until(talk, (s) => !s.busy);
+    await until(talk, (s) => !s.busy && said(s, "bad").length === 2);
     expect(said(talk.state, "bad")[0]).toMatch(/^interrupted after/);
-    talk.submit("/memory");
     await until(talk, (s) => !s.busy);
     expect(said(talk.state, "bad")[1]).toMatch(/^exited with 2 after/);
   });
@@ -198,13 +281,13 @@ describe("a change made beside other work", () => {
   it("is gone on with on its own branch, and named for the merge", async () => {
     const talk = talkTo(`
       if (args[0] === "do" && !args.includes("--questions")) { say(args.join(" ")); process.send({ type: "apart", id: "x1" }, () => process.disconnect()); }
-      else if (args[0] === "ask") say(JSON.stringify({ intent: "continue", reply: "" }));
+      else if (args[0] === "chat") { process.on("message", (m) => process.send({ type: "chat", event: { kind: "said", text: m.turn.situation } }, () => process.disconnect())); process.send({ type: "chat", event: { kind: "ready" } }); }
       else say("[]");`);
     talk.submit("/do add it");
     await until(talk, (s) => s.planning?.stage === "following");
     expect(talk.state.planning).toMatchObject({ apart: "x1" });
     expect(said(talk.state, "info").join("\n")).toContain("/merge x1");
     talk.submit("and more");
-    await until(talk, (s) => said(s, "out").some((l) => l.includes("do --on x1 --")));
+    expect(said(await until(talk, (s) => said(s, "answer").length > 0), "answer")[0]).toMatch(/branch of its own, x1: add it.*delegate with on/);
   });
 });

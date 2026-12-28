@@ -11,8 +11,12 @@ export { sessionsDir } from "../core/paths.js";
  */
 
 export interface SessionEntry {
-  kind: "user" | "step" | "out" | "ok" | "bad" | "info" | "ask" | "answer";
+  kind: "user" | "step" | "out" | "ok" | "bad" | "info" | "ask" | "answer" | "tool";
   text: string;
+  /** What one tool call of Mandrill's did; `text` is its title. */
+  tool?: { detail: string; diff?: boolean; bad?: boolean };
+  /** Part of Mandrill's own turn, so it knows of it already. */
+  own?: boolean;
   shell?: boolean;
   /** A step's command as it was run, shown with verbose on. */
   command?: string;
@@ -33,6 +37,12 @@ export const newSessionId = (now = new Date()): string => `${now.toISOString().r
 export function appendEntry(dir: string, sessionId: string, entry: SessionEntry): void {
   mkdirSync(dir, { recursive: true });
   appendFileSync(path.join(dir, `${sessionId}.jsonl`), JSON.stringify(entry) + "\n");
+}
+
+/** Writes a session anew, when some of it was taken back. */
+export function rewriteSession(dir: string, sessionId: string, entries: SessionEntry[]): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, `${sessionId}.jsonl`), entries.map((e) => JSON.stringify(e) + "\n").join(""));
 }
 
 function readJsonl<T>(file: string): T[] {

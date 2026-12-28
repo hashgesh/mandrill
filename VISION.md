@@ -132,11 +132,11 @@ ise hiç LLM kullanmaz. Güncel liste: `mandrill agents`.
 | İsim | Hayvan | Görev | LLM | Durum |
 |---|---|---|---|---|
 | **Vervet** | Vervet maymunu | Gözcü: `auto` modunda, kuralların açık bıraktığı komuta bakar; zararsızı geçirir, gerisini kullanıcıya sordurur | evet | hazır (gerçek modelle denenmedi) |
-| **Bonobo** | Bonobo | Karşılama: yazılanı okur, soruysa koddan cevaplar, işse hangi komutun işi olduğunu seçer (mod seçimi yok) | evet | hazır (`mandrill ask`, TUI) |
+| **Bonobo** | Bonobo | Tek soru: koddan cevaplar, işse hangi komutun işi olduğunu söyler | evet | hazır (`mandrill ask`) |
 | **Howler** | Uluyan maymun | Review kapısı: diff'i inceler, yapılandırılmış bulgular üretir | evet | hazır |
 | **Tarsier** | Tarsier (iri gözlü) | Kod tabanı indeksi: dosya başına kalıcı özetler | evet | hazır |
 | **Silverback** | Gümüş sırtlı goril | Planlayıcı: soru sorar, hedefi görev grafına çevirir, revize eder | evet | hazır (`mandrill plan`, `--questions`, `--revise`) |
-| **Mandrill** | Mandril | Danışman: her work düğümü için uzman ajan üretir ve atar, takılan düğüme yeni ajan önerir, iyi çalışanları projede saklar | evet | hazır (`mandrill plan`, `mandrill run`) |
+| **Mandrill** | Mandril | Baş: kullanıcıyla konuşur, işi kendi yapar ya da ekibine verir. Danışman: her work düğümü için uzman ajan üretir ve atar, takılan düğüme yeni ajan önerir, iyi çalışanları projede saklar | evet | hazır (TUI, masaüstü, `mandrill chat`; `mandrill plan`, `mandrill run`) |
 | **Chimp** | Şempanze | Proje hafızası: projenin tanımı, biten işin notu ve projenin son durumu; ajanlar okur | evet | hazır (`mandrill do`, `mandrill run`, `mandrill describe`, `mandrill memory`) |
 | **Troop** | Maymun sürüsü | Zamanlayıcı: bağımlılık, paralellik, önbellek | hayır | kısmen (`mandrill run`: bağımlılık, paralellik, devam; önbellek ve düğüm bütçesi yok) |
 | **Marmoset** | Marmoset | Bağlam derleyici: düğüme gereken bağlamı toplar | hayır | kısmen (repo haritası, `reads` dosyaları varsayılan kapalı; bağımlılık çıktıları yok) |

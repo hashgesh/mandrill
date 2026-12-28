@@ -1,14 +1,11 @@
 import { planMark, planTime, type PlanRow } from "./data.js";
-import type { Intent } from "../agents/bonobo.js";
-import type { GraphState } from "../graph/schema.js";
-import { summarize } from "../graph/troop.js";
 import { TABS, type Tab } from "./panel.js";
 import type { SessionEntry, SessionInfo } from "./session.js";
 import type { Skill } from "../skills/store.js";
 
 /**
- * What the TUI's input line means, Claude Code style. Plain text goes to Bonobo,
- * who decides what it asks for (mandrill ask); "/name args" picks a command and
+ * What the TUI's input line means, Claude Code style. Plain text goes to Mandrill,
+ * whom the user talks with (mandrill chat); "/name args" picks a command and
  * "!cmd" runs a shell command. Commands that do work run the mandrill CLI itself, so the TUI never
  * has its own copy of the pipeline.
  */
@@ -74,9 +71,12 @@ export const COMMANDS: SlashCommand[] = [
   { name: "model", args: "[model]", description: "choose the model the agents use" },
   { name: "settings", description: "every setting: the connection, checks, agents, models; for you or for this project" },
   { name: "providers", description: "add model providers and their API keys, and see whether they answer" },
-  { name: "skill", args: "[skill] [request]", description: "have Capuchin carry out a skill, such as a commit or a release" },
+  { name: "skill", args: "[skill] [request]", description: "have Mandrill carry out a skill, such as a commit or a release" },
   { name: "skills", args: "[add|install|marketplace|…]", description: "the skills there are; add those of a repository, a folder or a marketplace's plugin" },
   { name: "permissions", args: "[allow|ask|deny|mode|model]", description: "which commands agents may run without asking you" },
+  { name: "undo", description: "take back your last message: the files Mandrill edited for it, and the conversation since" },
+  { name: "compact", description: "sum up the conversation so far, to make room" },
+  { name: "mode", args: "[plan|build]", description: "plan: look and propose, change nothing; build: do the work (shift+tab)" },
   { name: "verbose", args: "[on|off]", description: "show every tool call and the commands run, or a line for each agent (ctrl+o)" },
   { name: "resume", args: "[session]", description: "go back to an earlier conversation" },
   { name: "clear", description: "start a new conversation; this one stays in /resume" },
@@ -97,7 +97,8 @@ export type Action =
   | { kind: "verbose"; on: boolean | null }
   | { kind: "skill"; name: string; request: string }
   | { kind: "providers" }
-  | { kind: "follow" | "plans" | "clear" | "help" | "quit" }
+  | { kind: "mode"; to: "build" | "plan" | null }
+  | { kind: "follow" | "plans" | "clear" | "help" | "quit" | "undo" | "compact" }
   | { kind: "error"; message: string };
 
 /** Commands for what is typed after "/": names that start with it, then names and descriptions that contain it. */
@@ -387,6 +388,16 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
       if (what !== "list" && !of.length) return { kind: "error", message: what === "mode" ? "/permissions mode takes ask, auto, allow, off or config." : what === "model" ? "/permissions model needs a model, or config; type a space after it to pick one." : `/permissions ${what} needs a command, e.g. npm run lint *` };
       return { kind: "cli", args: ["permissions", what, ...(of.length ? ["--", of.join(" ")] : [])] };
     }
+    case "mode": {
+      const to = arg.toLowerCase();
+      if (to && to !== "build" && to !== "plan") return { kind: "error", message: "/mode takes build or plan; alone it switches." };
+      return { kind: "mode", to: to ? (to as "build" | "plan") : null };
+    }
+    case "undo":
+    case "rewind":
+      return { kind: "undo" };
+    case "compact":
+      return { kind: "compact" };
     case "verbose": {
       const to = arg.toLowerCase();
       if (to && to !== "on" && to !== "off") return { kind: "error", message: "/verbose takes on or off; alone it switches." };
@@ -407,26 +418,7 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
   }
 }
 
-/** What plain text may ask for, given what is on screen: a plan is run, merged or revised only when there is one to. */
-export function intentsFor(on: { /** The folder is no git repository. */ plain?: boolean; stage?: "reviewing" | "following" | string; state?: GraphState | null; hasPlan: boolean; hasSkills?: boolean }): Intent[] {
-  if (on.plain) return ["answer", "do", ...(on.hasSkills ? (["skill"] as const) : []), "settings"];
-  const done = !!on.state && summarize(on.state).done;
-  return [
-    "answer",
-    "do",
-    "plan",
-    "review",
-    "setup",
-    "settings",
-    ...(on.hasSkills ? (["skill"] as const) : []),
-    ...(on.hasPlan && !done ? (["run"] as const) : []),
-    ...(done && on.state?.finalReview?.passed !== false ? (["merge"] as const) : []),
-    ...(on.stage === "reviewing" ? (["revise"] as const) : []),
-    ...(on.stage === "following" ? (["continue"] as const) : []),
-  ];
-}
-
-/** A command Bonobo named for a change to Mandrill itself, or null when it is not one of those. Nothing else it writes is carried out. */
+/** A command Mandrill named for a change to Mandrill itself, or null when it is not one of those. Nothing else it writes is carried out. */
 export function settingOf(command: string | null | undefined): { command: string; /** It changes nothing, so it needs no yes. */ looks: boolean; action: Action } | null {
   const line = (command ?? "").trim();
   if (/[\r\n]/.test(line) || !/^\/(?:skills|plugin|model|providers|permissions|settings|config|update)(?: |$)/.test(line)) return null;
@@ -437,15 +429,15 @@ export function settingOf(command: string | null | undefined): { command: string
 const TALK_CHARS = 6000;
 const ENTRY_CHARS = 1200;
 
-/** The end of the conversation, for Bonobo: who said what, without the agents' tool calls and what was only run. */
-export function talkOf(entries: SessionEntry[]): string {
+/** The end of the conversation, for an agent that was not part of it: who said what, without the agents' tool calls. */
+export function talkOf(entries: SessionEntry[], { chars = TALK_CHARS, each = ENTRY_CHARS } = {}): string {
   const lines: string[] = [];
-  let room = TALK_CHARS;
+  let room = chars;
   for (const e of [...entries].reverse()) {
-    if (e.kind === "ok" || e.kind === "step") continue; // what was run shows in what it said
+    if (e.kind === "ok" || e.kind === "step" || e.kind === "tool") continue; // what was run shows in what it said
     const text = e.text.split("\n").filter((l) => !/ › /.test(l)).join("\n").trim();
     if (!text) continue;
-    const line = `${e.kind === "user" ? "User" : "Mandrill"}: ${text.length > ENTRY_CHARS ? `${text.slice(0, ENTRY_CHARS)}…` : text}`;
+    const line = `${e.kind === "user" ? (e.shell ? "User ran" : "User") : e.kind === "out" ? "Output" : "Mandrill"}: ${text.length > each ? `${text.slice(0, each)}…` : text}`;
     if ((room -= line.length) < 0) break;
     lines.unshift(line);
   }

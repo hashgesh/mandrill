@@ -30,7 +30,7 @@ export const ConfigSchema = z.object({
   providers: ProvidersSchema.default({}),
   /** Certificates, proxy, and work without the internet; the user's own config only. */
   network: NetworkSchema.prefault({}),
-  /** Bonobo, who reads what is typed in the TUI: answers questions, and says which command a request is for. */
+  /** Bonobo, who answers `mandrill ask`, or says which command a request is for. */
   /** Mandrill, whom the user talks with. */
   chat: z
     .object({

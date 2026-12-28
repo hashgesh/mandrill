@@ -5,7 +5,7 @@ import { AtWork } from "./graph.js";
 const { mandrill } = window;
 
 /** What starts no agent, and so does without Claude Code. */
-const free = (t: string) => /^[!/]/.test(t.trim()) && !/^\/(?:run|plan|do|review|describe|index|skill)(?:\s|$)/.test(t.trim());
+const free = (t: string) => /^[!/]/.test(t.trim()) && !/^\/(?:run|plan|do|review|describe|index|skill|setup|compact)(?:\s|$)/.test(t.trim());
 
 /** Where the user types: a message, a /command with its menu, an @file, a !shell line. */
 export function Composer({ project, waiting, text, setText, onChanges }: { project: Project; waiting: boolean; text: string; setText: (t: string) => void; /** Shows what was just changed, when it is not shown already. */ onChanges: (() => void) | null }) {
@@ -69,7 +69,11 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
       }
       return;
     }
-    if (e.key === "Tab" && picked && !e.shiftKey) {
+    if (e.key === "Tab" && (e.shiftKey || (!picked && !text))) {
+      e.preventDefault();
+      return void mandrill.setMode(project.mode === "plan" ? "build" : "plan");
+    }
+    if (e.key === "Tab" && picked) {
       e.preventDefault();
       return setText(picked.complete);
     }
@@ -82,6 +86,8 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
 
   const hint = asking
     ? asking.options.length ? "Pick an answer, or type your own" : "Type your answer"
+    : project.busy ? "Type to steer it"
+    : project.mode === "plan" ? "Plan mode: Mandrill looks and proposes, and changes nothing"
     : stage === "reviewing" ? "Say what to change in the plan"
     : stage === "following" ? "Say what to change next"
     : "Ask a question, or say what to change or build";
@@ -107,7 +113,8 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
       )}
       <div className="box" data-shell={text.startsWith("!") || undefined}>
         <textarea ref={box} rows={1} value={text} placeholder={hint} aria-label="Message" spellCheck={false} onChange={(e) => { recall.current = null; setText(e.target.value); }} onKeyDown={onKeyDown} />
-        {project.busy ? (
+        <button className="mode" aria-pressed={project.mode === "plan"} title="Plan mode: look and propose, change nothing (shift+tab)" onClick={() => void mandrill.setMode(project.mode === "plan" ? "build" : "plan")}>Plan</button>
+        {project.busy && !text.trim() ? (
           <button className="round stop" aria-label="Stop" title="Stop (esc)" onClick={() => void mandrill.interrupt()}><svg viewBox="0 0 16 16" width="12" height="12"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor" /></svg></button>
         ) : (
           <button className="round" aria-label="Send" title="Send (enter)" disabled={!text.trim() || (waiting && !free(text))} onClick={() => send(text)}><svg viewBox="0 0 16 16" width="14" height="14" fill="none"><path d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></button>

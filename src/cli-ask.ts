@@ -50,6 +50,21 @@ const inTerminal: Asker = async (q, signal) => {
   }
 };
 
+/** One question of an agent's in the terminal; an option by its number, or the user's own words. */
+export async function askInTerminal(question: string, options: string[], signal?: AbortSignal): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  rl.on("SIGINT", () => process.kill(process.pid, "SIGINT"));
+  try {
+    console.error(`\n${plain(question)}${options.map((o, i) => `\n  ${i + 1}. ${plain(o)}`).join("")}`);
+    for (;;) {
+      const typed = (await rl.question("> ", { signal })).trim();
+      if (typed) return options[Number(typed) - 1] ?? typed;
+    }
+  } finally {
+    rl.close();
+  }
+}
+
 let asked = 0;
 const throughTui: Asker = (question, signal) =>
   new Promise((resolve, reject) => {
