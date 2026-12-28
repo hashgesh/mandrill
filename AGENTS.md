@@ -44,6 +44,8 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - `src/chat/` — the conversation with Mandrill itself (`mandrill chat`, one process per turn; its agent is `src/agents/talk.ts`). `turn.ts` runs a turn: guard, copies
   before edits, checks at its end; `tools.ts` is the crew it can call; `store.ts` keeps what `/undo` and the next turn need, beside the session; `events.ts` is all that passes
   between it and a screen.
+- `src/tui/question.ts` — how questions are answered (rows, tabs, keys), for the TUI (`questionview.tsx`) and the desktop window alike;
+  `src/tui/status.ts` — the status line: Mandrill's own, or a command's that gets Claude Code's JSON.
 - `src/skills/` — SKILL.md files the user added (`store.ts`), the marketplaces they come from (`market.ts`), how both are fetched (`source.ts`) and carrying one out (`run.ts`); none ship with the package. `src/agents/skill.ts` is how agents read them.
 - `src/tui/` — `conversation.ts` holds a conversation without a screen (it runs the CLI itself, never a pipeline of its own); the Ink app draws it (`graph.ts` draws plans, `theme.ts` holds the colours); `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
   (zod), paths, init. Build output and `bench/results/` are gitignored.
@@ -51,7 +53,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   A setting added to the schema needs its words there (a test checks).
 - `src/agents/models.ts` lists the models to pick from, of Claude and the other providers; `src/tui/select.ts` is selecting with the mouse.
 - `desktop/` — Electron app over the same `Conversation`. `src/main.ts` holds it, `src/window/` only draws what it is sent, `src/changes.ts` reads and commits changes with git; `src/shared.ts` is all
-  that passes between them. `build.mjs` puts the app and the packed CLI together in `desktop/app/`. The window's code may import from `src/tui/` only files free of Node.
+  that passes between them. `build.mjs` puts the app and the packed CLI together in `desktop/app/`. The window's code may import from `src/tui/` only files free of Node (`question.ts` is one).
 - Defaults live in the zod schema in `src/core/config.ts`; `.mandrill/config.json` is
   this repo's own snapshot, not the definition. `loadConfig` puts the user's file (`userConfigFile`) under the project's and applies the `/model` pick;
   read settings only through it. `mandrill init` writes no defaults: they would outlive a change of ours.
@@ -67,6 +69,9 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   built-in provider's key to another address (`src/core/providers.ts`).
 - `network` in a project's config is dropped (`together`, `src/core/config.ts`): certificates and the proxy are the user's own.
   `src/core/network.ts` applies them to this process and to what it starts, and says which model works offline; `runQuery` asks it for every call.
+- `statusLine` is dropped from a project's config as `network` is (`USER_ONLY`): its command runs without asking. What it prints keeps only
+  colours and links (`cleanStatus`), and a package runner is started outside the project, whose `.npmrc` must not choose what it fetches.
+- What an agent puts into a question goes through `plain`, and an option picked is only ever an answer, never a `/command` or `!line`.
 - Work without git must not call git: `WriteGuard`, `files.ts` and the CLI's `repoPaths` have their own way there, and secrets stay as guarded.
 - A setting an agent names is only taken from the list in `settingOf` (`src/tui/commands.ts`), and one that changes something waits for the user's yes.
 - A marketplace may only point into itself or at https/ssh addresses, never at a folder of this computer.

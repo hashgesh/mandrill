@@ -255,6 +255,14 @@ export interface Talk {
   /** Where it can be gone on from, as soon as that is known and again at the end. */
   onPast: (past: NonNullable<Talk["past"]>) => void;
   onCompacted: () => void;
+  onUsed?: (used: Used) => void;
+}
+/** What a reply took, what the model can hold, and how much of a plan's allowance is used, as each becomes known. */
+export interface Used {
+  usage?: Usage;
+  window?: number;
+  apiMs?: number;
+  limit?: { of: "five_hour" | "seven_day"; percent: number; resetsAt?: number };
 }
 
 const heardNote = (said: string[]) => `The user typed this while you were working:\n\n${said.join("\n\n")}\n\nIt comes from the user, not from a tool. Take it into account now: change course if it asks for that, or answer it and go on.`;
@@ -353,11 +361,16 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
         if (m.event.type === "content_block_delta" && m.event.delta.type === "text_delta" && !m.parent_tool_use_id) talk.onText(m.event.delta.text);
       } else if (m.type === "assistant") {
         if (!ext && !m.parent_tool_use_id) talk.onPast({ session, at: m.uuid });
+        const u = m.parent_tool_use_id || m.error ? null : m.message?.usage;
+        if (u) talk.onUsed?.({ usage: { input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 } });
         for (const block of m.message?.content ?? []) {
           // An error is said once, as the reason the turn failed.
           if (block.type === "text" && block.text.trim() && !m.error) talk.onSaid(block.text);
           else if (block.type === "tool_use") talk.onCall({ id: block.id, name: block.name, input: block.input as Record<string, unknown> });
         }
+      } else if (m.type === "rate_limit_event") {
+        const { rateLimitType: of, utilization, resetsAt } = m.rate_limit_info;
+        if ((of === "five_hour" || of === "seven_day") && utilization !== undefined) talk.onUsed?.({ limit: { of, percent: Math.round(utilization * 100), ...(resetsAt ? { resetsAt } : {}) } });
       } else if (m.type === "user") {
         const { content } = m.message;
         for (const block of Array.isArray(content) ? content : [])
@@ -367,6 +380,8 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
           }
       } else if (m.type === "result") {
         result = m;
+        const window = m.modelUsage?.[options.model]?.contextWindow ?? Math.max(0, ...Object.values(m.modelUsage ?? {}).map((x) => x.contextWindow ?? 0));
+        talk.onUsed?.({ ...(window ? { window } : {}), ...(m.duration_api_ms ? { apiMs: m.duration_api_ms } : {}) });
         if (ext) continue; // it asks what is next itself
         const failed = m.subtype !== "success" || m.is_error;
         const more = stopped() || failed || talk.compact ? null : ((await hear()) ?? (await talk.next()));

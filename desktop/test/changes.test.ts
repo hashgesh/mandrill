@@ -118,7 +118,7 @@ describe("notices", () => {
   it("tell of a command to allow once, of a question, and of how longer work ended", () => {
     expect(noticeFor(busy, { ...busy, permit }, false, 9000)).toEqual({ title: "Capuchin wants to run a command", body: "npm i" });
     expect(noticeFor({ ...busy, permit }, { ...busy, permit }, false, 9000)).toBeNull();
-    expect(noticeFor(busy, { ...idle, asking: { question: "Which?", options: [] } }, false, 100)?.body).toBe("Which?");
+    expect(noticeFor(busy, { ...idle, asking: { id: "q", questions: [{ question: "Which?", options: [] }] } }, false, 100)?.body).toBe("Which?");
     expect(noticeFor(busy, idle, false, 9000)?.title).toBe("Mandrill is done");
     expect(noticeFor(busy, idle, true, 9000)?.title).toBe("Mandrill stopped");
   });

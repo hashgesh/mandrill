@@ -70,7 +70,7 @@ try {
   // Talking with Mandrill: its words as they come, steering it meanwhile, its edits, its question, and taking it all back.
   replies.push(
     { text: "I look at **price.ts** first.", calls: [["Read", { file_path: "price.ts" }]], hold: true },
-    { calls: [["mcp__mandrill__todo", { items: [{ text: "raise it", status: "now" }, { text: "tell them", status: "open" }] }], ["Edit", { file_path: "price.ts", old_string: "= 1;", new_string: "= 9;" }], ["mcp__mandrill__ask_user", { question: "Round it?", options: ["yes", "no"] }]] },
+    { calls: [["mcp__mandrill__todo", { items: [{ text: "raise it", status: "now" }, { text: "tell them", status: "open" }] }], ["Edit", { file_path: "price.ts", old_string: "= 1;", new_string: "= 9;" }], ["mcp__mandrill__ask_user", { questions: [{ question: "Round it?", header: "Rounding", options: [{ label: "Yes", description: "To whole numbers" }, { label: "No" }] }, { question: "Which shops?", header: "Shops", multi_select: true, options: [{ label: "Berlin" }, { label: "Izmir" }, { label: "Lyon" }] }] }]] },
     { text: "Raised to 9." },
   );
   await say("Raise the price");
@@ -82,7 +82,20 @@ try {
   await page.locator(".todo [data-status=now]", { hasText: "raise it" }).waitFor();
   assert.equal(await page.locator(".waits").count(), 0);
   if (process.env.MANDRILL_CHAT_SHOT) await page.screenshot({ path: process.env.MANDRILL_CHAT_SHOT });
+  // Two questions on tabs: one by a click, the other with keys and a word of one's own.
+  await page.getByText("To whole numbers").waitFor();
+  await page.waitForTimeout(600);
   await page.getByRole("button", { name: "No", exact: true }).click();
+  await page.getByRole("button", { name: "Berlin" }).waitFor();
+  for (const key of ["1", "3", "4"]) await page.keyboard.press(key);
+  await page.keyboard.type("Ankara 2");
+  if (process.env.MANDRILL_ASK_SHOT) await page.screenshot({ path: process.env.MANDRILL_ASK_SHOT });
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.getByText("Review your answers").waitFor();
+  await page.keyboard.press("Enter");
+  await page.getByText("→ Berlin, Lyon, Ankara 2").waitFor();
+  await page.locator(".status", { hasText: "⎇ main" }).waitFor();
   await page.getByText("Raised to 9.").waitFor();
   await page.getByRole("button", { name: "Stop" }).waitFor({ state: "detached" });
   assert.match(readFileSync(path.join(repo, "price.ts"), "utf8"), /= 9;/);
@@ -114,7 +127,7 @@ try {
     const node = (s) => ({ status: s, reason: null, runRecord: null, commit: null, costUsd: 0, startedAt: null, finishedAt: null });
     const nodes = ["store", "page"].map((id, i) => ({ id, kind: "work", goal: id, dependsOn: i ? ["store"] : [], writes: [], reads: [], gates: { commands: null, review: null } }));
     send("project", {
-      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", todo: [], queued: [], mode: "build", model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
+      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", status: { lines: [], own: true, padding: 0 }, todo: [], queued: [], mode: "build", model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
       graph: { graph: { version: 1, id: "add-cart", goal: "Add a cart", summary: "", createdAt: "", model: "m", costUsd: 0, expansions: [], nodes }, state: { nodes: { store: node(status), page: node("pending") } }, steps: false, workers: {} },
     });
   }, [status, phase]);

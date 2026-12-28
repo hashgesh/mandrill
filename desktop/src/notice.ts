@@ -16,7 +16,7 @@ export function noticeFor(before: Seen | null, after: Seen, failed: boolean, now
   const { permit, asking, busy } = after;
   if (permit && permit.id !== before?.permit?.id) return { title: `${permit.question.agent} wants to run a command`, body: permit.question.command.split("\n")[0]! };
   if (!before?.busy || busy) return null;
-  if (asking) return { title: "Mandrill has a question", body: asking.question };
+  if (asking) return { title: "Mandrill has a question", body: asking.questions[0]!.question };
   if (now - before.busy.since < SHORT_MS) return null;
   return failed ? { title: "Mandrill stopped", body: "It did not finish; the conversation says why." } : { title: "Mandrill is done", body: "The result is in the conversation." };
 }

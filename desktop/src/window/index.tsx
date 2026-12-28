@@ -8,8 +8,10 @@ import { Composer, Permit } from "./composer.js";
 import { ago, took } from "./format.js";
 import { AtWork, PlanView } from "./graph.js";
 import { Providers } from "./providers.js";
+import { Question } from "./question.js";
 import { SettingsWindow } from "./settings.js";
 import { Mascot } from "./mascot.js";
+import { Status } from "./status.js";
 import { Todo, Transcript, Writing } from "./talk.js";
 
 declare global {
@@ -365,7 +367,8 @@ function App() {
             </div>
           )}
           {project.todo.length > 0 && !project.permit && <Todo items={project.todo} />}
-          {project.permit ? <Permit key={project.permit.since} permit={project.permit} /> : <Composer project={project} waiting={waiting} text={text} setText={setText} onChanges={changed > 0 && !changes ? () => setChanges({ plan: null }) : null} />}
+          {project.permit ? <Permit key={project.permit.since} permit={project.permit} /> : project.asking ? <Question key={project.asking.id} asked={project.asking} working={project.busy !== null} /> : <Composer project={project} waiting={waiting} text={text} setText={setText} onChanges={changed > 0 && !changes ? () => setChanges({ plan: null }) : null} />}
+          {!project.permit && !project.asking && <Status status={project.status} />}
         </div>
       </main>
       {showPlan && <PlanView project={project} waiting={waiting} now={now} onRun={(id) => void mandrill.submit(`/run ${id}`)} onChanges={(plan) => setChanges({ plan })} onMerge={(id) => void mandrill.submit(`/merge ${id}`)} onClose={() => void mandrill.showGraph(false)} />}

@@ -1,3 +1,4 @@
+import type { Asked } from "../src/tui/commands.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -82,7 +83,7 @@ function setup(over: Json = {}, model = "fake/m") {
   const typed: string[] = [];
   const cli = vi.fn(async (_args: string[]): Promise<{ code: number | null; stdout: string; said: string }> => ({ code: 0, stdout: "crew report", said: "" }));
   const config = ConfigSchema.parse({ model, ...over });
-  const turn = (asked: string | Partial<TurnAsked>, o: { signal?: AbortSignal; ask?: (q: { question: string }) => Promise<string>; onTell?: (e: ChatEvent) => void } = {}) =>
+  const turn = (asked: string | Partial<TurnAsked>, o: { signal?: AbortSignal; ask?: (a: Asked) => Promise<string[]>; onTell?: (e: ChatEvent) => void } = {}) =>
     runTurn(
       paths, config,
       {
@@ -260,7 +261,7 @@ describe("the crew, called by Mandrill", () => {
     const asked: string[] = [];
     const tools = crewTools({
       cli: async (args) => (ran.push(args.join(" ")), { code: 0, stdout: args[0] === "plan" && args.includes("--json") ? JSON.stringify(graph) : "report", said: "" }),
-      ask: answer === null ? null : async (q) => (asked.push(q.question), answer),
+      ask: answer === null ? null : async (a) => (asked.push(...a.questions.map((q) => q.question)), a.questions.map(() => answer)),
       tell: () => {}, dirty: () => true, plain: false, planMode: false, ...over,
     });
     const use = async (name: string, input: Json) => {
@@ -303,5 +304,26 @@ describe("the crew, called by Mandrill", () => {
     await c.use("setting", { command: "/run x" });
     expect(c.ran).toEqual(["do --allow-dirty -- t", "do --worktree -- t", "do --home -- t"]);
     expect(crew("yes", { plain: true }).tools.map((t) => t.name)).toEqual(["ask_user", "todo", "setting"]);
+  });
+
+  it("puts several questions to the user at once, with nothing hidden in them, and says what was left open", async () => {
+    let asked: Asked | undefined;
+    const c = crew("yes", { ask: async (a: Asked) => ((asked = a), ["redis, disk", "-"]) });
+    const said = await c.use("ask_user", { questions: [{ question: "Which \u202estores?", header: "The stores we use", options: [{ label: "redis", description: "fast" }, { label: "disk" }], multi_select: true }, { question: "Why?", multi_select: true }] });
+    expect(asked).toMatchObject({ questions: [{ question: "Which \ufffdstores?", header: "The stores we us", options: ["redis", "disk"], details: ["fast", ""], multi: true }, { question: "Why?", options: [] }], aside: { label: "Chat about this" } });
+    expect(asked!.questions[1]!.multi).toBeUndefined(); // nothing to tick
+    expect(said).toMatch(/stores\?\n→ redis, disk\nWhy\?\n→ \(not answered/);
+  });
+});
+
+describe("what the conversation has used", () => {
+  it("is told as it goes, and kept for the next turn", async () => {
+    const t = setup();
+    script = [calls(["Read", { file_path: "app.ts" }]), calls(["Write", { file_path: "app.ts", content: "a\nb\n" }]), says("done"), says("more")];
+    await t.turn("go");
+    expect(t.of("meter").at(-1)!.meter).toMatchObject({ session: null, usage: { input: 5, output: 2 }, added: 2, removed: 0 });
+    expect(loadChat(t.root, "s")!.meter).toMatchObject({ added: 2 });
+    await t.turn("again");
+    expect(t.of("meter").at(-1)!.meter).toMatchObject({ added: 2 });
   });
 });

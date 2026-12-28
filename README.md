@@ -60,7 +60,20 @@ reads, changes files in your folder and runs commands, much as Claude Code and O
   has grown long, `!command` runs one of yours and lets Mandrill see its output, `/clear` starts anew, `/resume` goes back to an earlier one.
 - It has a crew and calls on it when the work is worth it, or when you say so: a plan from Silverback, a single checked change from Capuchin,
   a review from Howler. Running a plan, merging a branch and changing Mandrill's settings always wait for your yes.
+- When something is open it asks, as Claude Code does: numbered answers with what each means, a row for an answer of your own, several
+  questions on tabs with a look over them before they are sent. A number, `↑↓` and `enter`, or just typing answers; `space` ticks where
+  several may be picked; `esc` stops. Silverback's questions before a plan and every yes or no look the same.
 - `chat.model` and `chat.effort` in the settings are its own.
+
+### Status line
+
+The line under the input shows the model, the branch, how full the context is, what the conversation cost and the lines it changed.
+A command of yours can print it instead: it gets the JSON that Claude Code gives its `statusLine` command, so what is made for that works here.
+
+- `/statusline ccstatusline` uses [ccstatusline](https://github.com/sirmalloc/ccstatusline); run `npx -y ccstatusline@latest` in a terminal to choose what it shows.
+- `/statusline claude` takes the one set in Claude Code, `/statusline <command>` any other; `/statusline default`, `off` and `on` do as they say.
+- `statusLine.padding` and `statusLine.refreshInterval` in the settings are as in Claude Code. A project can never set any of this: the command runs without asking.
+- The desktop app shows the same line, in its colours. What a command cannot know stays empty, such as how much another provider's model can hold.
 
 ### Settings
 

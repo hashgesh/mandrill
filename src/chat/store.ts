@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import type { Talk } from "../agents/sdk.js";
 import { sessionsDir } from "../core/paths.js";
+import type { Meter } from "./events.js";
 
 /**
  * What a conversation is gone on from, beside its transcript in the user's state folder: the agent's own past, and for
@@ -30,6 +31,7 @@ export interface ChatState {
   of: string;
   past: NonNullable<Talk["past"]> | null;
   turns: Turn[];
+  meter?: Meter;
 }
 
 const TURNS_KEPT = 20;

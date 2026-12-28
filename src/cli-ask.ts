@@ -1,4 +1,7 @@
 import { createInterface } from "node:readline/promises";
+import { NOT_ANSWERED } from "./tui/question.js";
+import type { Asked } from "./tui/commands.js";
+import { plain } from "./work/plain.js";
 import type { Asker, PermissionAnswer, PermissionQuestion } from "./work/shell.js";
 
 /** How a command an agent wants to run is put to the user: in the terminal, or through the TUI that started this process. */
@@ -50,16 +53,29 @@ const inTerminal: Asker = async (q, signal) => {
   }
 };
 
-/** One question of an agent's in the terminal; an option by its number, or the user's own words. */
-export async function askInTerminal(question: string, options: string[], signal?: AbortSignal): Promise<string> {
+/** What was typed for a question: options by their numbers, or the user's own words. Null = nothing. */
+export function readPick(typed: string, options: string[], multi: boolean): string | null {
+  const t = typed.trim();
+  const numbers = t.split(/[\s,]+/).map(Number);
+  const picked = numbers.map((n) => options[n - 1]);
+  return picked.length && picked.every((o) => o !== undefined) && (multi || picked.length === 1) ? [...new Set(picked)].join(", ") : t || null;
+}
+
+/** Questions in the terminal, one after the other. */
+export async function askInTerminal(a: Asked, signal?: AbortSignal): Promise<string[]> {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   rl.on("SIGINT", () => process.kill(process.pid, "SIGINT"));
+  const answers: string[] = [];
   try {
-    console.error(`\n${plain(question)}${options.map((o, i) => `\n  ${i + 1}. ${plain(o)}`).join("")}`);
-    for (;;) {
-      const typed = (await rl.question("> ", { signal })).trim();
-      if (typed) return options[Number(typed) - 1] ?? typed;
+    for (const q of a.questions) {
+      const rows = q.options.map((o, i) => `\n  ${i + 1}. ${plain(o)}${q.details?.[i] ? `\n     ${plain(q.details[i]!)}` : ""}`);
+      console.error(`\n${plain(q.question)}${rows.join("")}\n(${q.multi ? "numbers with commas between, or" : rows.length ? "a number, or" : "in"} your own words; ${NOT_ANSWERED} leaves it open)`);
+      for (let picked: string | null = null; picked === null; ) {
+        picked = readPick(await rl.question("> ", { signal }), q.options, !!q.multi);
+        if (picked) answers.push(picked);
+      }
     }
+    return answers;
   } finally {
     rl.close();
   }
@@ -83,9 +99,6 @@ const throughTui: Asker = (question, signal) =>
     signal?.addEventListener("abort", onAbort, { once: true });
     process.send!({ type: "permission", id, question: { ...question, command: plain(question.command), why: question.why && plain(question.why) } } satisfies PermissionMessage);
   });
-
-/** Text an agent wrote, without what would move the cursor or hide part of it from the user. */
-export const plain = (text: string): string => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "�").replaceAll("\t", " ");
 
 /** Null when nobody can be asked: a pipe, CI. */
 export function asker(): Asker | null {

@@ -2,7 +2,9 @@ import { z } from "zod";
 import { tool } from "../agents/sdk.js";
 import { renderPlanMarkdown } from "../graph/render.js";
 import type { Graph } from "../graph/schema.js";
-import { settingOf, type AskedQuestion } from "../tui/commands.js";
+import { plain } from "../work/plain.js";
+import { NOT_ANSWERED } from "../tui/question.js";
+import { settingOf, type Asked } from "../tui/commands.js";
 import type { ChatEvent } from "./events.js";
 
 /**
@@ -13,8 +15,8 @@ import type { ChatEvent } from "./events.js";
 export interface CrewDeps {
   /** Runs a command of the CLI. */
   cli: (args: string[]) => Promise<{ code: number | null; stdout: string; said: string }>;
-  /** Puts a question to the user; null when nobody can be asked. */
-  ask: ((q: AskedQuestion) => Promise<string>) | null;
+  /** Puts questions to the user, one answer for each; null when nobody can be asked. */
+  ask: ((a: Asked) => Promise<string[]>) | null;
   tell: (e: ChatEvent) => void;
   /** Uncommitted changes in the checkout. */
   dirty: () => boolean;
@@ -25,6 +27,7 @@ export interface CrewDeps {
 /** Only a plain yes: "yes, but smaller" is something to say to the agent, not a go-ahead. */
 const yes = (answer: string, option: string) => answer === option || /^\s*(y|yes|e|evet|ok|tamam)[\s.!]*$/i.test(answer);
 const no = (answer: string) => /^\s*(n|no|h|hay[ıi]r)[\s.!]*$/i.test(answer);
+const TALK_FIRST = "(The user wants to talk about this before answering. Ask them, in your answer and in plain words, what they want to clear up, and end your turn there.)";
 const MAX_OUT = 20_000;
 const cut = (s: string) => (s.length > MAX_OUT ? `…${s.slice(-MAX_OUT)}` : s);
 
@@ -38,6 +41,7 @@ const SETTINGS = `/skills add <owner/repo, git address or folder>: the skills of
 /providers: the screen where providers and API keys are entered; never put a key into a command
 /permissions allow|ask|deny|remove <a command, or its start and " *"> · /permissions mode ask|auto|allow|off|config · /permissions model <model>
 /settings: the screen with every setting, such as certificate, proxy, working offline, checks, models
+/statusline ccstatusline|claude|default|off|<a command>: the line under the input, drawn by a command as in Claude Code; "claude" takes over the one set there
 /update: the latest version of Mandrill`;
 
 export function crewTools(d: CrewDeps) {
@@ -48,11 +52,44 @@ export function crewTools(d: CrewDeps) {
     return report(await d.cli(["run", "--yes", ...args, id]));
   };
 
+  /** One question of this code's own. */
+  const put = async (question: string, options: string[], own?: string) => (await d.ask!({ questions: [{ question, options }], ...(own ? { own } : {}) }))[0] ?? NOT_ANSWERED;
+
   const ask = tool(
     "ask_user",
-    "Asks the user one question and returns the answer. For what only they can decide and what matters; give the likely answers as options, the one you would take first.",
-    { question: z.string(), options: z.array(z.string()).max(5).optional().describe("Answers to pick from; they can always type their own") },
-    async ({ question, options }) => (d.ask ? said(await d.ask({ question, options: options ?? [] })) : said("Nobody can be asked now. Decide yourself and say what you decided, or stop and put the question into your answer.", true)),
+    "Asks the user and returns the answers. For what only they can decide and what matters. Put questions that are open at the same time into one call. Give each its likely answers as options, the one you would take first with \"(Recommended)\" at the end of its label; the user can always type an answer of their own, so offer no \"other\".",
+    {
+      questions: z
+        .array(
+          z.object({
+            question: z.string().describe("The whole question, ending with a question mark"),
+            header: z.string().optional().describe("Its name in at most 12 letters, e.g. \"Storage\""),
+            options: z
+              .array(z.object({ label: z.string().describe("The answer, in 1 to 5 words"), description: z.string().optional().describe("What it means or leads to, in one sentence") }))
+              .max(5)
+              .optional()
+              .describe("2 to 4 answers; none when it must be written freely"),
+            multi_select: z.boolean().optional().describe("Several may be picked, as when they do not exclude each other"),
+          }),
+        )
+        .min(1)
+        .max(4),
+    },
+    async ({ questions }) => {
+      if (!d.ask) return said("Nobody can be asked now. Decide yourself and say what you decided, or stop and put the question into your answer.", true);
+      const answers = await d.ask({
+        questions: questions.map((q) => ({
+          question: plain(q.question),
+          options: (q.options ?? []).map((o) => plain(o.label)),
+          details: (q.options ?? []).map((o) => plain(o.description ?? "")),
+          ...(q.header?.trim() ? { header: plain(q.header.trim()).slice(0, 16) } : {}),
+          ...(q.multi_select && q.options?.length ? { multi: true } : {}),
+        })),
+        aside: { label: "Chat about this", answer: TALK_FIRST },
+      });
+      const word = (a: string | undefined) => (!a || a === NOT_ANSWERED ? "(not answered: decide yourself, and say what you decided)" : a);
+      return said(questions.length === 1 ? word(answers[0]) : questions.map((q, i) => `${q.question}\n→ ${word(answers[i])}`).join("\n"));
+    },
   );
   const todo = tool(
     "todo",
@@ -72,8 +109,8 @@ export function crewTools(d: CrewDeps) {
       if (!s) return said("That is none of the commands above.", true);
       if (!s.looks) {
         if (!d.ask) return said("Nobody can be asked now, so nothing was changed.", true);
-        const answer = await d.ask({ question: `Run ${s.command}?`, options: ["yes, do it", "no"] });
-        if (!yes(answer, "yes, do it")) return said(`Not changed. The user said: ${answer}`);
+        const answer = await put(`Run ${s.command}?`, ["Yes, do it", "No"]);
+        if (!yes(answer, "Yes, do it")) return said(`Not changed. The user said: ${answer}`);
       }
       if (s.action.kind === "cli") return report(await d.cli(s.action.args));
       d.tell({ kind: "perform", command: s.command });
@@ -101,10 +138,10 @@ export function crewTools(d: CrewDeps) {
       d.tell({ kind: "said", text: renderPlanMarkdown(graph) });
       const verdict = !graph.review ? "" : graph.review.approved ? "Orangutan and Baboon approved it. " : "Orangutan and Baboon still had objections; they are under Plan review. ";
       if (!d.ask) return said(`The plan stays a draft, ${graph.id}, as nobody can be asked now.\n\n${cut(renderPlanMarkdown(graph))}`);
-      const answer = await d.ask({ question: `${verdict}Run this plan?`, options: ["yes, run it", "keep it for later", "no"] });
+      const answer = await put(`${verdict}Run this plan?`, ["Yes, run it", "Keep it for later", "No"], "Say what to change in the plan");
       if (no(answer)) return said(`The user does not want this plan. It stays a draft, ${graph.id}.`);
-      const go = yes(answer, "yes, run it");
-      if (!go && answer !== "keep it for later") return said(`Not run yet. About this plan (draft ${graph.id}) the user says: ${answer}\nTo change the plan, call plan again with revise: "${graph.id}".`);
+      const go = yes(answer, "Yes, run it");
+      if (!go && answer !== "Keep it for later") return said(`Not run yet. About this plan (draft ${graph.id}) the user says: ${answer}\nTo change the plan, call plan again with revise: "${graph.id}".`);
       const kept = await d.cli(["plan", "--save", graph.id]);
       if (kept.code !== 0) return report(kept);
       d.tell({ kind: "plan", id: graph.id });
@@ -132,8 +169,8 @@ export function crewTools(d: CrewDeps) {
       { plan: z.string().describe("Its id"), without_uncommitted: z.boolean().optional().describe("Run although there are uncommitted changes, which the parts will not see") },
       async ({ plan: id, without_uncommitted }) => {
         if (!d.ask) return said("Nobody can be asked now, so nothing was run.", true);
-        const answer = await d.ask({ question: `Run plan ${id}${without_uncommitted ? ", without the uncommitted changes" : ""}?`, options: ["yes, run it", "no"] });
-        return yes(answer, "yes, run it") ? run(id, without_uncommitted ? ["--allow-dirty"] : []) : said(`Not run. The user said: ${answer}`);
+        const answer = await put(`Run plan ${id}${without_uncommitted ? ", without the uncommitted changes" : ""}?`, ["Yes, run it", "No"]);
+        return yes(answer, "Yes, run it") ? run(id, without_uncommitted ? ["--allow-dirty"] : []) : said(`Not run. The user said: ${answer}`);
       },
     ),
     tool(
@@ -153,8 +190,8 @@ export function crewTools(d: CrewDeps) {
       { id: z.string().describe("The plan's or change's id, without mandrill/") },
       async ({ id }) => {
         if (!d.ask) return said("Nobody can be asked now, so nothing was merged.", true);
-        const answer = await d.ask({ question: `Merge mandrill/${id} into the branch checked out?`, options: ["yes, merge it", "no, keep the branch for now"] });
-        return yes(answer, "yes, merge it") ? report(await d.cli(["merge", id])) : said(`Not merged. The user said: ${answer}`);
+        const answer = await put(`Merge mandrill/${id} into the branch checked out?`, ["Yes, merge it", "No, keep the branch for now"]);
+        return yes(answer, "Yes, merge it") ? report(await d.cli(["merge", id])) : said(`Not merged. The user said: ${answer}`);
       },
     ),
   ];

@@ -10,7 +10,7 @@ import { openLines, searchHistory, View, type ViewProps } from "../src/tui/app.j
 import { activeAgents, agentsIn, shortPhase } from "../src/tui/agents.js";
 import { parsePhase, planFacts, stepLabel } from "../src/tui/conversation.js";
 import { menuItems as realMenu, picksModel } from "../src/tui/commands.js";
-import { answerMenu, argHint, atToken, ghostFor, menuItems as menuFor, parseInput, settingOf, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
+import { argHint, atToken, ghostFor, menuItems as menuFor, parseInput, settingOf, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
 import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
 import { at as textAt, edit, EMPTY, insert, verticalMove } from "../src/tui/editor.js";
 import { headerRows } from "../src/tui/banner.js";
@@ -403,16 +403,6 @@ describe("planning and history helpers", () => {
     );
   });
 
-  it("offers the asked question's options until something is typed", () => {
-    const q = { question: "Which store?", options: ["redis", "in memory"] };
-    expect(answerMenu(q, "").map((m) => [m.label, m.submit])).toEqual([
-      ["redis", "redis"],
-      ["in memory", "in memory"],
-    ]);
-    expect(answerMenu(q, "postgres")).toEqual([]);
-    expect(answerMenu(undefined, "")).toEqual([]);
-  });
-
   it("searches history newest first, each entry once, case-insensitively", () => {
     expect(searchHistory(["/plans", "add rate limit", "/run", "Add rate limit", "add rate limit"], "RATE")).toEqual(["add rate limit", "Add rate limit"]);
     expect(searchHistory(["a", "b"], "")).toEqual(["b", "a"]);
@@ -711,26 +701,8 @@ describe("View", () => {
     const mention = draw(props({ width: 120, editor: textAt("look at @comm"), files: ["src/tui/commands.ts"], history: ["look at @commands later"] }));
     expect(mention).toContain("@src/tui/commands.ts"); // the file menu, and no greyed guess beside it
     expect(mention).not.toContain("later");
-    const answering = { stage: "answering" as const, for: "do" as const, goal: "g", questions: [{ question: "Which store?", options: ["redis", "in memory"] }, { question: "TTL?", options: [] }], answers: [], round: 1 };
-    const out = draw(props({ width: 180, planning: answering }));
-    expect(out).toContain("1/2 · answering Silverback's questions");
-    expect(out).toContain("pick an answer below");
-    expect(out).toContain("redis"); // the options, under the input
-    expect(out).toContain("in memory");
-    expect(draw(props({ width: 180, planning: { ...answering, answers: ["redis"] } }))).toContain("type your answer, or - to let it decide");
     expect(draw(props({ width: 180, planning: { stage: "following", task: "t" } }))).toContain("type changes to go on with this change");
     expect(draw(props({ width: 180, planning: { stage: "reviewing", planId: graph.id } }))).toContain("the plan is ready: say what to change, /run executes it");
-    const confirming = draw(props({ width: 180, planning: { stage: "confirming", goal: "g" } }));
-    expect(confirming).toContain("the brief: plan it?");
-    expect(confirming).toContain("yes, plan it");
-    const approving = draw(props({ width: 180, planning: { stage: "approving", draftId: "add-rate-limit" } }));
-    expect(approving).toContain("the plan is reviewed: write it?");
-    expect(approving).toContain("yes, write it");
-    expect(approving).toContain("no, keep it as a draft");
-    const merging = draw(props({ width: 180, planning: { stage: "merging", planId: graph.id, into: "main" } }));
-    expect(merging).toContain("the plan is done: merge it?");
-    expect(merging).toContain("yes, merge it into main"); // the answers, under the input
-    expect(merging).toContain("no, keep the branch for now");
   });
 
   it("shows a ctrl+r search in place of the prompt", () => {

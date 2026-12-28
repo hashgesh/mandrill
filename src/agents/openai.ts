@@ -457,7 +457,8 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
           yield result("success");
           return;
         }
-        if (reply.text.trim()) yield { type: "assistant", message: { content: [{ type: "text", text: reply.text }] } } as unknown as SDKMessage;
+        const took = { input_tokens: t.input, output_tokens: t.output, cache_read_input_tokens: t.cacheRead };
+        if (reply.text.trim() || t.input) yield { type: "assistant", message: { content: reply.text.trim() ? [{ type: "text", text: reply.text }] : [], ...(t.input ? { usage: took } : {}) } } as unknown as SDKMessage;
         const left = [...reply.calls];
         try {
           for (const call of reply.calls) {

@@ -122,6 +122,8 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    oradan commit'lenir (`desktop/src/changes.ts`), biten plan düğmeyle birleştirilir, pencere arkadayken bildirim gelir
    (2026-12-27; sistem bildirimi gerçek bir masaüstünde denenmedi). Windows kurucusunu `desktop.yml` gerçek bir Windows'ta
    kurup güncelleyip kaldırarak dener (`desktop/installer-test.ps1`; 2026-12-28'de geçti, 0.4.0'ın üstüne kurulum dahil). *Sıradaki:* macOS kurulumunu denemek.
+-1. **Sorular ve status line (2026-12-28): yazıldı, yayınlanmadı.** Sorular Claude Code'daki gibi: numaralı seçenekler, açıklamaları, serbest cevap satırı,
+   çoklu seçim, sekmeler (`src/tui/question.ts`). Status line `ccstatusline` ile canlı denendi (`src/tui/status.ts`). Yeni sürüm yalnız kullanıcı "yeni yayın" deyince.
 0. **Mandrill ile sohbet (2026-12-28): yazıldı, gerçek modelle denenmedi.** Düz yazı artık bir yönlendiriciye değil, konuşmanın tamamını bilen
    Mandrill'e gider (`src/chat/`, `src/agents/talk.ts`): okur, dosya değiştirir, komut çalıştırır, ekibini (plan, tek iş, inceleme) araç olarak çağırır.
    Çalışırken yazılan bir sonraki araç çağrısından sonra ona ulaşır; esc durdurur, `/undo` son mesajı ve dosya değişikliklerini geri alır, shift+tab plan

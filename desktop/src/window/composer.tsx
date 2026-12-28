@@ -14,7 +14,7 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
   const [at, setAt] = useState(0);
   const recall = useRef<{ all: string[]; at: number; draft: string } | null>(null);
   const items = menu.for === text ? menu.items : [];
-  const { asking, stage, models } = project;
+  const { stage, models } = project;
 
   useLayoutEffect(() => {
     const el = box.current!;
@@ -84,9 +84,7 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
     }
   };
 
-  const hint = asking
-    ? asking.options.length ? "Pick an answer, or type your own" : "Type your answer"
-    : project.busy ? "Type to steer it"
+  const hint = project.busy ? "Type to steer it"
     : project.mode === "plan" ? "Plan mode: Mandrill looks and proposes, and changes nothing"
     : stage === "reviewing" ? "Say what to change in the plan"
     : stage === "following" ? "Say what to change next"
@@ -103,12 +101,7 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
           ))}
         </ul>
       )}
-      {asking && !text && asking.options.length > 0 && (
-        <div className="options">
-          {asking.options.map((o, i) => <button key={o} className={i ? "" : "primary"} onClick={() => send(o)}>{o[0]!.toUpperCase() + o.slice(1)}</button>)}
-        </div>
-      )}
-      {!asking && !text && stage === "following" && !project.apart && !project.busy && onChanges && (
+      {!text && stage === "following" && !project.apart && !project.busy && onChanges && (
         <div className="options"><button onClick={onChanges}>See the changes</button></div>
       )}
       <div className="box" data-shell={text.startsWith("!") || undefined}>

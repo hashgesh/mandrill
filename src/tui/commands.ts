@@ -10,16 +10,24 @@ import type { Skill } from "../skills/store.js";
  * has its own copy of the pipeline.
  */
 
-/** A question Silverback asks before planning or a fast-do change, with the answers it expects. */
+/** A question to the user, with the answers expected; one of their own can always be typed. */
 export interface AskedQuestion {
   question: string;
   options: string[];
+  /** What each option means, in the same order. */
+  details?: string[];
+  /** Its name in a few letters, for its tab. */
+  header?: string;
+  /** Several options may be picked. */
+  multi?: boolean;
 }
-
-/** The answers to pick for the question being asked, shown while nothing is typed yet. */
-export function answerMenu(question: AskedQuestion | undefined, text: string): MenuItem[] {
-  if (!question || text) return [];
-  return question.options.map((o, i) => ({ key: `${i}`, label: o, detail: "", complete: o, submit: o }));
+/** Questions put to the user at once; src/tui/question.ts is how they are answered. */
+export interface Asked {
+  questions: AskedQuestion[];
+  /** What the row for an answer of one's own says while it is empty. */
+  own?: string;
+  /** A last row that answers whatever is still open so, such as to talk about it first. */
+  aside?: { label: string; answer: string };
 }
 
 /** The task with the interview folded in, so every agent after it sees the answers. */
@@ -74,6 +82,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "skill", args: "[skill] [request]", description: "have Mandrill carry out a skill, such as a commit or a release" },
   { name: "skills", args: "[add|install|marketplace|…]", description: "the skills there are; add those of a repository, a folder or a marketplace's plugin" },
   { name: "permissions", args: "[allow|ask|deny|mode|model]", description: "which commands agents may run without asking you" },
+  { name: "statusline", args: "[ccstatusline|claude|<command>|…]", description: "the line under the input: Mandrill's own, or what a command prints, as in Claude Code" },
   { name: "undo", description: "take back your last message: the files Mandrill edited for it, and the conversation since" },
   { name: "compact", description: "sum up the conversation so far, to make room" },
   { name: "mode", args: "[plan|build]", description: "plan: look and propose, change nothing; build: do the work (shift+tab)" },
@@ -97,6 +106,8 @@ export type Action =
   | { kind: "verbose"; on: boolean | null }
   | { kind: "skill"; name: string; request: string }
   | { kind: "providers" }
+  /** null: say what it is. */
+  | { kind: "statusline"; command: string | null }
   | { kind: "mode"; to: "build" | "plan" | null }
   | { kind: "follow" | "plans" | "clear" | "help" | "quit" | "undo" | "compact" }
   | { kind: "error"; message: string };
@@ -203,6 +214,12 @@ const PARTS: Record<string, { word: string; detail: string; more: boolean }[]> =
     { word: "deny", detail: "never run it", more: true },
     { word: "remove", detail: "take back one of your rules", more: true },
   ],
+  statusline: [
+    { word: "ccstatusline", detail: "drawn by ccstatusline (fetched with npx)", more: false },
+    { word: "claude", detail: "the same as in Claude Code, from its settings", more: false },
+    { word: "default", detail: "Mandrill's own line", more: false },
+    { word: "off", detail: "none", more: false },
+  ],
 };
 
 /** Whether a plugin is being picked, for which the marketplaces are read. */
@@ -254,7 +271,7 @@ export function menuItems(text: string, ctx: MenuContext, now = Date.now()): Men
       .sort((a, b) => Number(!a.id.toLowerCase().startsWith(q)) - Number(!b.id.toLowerCase().startsWith(q)))
       .map((p) => ({ key: p.id, label: `${p.installed ? "✓" : " "} ${p.id}`, detail: p.description, complete: `${command}${p.id}`, submit: `${command}${p.id}` }));
   }
-  const parts = /^\/(skills|plugin|permissions) (.*)$/i.exec(text);
+  const parts = /^\/(skills|plugin|permissions|statusline) (.*)$/i.exec(text);
   if (parts) {
     const command = parts[1]!.toLowerCase();
     const q = parts[2]!.toLowerCase();
@@ -363,6 +380,8 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
       return { kind: "settings" };
     case "providers":
       return { kind: "providers" };
+    case "statusline":
+      return { kind: "statusline", command: line.slice(name.length + 1).trim() || null };
     case "skill":
       return arg ? { kind: "skill", name: rest[0]!, request: rest.slice(1).join(" ") } : { kind: "error", message: "Type /skill and a space, then pick one from the list." };
     case "plugin": // as Claude Code calls it
@@ -421,9 +440,10 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
 /** A command Mandrill named for a change to Mandrill itself, or null when it is not one of those. Nothing else it writes is carried out. */
 export function settingOf(command: string | null | undefined): { command: string; /** It changes nothing, so it needs no yes. */ looks: boolean; action: Action } | null {
   const line = (command ?? "").trim();
-  if (/[\r\n]/.test(line) || !/^\/(?:skills|plugin|model|providers|permissions|settings|config|update)(?: |$)/.test(line)) return null;
+  // Nothing may hide a part of it from the user, who is asked about it
+  if (/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(line) || !/^\/(?:skills|plugin|model|providers|permissions|settings|config|update|statusline)(?: |$)/.test(line)) return null;
   const action = parseInput(line, null);
-  return action && action.kind !== "error" ? { command: line, looks: /^\/(?:skills(?: marketplace)?|model|providers|permissions|settings|config)$/.test(line), action } : null;
+  return action && action.kind !== "error" ? { command: line, looks: /^\/(?:skills(?: marketplace)?|model|providers|permissions|settings|config|statusline)$/.test(line), action } : null;
 }
 
 const TALK_CHARS = 6000;

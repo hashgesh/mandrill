@@ -108,16 +108,16 @@ describe("Conversation", () => {
 
   it("puts Mandrill's question to the user, and stops its turn when asked to, but not the conversation", async () => {
     const talk = talkTo(chat(`
-      process.on("message", (m) => { if (m.type === "answer") tell({ kind: "text", text: "you said " + m.text }); if (m.type === "interrupt") process.exit(130); });
-      tell({ kind: "ask", id: 7, question: { question: "Which?", options: ["a", "b"] } }); await sleep(60_000);`));
+      process.on("message", (m) => { if (m.type === "answer") tell({ kind: "text", text: "you said " + m.answers.join("/") }); if (m.type === "interrupt") process.exit(130); });
+      tell({ kind: "ask", id: 7, asked: { questions: [{ question: "Which?", options: ["a", "b"] }] } }); await sleep(60_000);`));
     talk.submit("go");
     await until(talk, (s) => s.question !== null);
-    expect(askingIn(talk.state)?.options).toEqual(["a", "b"]);
-    talk.submit("b");
+    expect(askingIn(talk.state)?.questions[0]!.options).toEqual(["a", "b"]);
+    talk.answer(["b"]);
     await until(talk, (s) => s.writing === "you said b");
     talk.interrupt();
     const s = await until(talk, (s) => !s.busy);
-    expect(s.entries.map((e) => [e.kind, e.text]).slice(1)).toEqual([["ask", "Which?"], ["user", "b"], ["answer", "you said b"], ["info", expect.stringMatching(/^Stopped/)]]);
+    expect(s.entries.map((e) => [e.kind, e.text]).slice(1)).toEqual([["ask", "Mandrill asked:\nWhich?\n  → b"], ["answer", "you said b"], ["info", expect.stringMatching(/^Stopped/)]]);
   });
 
   it("shows the crew at work for Mandrill, and what it changed itself", async () => {
@@ -171,7 +171,7 @@ describe("Conversation", () => {
     expect(said(await until(plain, (s) => said(s, "answer").length > 0), "answer")).toEqual(["do -- set it up"]);
   });
 
-  it("asks Silverback's questions one at a time before a change, follows its steps, then waits for what is next", async () => {
+  it("asks Silverback's questions before a change, follows its steps, then waits for what is next", async () => {
     const talk = talkTo(`
       if (has("--questions")) say({ questions: [{ question: "Which store?", options: ["redis"] }, { question: "TTL?", options: [] }] });
       else { say("Capuchin is working…"); say("gate: npm test"); say("task: " + args.at(-1)); }`);
@@ -179,9 +179,9 @@ describe("Conversation", () => {
     talk.subscribe(() => talk.state.fastDo && steps.push(talk.state.fastDo.steps.map((x) => x.text)));
     talk.submit("/do add a cache");
     await until(talk, (s) => s.planning?.stage === "answering");
-    talk.submit("redis");
-    expect(said(talk.state, "ask")).toEqual(["Silverback asks (1/2): Which store?", "Silverback asks (2/2): TTL?"]);
-    talk.submit("-");
+    expect(askingIn(talk.state)?.questions).toHaveLength(2);
+    talk.answer(["redis", "-"]);
+    expect(said(talk.state, "ask")).toEqual(["Silverback asked:\nWhich store?\n  → redis\nTTL?\n  → (left open)"]);
     const s = await until(talk, (s) => s.planning?.stage === "following");
     expect(steps.at(-1)).toEqual(["Capuchin is working", "gate: npm test"]);
     expect(said(s, "out").join("\n")).toContain("→ redis");

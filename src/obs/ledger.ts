@@ -21,6 +21,8 @@ export interface Ctx {
   runId?: string;
   planId?: string;
   nodeId?: string;
+  /** The conversation it was done for. */
+  session?: string;
 }
 
 export interface Usage {
@@ -105,6 +107,9 @@ export function withCtx<T>(ctx: Ctx, fn: () => T): T {
 export function enterCtx(ctx: Ctx): void {
   store.enterWith({ ...currentCtx(), ...ctx });
 }
+
+/** Names the conversation to the commands run for it. */
+export const SESSION_ENV = "MANDRILL_SESSION";
 
 export function configureLedger(next: LedgerSink | null): void {
   sink = next;

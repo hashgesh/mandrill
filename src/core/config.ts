@@ -30,6 +30,18 @@ export const ConfigSchema = z.object({
   providers: ProvidersSchema.default({}),
   /** Certificates, proxy, and work without the internet; the user's own config only. */
   network: NetworkSchema.prefault({}),
+  /** The line under the input; the user's own config only, as it is a command that runs by itself. */
+  statusLine: z
+    .object({
+      enabled: z.boolean().default(true),
+      /** Prints it, from the JSON that Claude Code gives its status line's command. Without one Mandrill prints its own. */
+      command: z.string().optional(),
+      /** Columns left free on both sides. */
+      padding: z.number().int().min(0).max(20).default(0),
+      /** Seconds after which it is printed again although nothing happened; 0 = not. */
+      refreshInterval: z.number().int().min(0).max(3600).default(0),
+    })
+    .prefault({}),
   /** Bonobo, who answers `mandrill ask`, or says which command a request is for. */
   /** Mandrill, whom the user talks with. */
   chat: z
@@ -249,11 +261,18 @@ function chosen(file: Json, defaults: Json): Json {
 }
 
 /** The project's settings on the user's. The project may be someone else's, so it loosens nothing the user made strict. */
+/**
+ * Never taken from a project: who picks the certificates and the proxy can read what is sent, and the status line's
+ * command runs without anyone being asked.
+ */
+export const USER_ONLY = ["network", "statusLine"];
+
 function together(user: Json, project: Json): Json {
   const all = layered(user, chosen(project, ConfigSchema.parse({})));
-  // Who picks the certificates and the proxy can read what is sent.
-  if (user.network === undefined) delete all.network;
-  else all.network = user.network;
+  for (const k of USER_ONLY) {
+    if (user[k] === undefined) delete all[k];
+    else all[k] = user[k];
+  }
   // A provider of the user's keeps its address: its key goes there.
   if (isObject(all.providers) && isObject(user.providers)) all.providers = { ...all.providers, ...user.providers };
   const shell = (c: Json): Json => (isObject(c.work) && isObject(c.work.shell) ? c.work.shell : {});

@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import path from "node:path";
 import { modelSources, type ModelSource } from "../agents/models.js";
 import { ASK_ENV, type ApartMessage, type PermissionMessage, type PermissionReply } from "../cli-ask.js";
-import type { ChatEvent, ChatMessage, TodoItem, ToChat, TurnAsked } from "../chat/events.js";
-import { undoTurn } from "../chat/store.js";
+import type { ChatEvent, ChatMessage, Meter, TodoItem, ToChat, TurnAsked } from "../chat/events.js";
+import { loadChat, undoTurn } from "../chat/store.js";
 import { CHECKOUT, holderOf, sayHolder } from "../core/lock.js";
-import { loadConfig, MODEL_ENV, saveUserModel } from "../core/config.js";
+import { loadConfig, MODEL_ENV, saveUserModel, type MandrillConfig } from "../core/config.js";
 import { providerViews, removeProvider, saveProvider, type ProviderEdit, type ProviderView } from "../core/provider-edit.js";
 import { modelProblems } from "../core/providers.js";
 import { loadMarkets } from "../skills/market.js";
@@ -17,13 +18,17 @@ import { currentBranch } from "../graph/merge.js";
 import { renderPlanMarkdown } from "../graph/render.js";
 import type { Graph, GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
+import { readLedger, SESSION_ENV } from "../obs/ledger.js";
 import type { PermissionAnswer, PermissionQuestion } from "../work/shell.js";
+import { plain } from "../work/plain.js";
 import { agentsIn } from "./agents.js";
-import { COMMANDS, parseInput, settingOf, type Action, talkOf, withAnswers, type AskedQuestion, type ModelGroup, type PluginChoice } from "./commands.js";
+import { COMMANDS, parseInput, settingOf, type Action, talkOf, withAnswers, type Asked, type AskedQuestion, type ModelGroup, type PluginChoice } from "./commands.js";
 import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, type PlanRow, type Snapshot } from "./data.js";
 import type { DoStep } from "./graph.js";
 import { panelRows, type PanelRow, type Tab } from "./panel.js";
+import { NOT_ANSWERED } from "./question.js";
 import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loadSettings, newSessionId, rewriteSession, saveSettings, sessionsDir, type SessionEntry, type SessionInfo } from "./session.js";
+import { CCSTATUSLINE, claudeStatusLine, ownStatus, runStatus, statusInput, type StatusFacts } from "./status.js";
 
 /**
  * A conversation with Mandrill, without a screen: what was said, what is at work, what waits for an answer. The TUI and
@@ -31,6 +36,8 @@ import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loa
  */
 
 const TICK_MS = 1000;
+/** Things that happen together make one new status line, as in Claude Code. */
+const STATUS_WAIT_MS = 300;
 /** How long the model list is good for, and how long a source may take before the list says so. */
 const MODELS_KEPT_MS = 60_000;
 const MODELS_WAIT_MS = 15_000;
@@ -43,11 +50,11 @@ export interface Busy {
 }
 
 /**
- * Where an interactive conversation is: Silverback's questions being answered one by one (before a plan
+ * Where an interactive conversation is: Silverback's questions being answered (before a plan
  * or a fast-do change), a plan under review, or a fast-do change that follow-ups keep changing.
  */
 export type Planning =
-  | { stage: "answering"; for: "plan" | "do"; goal: string; questions: AskedQuestion[]; answers: string[]; round: number }
+  | { stage: "answering"; for: "plan" | "do"; goal: string; questions: AskedQuestion[]; round: number }
   | { stage: "confirming"; goal: string }
   | { stage: "approving"; draftId: string }
   | { stage: "reviewing"; planId: string }
@@ -56,20 +63,27 @@ export type Planning =
   | { stage: "merging"; planId: string; into: string }
   | null;
 
-/** The question waiting for an answer: Silverback's next one, whether to plan or write a plan, or whether to merge a finished one. */
-export const asking = (p: Planning): AskedQuestion | undefined =>
-  p?.stage === "answering"
-    ? p.questions[p.answers.length]
-    : p?.stage === "confirming"
-      ? { question: "Plan this?", options: ["yes, plan it", "no, stop"] }
-      : p?.stage === "approving"
-        ? { question: `Write plan ${p.draftId}?`, options: ["yes, write it", "no, keep it as a draft"] }
-        : p?.stage === "merging"
-          ? { question: `Merge mandrill/${p.planId} into ${p.into}?`, options: [`yes, merge it into ${p.into}`, "no, keep the branch for now"] }
-          : undefined;
+/** The questions waiting for an answer: Silverback's, whether to plan or write a plan, or whether to merge a finished one. */
+function asking(p: Planning): Asked | undefined {
+  switch (p?.stage) {
+    case "answering":
+      return { questions: p.questions, aside: { label: "Skip the questions; Silverback decides", answer: NOT_ANSWERED } };
+    case "confirming":
+      return { questions: [{ question: "Plan this?", options: ["Yes, plan it", "No, stop"] }], own: "Say what Silverback got wrong" };
+    case "approving":
+      return { questions: [{ question: `Write plan ${p.draftId}?`, options: ["Yes, write it", "No, keep it as a draft"] }], own: "Say what to change in the plan" };
+    case "merging":
+      return { questions: [{ question: `Merge mandrill/${p.planId} into ${p.into}?`, options: [`Yes, merge it into ${p.into}`, "No, keep the branch for now"] }] };
+  }
+  return undefined;
+}
 
-/** What waits for an answer: Mandrill's own question first. */
-export const askingIn = (s: Pick<ConversationState, "question" | "planning">): AskedQuestion | undefined => s.question?.question ?? asking(s.planning);
+/** What waits for an answer: Mandrill's own questions first. `id` tells one asking from the next. */
+export function askingIn(s: Pick<ConversationState, "question" | "planning">): (Asked & { id: string }) | undefined {
+  if (s.question) return { ...s.question.asked, id: `asked ${s.question.id}` };
+  const asked = asking(s.planning);
+  return asked && { ...asked, id: `${s.planning!.stage}${"round" in s.planning! ? s.planning.round : ""}` };
+}
 
 /** Interview rounds before planning: questions, then follow-ups the answers opened. */
 const INTERVIEW_ROUNDS = 3;
@@ -167,8 +181,10 @@ export interface ConversationState {
   mode: "build" | "plan";
   /** Typed while something was at work, and not taken up yet. */
   queued: string[];
-  /** A question of Mandrill's, waiting for the answer. */
-  question: { id: number; question: AskedQuestion } | null;
+  /** Questions of Mandrill's, waiting for the answers. */
+  question: { id: number; asked: Asked } | null;
+  /** The status line; `own` when Mandrill printed it itself. */
+  status: { lines: string[]; own: boolean; padding: number };
   /** A command an agent wants to run, waiting for the user's word. */
   permit: { id: number; question: PermissionQuestion; since: number } | null;
   /** A newer version than this one, when there is one. */
@@ -272,6 +288,7 @@ export class Conversation {
       mode: "build",
       queued: [],
       question: null,
+      status: { lines: [], own: true, padding: 0 },
       permit: null,
       latest: null,
       isRepo: true,
@@ -280,14 +297,106 @@ export class Conversation {
 
   /** Starts watching the folder; stop() ends it, and the work under way with it. */
   start(): void {
+    this.live = true;
     this.tick();
+    this.counted();
     this.timer = setInterval(() => this.tick(), TICK_MS);
     if (!this.o.ownInstaller && !offlineChosen()) void updateNotice(this.o.packageName, this.o.version).then((latest) => this.set({ latest }));
   }
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.live = false;
+    clearTimeout(this.due);
+    this.drawing?.abort();
     this.interrupt();
+  }
+
+  // The status line: drawn again when something happened, and at most every STATUS_WAIT_MS.
+  private live = false;
+  private size = { columns: 120, rows: 40 };
+  private due: NodeJS.Timeout | undefined;
+  private drawing: AbortController | null = null;
+  private meter: Meter | null = null;
+  private costUsd = 0;
+  /** How large the screen is, which the status line's command wants to know. */
+  resize(columns: number, rows: number): void {
+    if (columns === this.size.columns && rows === this.size.rows) return;
+    this.size = { columns, rows };
+    this.redraw();
+  }
+  /** Reads what the conversation has used: after a command, or when another conversation is taken up. */
+  private counted(): void {
+    const { root, ledger } = this.o.paths;
+    const { session } = this.state;
+    this.meter = loadChat(root, session)?.meter ?? null;
+    try {
+      this.costUsd = readLedger(ledger).entries.reduce((sum, e) => sum + (e.type === "agent" && e.ctx.session === session ? e.costUsd : 0), 0);
+    } catch {
+      // Counted when it can be read again.
+    }
+    this.redraw();
+  }
+  private redraw(wait = STATUS_WAIT_MS): void {
+    if (!this.live) return;
+    clearTimeout(this.due);
+    this.due = setTimeout(() => void this.drawStatus(), wait);
+    this.due.unref?.();
+  }
+  private async drawStatus(): Promise<void> {
+    this.drawing?.abort();
+    const drawing = (this.drawing = new AbortController());
+    const { paths, version } = this.o;
+    const { session, model, entries, isRepo } = this.state;
+    let config: MandrillConfig;
+    try {
+      config = loadConfig(paths.config);
+    } catch {
+      return; // told where the config is used
+    }
+    const { enabled, command, padding, refreshInterval } = config.statusLine;
+    const show = (lines: string[], own: boolean) => !drawing.signal.aborted && !same(this.state.status, { lines, own, padding }) && this.set({ status: { lines, own, padding } });
+    if (!enabled) return void show([], true);
+    const facts: StatusFacts = {
+      root: paths.root, session, version,
+      title: entries.find((e) => e.kind === "user")?.text.split("\n")[0]!.slice(0, 80) ?? null,
+      transcript: path.join(this.dir, `${session}.jsonl`),
+      model: config.chat.model ?? model,
+      effort: config.chat.effort,
+      startedAt: this.startedAt, now: Date.now(),
+      branch: isRepo ? currentBranch(paths.root) : null,
+      meter: this.meter, costUsd: this.costUsd,
+    };
+    if (!command?.trim()) show([ownStatus(facts)], true);
+    else {
+      const r = await runStatus(command, statusInput(facts), { cwd: paths.root, columns: Math.max(10, this.size.columns - 2 * padding), rows: this.size.rows, signal: drawing.signal });
+      if ("lines" in r) show(r.lines, false);
+      else show([`${ownStatus(facts)} · the status line's command failed: ${r.problem}`], true);
+    }
+    if (refreshInterval && !drawing.signal.aborted) this.redraw(refreshInterval * 1000);
+  }
+  /** /statusline: what it is, or what it is from now on. */
+  private setStatusLine(wish: string | null): void {
+    const { command, enabled } = loadConfig(this.o.paths.config).statusLine;
+    if (!wish) {
+      const claudes = claudeStatusLine();
+      return this.info(
+        [
+          !enabled ? "The status line is off." : command ? `The status line is printed by: ${command}` : "The status line is Mandrill's own.",
+          `/statusline ccstatusline has ccstatusline print it (${CCSTATUSLINE}); what it shows you choose by running that in a terminal.`,
+          claudes ? `/statusline claude takes the one you use in Claude Code: ${claudes}` : "/statusline claude takes the one set in Claude Code, when there is one.",
+          "/statusline <command> takes any command made for Claude Code's status line. /statusline default is Mandrill's own, /statusline off shows none.",
+        ].join("\n"),
+      );
+    }
+    const word = wish.toLowerCase();
+    const next = word === "ccstatusline" ? CCSTATUSLINE : word === "claude" ? claudeStatusLine() : ["default", "off", "on"].includes(word) ? "" : wish;
+    if (next === null) return this.bad("Claude Code has no status line set in its settings. /statusline ccstatusline uses ccstatusline.");
+    const save = (setting: string, value: Value | null) => this.saveSetting("user", `statusLine.${setting}`, value);
+    const done = [save("enabled", word === "off" ? false : null), ...(word === "off" || word === "on" ? [] : [save("command", next || null)])];
+    const wrong = done.find((d) => !d.ok);
+    if (wrong) return this.bad(wrong.said);
+    this.info(word === "off" ? "The status line is off; /statusline on brings it back." : next ? `The status line is printed by: ${next}` : "The status line is Mandrill's own.");
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -377,6 +486,7 @@ export class Conversation {
     }
     this.modelsAt = 0;
     this.providers(); // as they are now
+    this.redraw();
     if (this.state.models) void this.loadModels(this.modelsWithClaude);
     return "";
   }
@@ -482,6 +592,7 @@ export class Conversation {
 
   setMode(mode: "build" | "plan"): void {
     this.set({ mode });
+    this.redraw();
   }
 
   showGraph(on: boolean): void {
@@ -558,7 +669,7 @@ export class Conversation {
       cwd: this.o.paths.root,
       shell: p.shell ?? false,
       windowsHide: true, // else each command flashes a console over the desktop app
-      env: { ...process.env, NO_COLOR: "1", [MODEL_ENV]: this.state.model, ...(p.own ? { ...this.o.cli.env, [ASK_ENV]: "1" } : {}) },
+      env: { ...process.env, NO_COLOR: "1", [MODEL_ENV]: this.state.model, ...(p.own ? { ...this.o.cli.env, [ASK_ENV]: "1", [SESSION_ENV]: this.state.session } : {}) },
       stdio: ["pipe", "pipe", "pipe", ...(p.own ? (["ipc"] as const) : [])],
     }) as ChildProcessWithoutNullStreams;
     this.apart = null;
@@ -599,6 +710,7 @@ export class Conversation {
       if (p.turn && (signal || code === 130)) this.add({ kind: "info", text: "Stopped. What was done so far stays; say how to go on.", own: true });
       else if (code !== 0) this.bad(signal || code === 130 ? `interrupted after ${took}` : `exited with ${code} after ${took}`);
       else if (p.label) this.add({ kind: "ok", text: `done in ${took}` });
+      this.counted();
       p.then?.(code, stdout);
       this.nextQueued();
     });
@@ -657,7 +769,7 @@ export class Conversation {
         ? `Orangutan and Baboon approved the plan (${graph.review.rounds} round(s)).`
         : `Orangutan and Baboon did not approve it after ${graph.review.rounds} round(s); their last findings are under Plan review.`;
     this.set({ planning: { stage: "approving", draftId: graph.id } });
-    this.add({ kind: "ask", text: `${verdict} Write it as plan ${graph.id}?` });
+    this.add({ kind: "ask", text: verdict });
   };
   /** fast-do: one change; afterwards follow-ups keep changing it: uncommitted in the checkout, so --allow-dirty, or on its own branch. */
   private doTask(task: string): void {
@@ -684,12 +796,9 @@ export class Conversation {
     const into = currentBranch(paths.root);
     if (!into || into === `mandrill/${planId}`) return this.info(`The plan is done. Check out the branch to merge it into, then /merge ${planId}.`);
     this.set({ planning: { stage: "merging", planId, into } });
-    this.add({ kind: "ask", text: `The plan is done and checked. Merge mandrill/${planId} into ${into}?` });
+    this.add({ kind: "ask", text: "The plan is done and checked." });
   }
-  private ask(q: AskedQuestion, n: number, of: number): void {
-    this.add({ kind: "ask", text: `Silverback asks (${n}/${of}): ${q.question}` });
-  }
-  /** First Silverback's questions, one at a time; then the plan or the change. */
+  /** First Silverback's questions; then the plan or the change. */
   private startInterview(work: "plan" | "do", goal: string, round = 1): void {
     this.runCli(
       [work, "--questions", "--json", "--", goal],
@@ -701,10 +810,12 @@ export class Conversation {
         } catch {
           // No questions to show; go straight on.
         }
-        const questions = interview.questions ?? [];
+        const questions = (interview.questions ?? []).map((q) => ({
+          ...q, question: plain(q.question), options: q.options.map(plain),
+          ...(q.header ? { header: plain(q.header).slice(0, 16) } : {}), ...(q.details ? { details: q.details.map(plain) } : {}),
+        }));
         if (!questions.length) return work === "plan" ? this.confirmPlan(goal, interview.brief ?? "") : this.doTask(goal);
-        this.set({ planning: { stage: "answering", for: work, goal, questions, answers: [], round } });
-        this.ask(questions[0]!, 1, questions.length);
+        this.set({ planning: { stage: "answering", for: work, goal, questions, round } });
       },
       false,
     );
@@ -712,15 +823,10 @@ export class Conversation {
   /** Silverback's brief (what it understood and will plan); the plan is made only once the user agrees. */
   private confirmPlan(goal: string, brief: string): void {
     this.set({ planning: { stage: "confirming", goal } });
-    this.add({ kind: "ask", text: brief ? `Silverback's brief:\n${brief}\n\nPlan this?` : "Plan this?" });
+    this.add({ kind: "ask", text: brief ? `Silverback's brief:\n${brief}` : "Silverback has no more questions." });
   }
-  private answer(p: Extract<Planning, { stage: "answering" }>, text: string): void {
-    const answers = [...p.answers, text];
-    const next = p.questions[answers.length];
-    if (next) {
-      this.set({ planning: { ...p, answers } });
-      return this.ask(next, answers.length + 1, p.questions.length);
-    }
+  private answered(p: Extract<Planning, { stage: "answering" }>, answers: string[]): void {
+    this.sayAnswers("Silverback asked", p.questions, answers, false);
     this.set({ planning: null });
     const task = withAnswers(p.goal, p.questions, answers);
     if (p.for === "do") return this.doTask(task);
@@ -806,8 +912,10 @@ export class Conversation {
       case "plan":
         return this.pin(e.id);
       case "ask":
-        this.set({ question: { id: e.id, question: e.question }, graphShown: false });
-        return this.add({ kind: "ask", text: e.question.question, own });
+        return this.set({ question: { id: e.id, asked: e.asked }, graphShown: false });
+      case "meter":
+        this.meter = e.meter;
+        return this.redraw();
       case "perform": {
         const setting = settingOf(e.command);
         return setting && setting.action.kind !== "cli" ? this.perform(setting.action) : undefined;
@@ -866,6 +974,24 @@ export class Conversation {
     this.runCli(["do", ...(home ? ["--home"] : []), ...(talk ? [`--conversation=${talk}`] : []), "--", task], (code, stdout) => code === 0 && this.add({ kind: "answer", text: stdout.trim() }), false);
   }
 
+  /** The questions and what the user said to them, once they are answered. */
+  private sayAnswers(who: string, questions: AskedQuestion[], answers: string[], own: boolean): void {
+    this.add({ kind: "ask", text: `${who}:\n${questions.map((q, i) => `${q.question}\n  → ${!answers[i] || answers[i] === NOT_ANSWERED ? "(left open)" : answers[i]}`).join("\n")}`, ...(own ? { own } : {}) });
+  }
+  /** Answers what is asked, one answer for each question; "-" leaves one open. */
+  answer(answers: string[]): void {
+    const { question, planning } = this.state;
+    if (question) {
+      this.set({ question: null });
+      this.sayAnswers("Mandrill asked", question.asked.questions, answers, true);
+      return void this.child?.send?.({ type: "answer", id: question.id, answers } satisfies ToChat, () => {});
+    }
+    if (this.child || !asking(planning)) return;
+    if (planning!.stage === "answering") return this.answered(planning as Extract<Planning, { stage: "answering" }>, answers);
+    const text = answers[0]?.trim();
+    if (text) this.act(text); // these are asked by code, so a /command or !line typed here is the user's own
+  }
+
   /** What was typed: an answer to what is asked, a /command, a !shell line, or something for Mandrill. */
   submit(text: string): void {
     if (!text.trim()) return;
@@ -879,11 +1005,7 @@ export class Conversation {
     }
     const typed = !/^[/!]/.test(text);
     const { question, queued } = this.state;
-    if (question && typed) {
-      this.set({ question: null });
-      this.add({ kind: "user", text, own: true });
-      return void this.child?.send?.({ type: "answer", id: question.id, text } satisfies ToChat, () => {});
-    }
+    if (typed && (question || (this.state.planning?.stage === "answering" && !this.child))) return this.answer([text]);
     // Mandrill hears it as it works; anything else, and all of it while something else is at work, waits its turn.
     if (this.child && waits(parseInput(text, null))) {
       if (typed && this.talking && queued.every((q) => !/^[/!]/.test(q))) this.child.send?.({ type: "say", text } satisfies ToChat, () => {});
@@ -902,14 +1024,19 @@ export class Conversation {
     if (action.kind === "providers") return this.o.onProviders();
     if (action.kind === "settings") return this.o.onSettings();
     if (this.child && (action.kind === "clear" || action.kind === "resume" || action.kind === "undo")) return this.info("Something is still at work; esc stops it.");
+    if (action.kind === "statusline") {
+      if (text !== undefined) this.add({ kind: "user", text });
+      return this.setStatusLine(action.command);
+    }
     if (action.kind === "undo") return this.undo();
     if (action.kind === "mode") return this.setMode(action.to ?? (this.state.mode === "plan" ? "build" : "plan"));
-    if (action.kind === "clear") return this.set({ session: newSessionId(), entries: [], planning: null, todo: [] }); // the old one stays on disk for /resume
+    if (action.kind === "clear") return this.set({ session: newSessionId(), entries: [], planning: null, todo: [] }), this.counted(); // the old one stays on disk for /resume
     if (action.kind === "resume") {
       // Typed in the conversation being left, so it is not part of either.
       const found = this.sessions().find((s) => s.id.startsWith(action.target));
       if (!found) return this.bad(`No conversation ${action.target}; type /resume and a space to see them.`);
-      return this.set({ session: found.id, planning: null, todo: [], entries: [...loadSession(this.dir, found.id), { kind: "info", text: `Resumed "${found.title}".` }] });
+      this.set({ session: found.id, planning: null, todo: [], entries: [...loadSession(this.dir, found.id), { kind: "info", text: `Resumed "${found.title}".` }] });
+      return this.counted();
     }
     const shell = action.kind === "shell";
     if (text !== undefined) this.add({ kind: "user", text: shell ? text.trim().slice(1).trim() : text, ...(shell ? { shell } : {}) });
@@ -947,6 +1074,7 @@ export class Conversation {
       case "model": {
         if (!action.target) return this.info(`Model: ${this.state.model}. Type /model and a space to pick another.`);
         this.set({ model: action.target });
+        this.redraw();
         this.keep({ model: action.target });
         this.info(`Model: ${action.target}, for every agent from the next command on (a model set per agent in .mandrill/config.json still wins).`);
         // Said now rather than when the first agent fails; and one that cannot be used is no default for other projects.
@@ -996,9 +1124,6 @@ export class Conversation {
   /** Whether the text answered what is being asked. */
   private reply(planning: NonNullable<Planning>, text: string): boolean {
     switch (planning.stage) {
-      case "answering":
-        this.answer(planning, text);
-        return true;
       case "confirming":
         this.set({ planning: null });
         if (YES.test(text)) this.runCli(["plan", "--json", "--", planning.goal], this.offerDraft, false);

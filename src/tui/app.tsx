@@ -8,8 +8,8 @@ import { summarize } from "../graph/troop.js";
 import { copy } from "./clipboard.js";
 import { mouseEvents, mouseWorks, MOUSE_OFF, MOUSE_ON, paint, selectedParts, textOf, type Cell, type Part } from "./select.js";
 import { activeAgents, AGENTS, stopsOf } from "./agents.js";
-import { answerMenu, argHint, atToken, ghostFor, menuItems, PICKS_PLUGIN, picksModel, type MenuItem, type ModelGroup, type PluginChoice } from "./commands.js";
-import { asking, askingIn, Conversation, helpText, type Busy, type ConversationState, type Entry, type Planning } from "./conversation.js";
+import { argHint, type Asked, atToken, ghostFor, menuItems, PICKS_PLUGIN, picksModel, type MenuItem, type ModelGroup, type PluginChoice } from "./commands.js";
+import { askingIn, Conversation, helpText, type Busy, type ConversationState, type Entry, type Planning } from "./conversation.js";
 import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
 import { Gradient, Header, headerRows, Welcome } from "./banner.js";
@@ -21,6 +21,8 @@ import { Panel, type PanelState } from "./panelview.js";
 import { openSettings, Settings, settingsKey, settingsPaste, type SettingsState, type SettingsWish } from "./settings.js";
 import { openProviders, Providers, providersKey, providersPaste, type ProvidersState, type ProvidersWish } from "./providers.js";
 import type { Skill } from "../skills/store.js";
+import { begin, paste, press, type Answering } from "./question.js";
+import { questionRows } from "./questionview.js";
 import { answerOf, choices, Permit, permitHeight, type PermitState } from "./permit.js";
 import { ACCENT, gradient, INK, MUTED, RUN_COLOR, SHELL_COLOR, STATUS_COLOR, SURFACE } from "./theme.js";
 
@@ -73,7 +75,8 @@ export interface ViewProps {
   writing?: string;
   todo?: TodoItem[];
   queued?: string[];
-  question?: ConversationState["question"];
+  asked?: { asked: Asked; state: Answering } | null;
+  status?: ConversationState["status"];
   mode?: "build" | "plan";
   search: Search | null;
   history: string[];
@@ -379,18 +382,10 @@ function transcriptLines(all: Entry[], width: number, verbose: boolean): ReactNo
 
 function placeholder(planning: Planning): string {
   switch (planning?.stage) {
-    case "answering":
-      return asking(planning)?.options.length ? "pick an answer below (↑↓ enter), type your own, or - to let it decide" : "type your answer, or - to let it decide";
     case "reviewing":
       return "say what to change in the plan, ask about it, or say run it";
     case "following":
       return "say what to change next, or start something else";
-    case "merging":
-      return "pick below (↑↓ enter), or type y or n";
-    case "confirming":
-      return "pick below, or say what Silverback got wrong";
-    case "approving":
-      return "pick below, or say what to change in the plan";
     default:
       return "ask a question, or say what to change or build";
   }
@@ -484,18 +479,13 @@ function Suggestions({ items, selected }: { items: MenuItem[]; selected: number 
 
 const modelIds = (groups: ModelGroup[] | undefined): string[] => (groups ?? []).flatMap((g) => g.models.map((m) => m.value));
 
-const STAGE_HINT: Record<NonNullable<Planning>["stage"], string> = {
-  answering: "answering Silverback's questions · esc stops",
-  confirming: "the brief: plan it? · esc stops",
-  approving: "the plan is reviewed: write it? · esc keeps the draft",
+const STAGE_HINT = {
   reviewing: "the plan is ready: say what to change, /run executes it · esc leaves it",
   following: "type changes to go on with this change · esc when done",
-  merging: "the plan is done: merge it? · esc keeps the branch",
 };
 
 /** The line under the input: where things stand and the keys that matter now. */
-function StatusLine(p: { planning: Planning; mode: "build" | "plan"; shell: boolean; quitArmed: boolean; notice?: string | null; graph: "shown" | "hidden" | null; verbose: boolean; width: number }) {
-  const count = p.planning?.stage === "answering" ? `${p.planning.answers.length + 1}/${p.planning.questions.length} · ` : "";
+function Hints(p: { planning: Planning; mode: "build" | "plan"; shell: boolean; quitArmed: boolean; notice?: string | null; graph: "shown" | "hidden" | null; verbose: boolean; width: number }) {
   return (
     <Box justifyContent="space-between" width={p.width} paddingX={2} height={1}>
       <Box flexShrink={1} overflow="hidden">
@@ -508,11 +498,8 @@ function StatusLine(p: { planning: Planning; mode: "build" | "plan"; shell: bool
             <Text>
               <Text color={SHELL_COLOR}>shell command</Text>, runs in the repository
             </Text>
-          ) : p.planning ? (
-            <Text color={ACCENT}>
-              {count}
-              {STAGE_HINT[p.planning.stage]}
-            </Text>
+          ) : p.planning?.stage === "reviewing" || p.planning?.stage === "following" ? (
+            <Text color={ACCENT}>{STAGE_HINT[p.planning.stage]}</Text>
           ) : (
             (p.mode === "plan" ? "⏸ plan mode, changes nothing (shift+tab) · " : "") + `/ commands · @ files · ! shell · ctrl+o ${p.verbose ? "less" : "more"} detail`
           )}
@@ -566,9 +553,11 @@ function Activity({ busy, active, now, frame, width }: { busy: Busy | null; acti
 }
 
 export function View(p: ViewProps) {
-  const menu = p.search || p.panel || p.providers || p.settings || p.permit
+  // Questions wait behind a panel the user has opened, and behind a command to allow.
+  const asked = p.asked && !p.permit && !p.panel && !p.providers && !p.settings ? p.asked : null;
+  const menu = p.search || p.panel || p.providers || p.settings || p.permit || asked
     ? []
-    : [...answerMenu(askingIn({ question: p.question ?? null, planning: p.planning }), p.editor.text), ...menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins })];
+    : menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins });
   const ghost = menu.length || p.search || p.editor.cursor !== p.editor.text.length ? "" : ghostFor(p.editor.text, p.history);
   const sugg = Math.min(MAX_SUGGESTIONS, menu.length) + (menu.length > MAX_SUGGESTIONS ? 1 : 0); // and how many there are
   const inputRows = (p.search ? 1 : p.editor.text.split("\n").length) + 2;
@@ -576,8 +565,10 @@ export function View(p: ViewProps) {
   const body = p.height - top;
   const size = panelSize(body - 1);
   const permitRows = p.permit ? permitHeight(p.permit.question, p.width, body - 1) : 0;
-  const steps = p.permit ? [] : todoRows(p.todo ?? []);
-  const fixed = 1 + steps.length + (p.permit ? permitRows : p.panel || p.providers || p.settings ? size.height : inputRows + 1 + sugg); // activity, then the panel, or input box, status line and menu
+  const questions = asked ? questionRows(asked.asked, asked.state, p.width, Math.max(5, body - 2)) : [];
+  const status = p.status?.lines ?? [];
+  const steps = p.permit || asked ? [] : todoRows(p.todo ?? []);
+  const fixed = 1 + steps.length + (p.permit ? permitRows : p.panel || p.providers || p.settings ? size.height : asked ? questions.length : inputRows + status.length + 1 + sugg); // activity, then the panel, or input box, status line and menu
   const rows = Math.max(0, body - fixed);
   // What is being written reads as what was said; what waits stands under it, greyed.
   const all = transcriptLines(p.writing?.trim() ? [...p.entries, { kind: "answer", text: p.writing }] : p.entries, p.width, p.verbose);
@@ -625,11 +616,20 @@ export function View(p: ViewProps) {
           <Providers state={p.providers} width={p.width} height={size.height} />
         ) : p.panel ? (
           <Panel panel={p.panel} width={p.width} height={size.height} room={size.room} />
+        ) : asked ? (
+          <Box flexDirection="column" width={p.width} height={questions.length} overflow="hidden">
+            {questions}
+          </Box>
         ) : (
           <>
-            <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={p.question ? (p.question.question.options.length ? "pick an answer below (↑↓ enter), or type your own" : "type your answer") : p.busy ? "type to steer it; esc stops it" : placeholder(p.planning)} search={p.search} history={p.history} width={p.width} />
+            <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={p.busy ? "type to steer it; esc stops it" : placeholder(p.planning)} search={p.search} history={p.history} width={p.width} />
             {sugg > 0 && <Suggestions items={menu} selected={p.menuIdx} />}
-            <StatusLine planning={p.question ? null : p.planning} mode={p.mode ?? "build"} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} notice={p.notice} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={p.width} />
+            {status.length > 0 && (
+              <Box flexDirection="column" paddingX={2 + p.status!.padding} width={p.width} height={status.length} overflow="hidden">
+                {status.map((l, i) => <Text key={i} color={p.status!.own ? MUTED : undefined} wrap="truncate-end">{l || " "}</Text>)}
+              </Box>
+            )}
+            <Hints planning={p.planning} mode={p.mode ?? "build"} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} notice={p.notice} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={p.width} />
           </>
         )}
       </Box>
@@ -689,6 +689,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   const mentionFiles = () => (atToken(editor.text) === null ? [] : talk.mentionFiles());
   // Animate, and so redraw, only while something runs.
   const moving = busy !== null || Object.values(snap?.state?.nodes ?? {}).some((n) => n.status === "running");
+  useEffect(() => talk.resize(columns - 4, rows), [talk, columns, rows]);
   const { frame } = useAnimation({ interval: 100, isActive: moving });
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [editor, setEditor] = useState<EditorState>(EMPTY);
@@ -703,6 +704,13 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   const [choice, setChoice] = useState({ since: 0, picked: 0, note: "" });
   const permit: PermitState | null = s.permit && { ...s.permit, ...(choice.since === s.permit.since ? choice : { picked: 0, note: "" }) };
   const setPermit = (p: PermitState) => setChoice({ since: p.since, picked: p.picked, note: p.note });
+  // The same for questions: what was picked and typed belongs to one asking.
+  const asking = askingIn(s);
+  const askedAt = useRef({ id: "", since: 0 });
+  if (askedAt.current.id !== (asking?.id ?? "")) askedAt.current = { id: asking?.id ?? "", since: Date.now() };
+  const { since } = askedAt.current;
+  const [answering, setAnswering] = useState<{ since: number; state: Answering } | null>(null);
+  const asked = asking ? { asked: asking, state: answering?.since === since ? answering.state : begin(asking) } : null;
   const [menuIdx, setMenuIdx] = useState(0);
   const [quitArmed, setQuitArmed] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -879,10 +887,18 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   const page = Math.max(1, rows - 10);
   const settlePermit = (p: PermitState) => talk.settlePermit(answerOf(p));
 
+  const onAnswer = (step: ReturnType<typeof press>) => {
+    if ("state" in step) return setAnswering({ since, state: step.state });
+    if ("answers" in step) return talk.answer(step.answers);
+    if (talk.working) talk.interrupt();
+    else talk.leave();
+  };
+
   usePaste((text) => {
     if (permit) return setPermit({ ...permit, picked: choices(permit.question).length - 1, note: permit.note + text.replace(/\s+/g, " ") });
     if (settings) return setSettings(settingsPaste(settings, text));
     if (providers) return setProviders(providersPaste(providers, text));
+    if (asked && !panel) return onAnswer({ state: paste(asked.asked, asked.state, text) });
     if (search) setSearch((s) => s && { query: s.query + text.replace(/\s+/g, " "), back: 0 });
     else setEditor((s) => insert(s, text.replace(/\r\n?/g, "\n")));
   });
@@ -921,6 +937,14 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
         return picked === no ? setPermit({ ...permit, picked }) : settlePermit({ ...permit, picked });
       }
       return setPermit({ ...permit, picked: no, note: permit.note + ch.replace(/[\r\n]+/g, " ") });
+    }
+    if (asked && !panel) {
+      if (key.ctrl && ch === "o") return talk.setVerbose(!verbose);
+      if (key.ctrl && ch === "g") return talk.showGraph(!s.graphShown);
+      if (key.ctrl && ch === "c" && !talk.working) return exit();
+      // As with a command: keys meant for the input must not answer.
+      if (Date.now() - since < PERMIT_GUARD_MS) return;
+      return onAnswer(key.escape || (key.ctrl && ch === "c") ? { cancel: true } : press(asked.asked, asked.state, ch, key));
     }
     if (panel) {
       if (key.escape || (key.ctrl && ch === "c") || ch === "q") return setPanel(null);
@@ -972,7 +996,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       }
       return;
     }
-    const menu = [...answerMenu(askingIn(s), editor.text), ...menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, models, files: mentionFiles(), skills: typedSkills(), plugins: typedPlugins() })];
+    const menu = menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, models, files: mentionFiles(), skills: typedSkills(), plugins: typedPlugins() });
     const picked = menu[Math.min(menuIdx, menu.length - 1)];
     const ghost = menu.length || editor.cursor !== editor.text.length ? "" : ghostFor(editor.text, history);
     if (key.tab) {
@@ -1039,7 +1063,8 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       writing={s.writing}
       todo={s.todo}
       queued={s.queued}
-      question={s.question}
+      asked={asked}
+      status={s.status}
       mode={s.mode}
       search={search}
       history={history}

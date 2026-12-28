@@ -7,6 +7,7 @@ import { ASK_ENV, askInTerminal, asker, type ApartMessage, type PermissionMessag
 import type { MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import type { ChatEvent, ChatMessage, ToChat, TurnAsked } from "./events.js";
+import type { Asked } from "../tui/commands.js";
 import type { CrewDeps } from "./tools.js";
 import { runTurn } from "./turn.js";
 
@@ -66,28 +67,28 @@ export async function chatThroughScreen(paths: MandrillPaths, config: MandrillCo
   const tell = (event: ChatEvent) => void (process.connected && process.send?.({ type: "chat", event } satisfies ChatMessage, () => {}));
   let heard: string[] = [];
   let asks = 0;
-  const waiting = new Map<number, (text: string) => void>();
+  const waiting = new Map<number, (answers: string[]) => void>();
   const turn = await new Promise<TurnAsked | null>((begin) => {
     ac.signal.addEventListener("abort", () => begin(null), { once: true });
     process.on("message", (m: ToChat) => {
       if (m?.type === "start") begin(m.turn);
       else if (m?.type === "say") heard.push(m.text);
       else if (m?.type === "interrupt") ac.abort();
-      else if (m?.type === "answer") waiting.get(m.id)?.(m.text);
+      else if (m?.type === "answer") waiting.get(m.id)?.(m.answers);
     });
     tell({ kind: "ready" });
   });
   if (!turn) return;
-  const ask = (question: { question: string; options: string[] }) =>
-    new Promise<string>((resolve) => {
+  const ask = (asked: Asked) =>
+    new Promise<string[]>((resolve) => {
       const id = ++asks;
-      const answer = (text: string) => {
+      const answer = (answers: string[]) => {
         waiting.delete(id);
-        resolve(text);
+        resolve(answers);
       };
       waiting.set(id, answer);
-      ac.signal.addEventListener("abort", () => answer("(the user stopped the work)"), { once: true });
-      tell({ kind: "ask", id, question });
+      ac.signal.addEventListener("abort", () => answer(asked.questions.map(() => "(the user stopped the work)")), { once: true });
+      tell({ kind: "ask", id, asked });
     });
   const { stopped } = await runTurn(paths, config, { ...deps(paths, ac), cli: runSelf(paths.root, ac.signal, tell), ask, tell, heard: () => heard.splice(0) }, turn, { session, signal: ac.signal });
   if (stopped) process.exitCode = 130;
@@ -104,7 +105,7 @@ export async function chatInTerminal(paths: MandrillPaths, config: MandrillConfi
     else if (e.kind === "todo") console.error(e.items.map((i) => `${i.status === "done" ? "☒" : i.status === "now" ? "▸" : "☐"} ${i.text}`).join("\n"));
     else if (e.kind === "perform") console.error(`In mandrill's own window: ${e.command}`);
   };
-  const ask = process.stdin.isTTY && process.stderr.isTTY ? (q: { question: string; options: string[] }) => askInTerminal(q.question, q.options, ac.signal) : null;
+  const ask = process.stdin.isTTY && process.stderr.isTTY ? (a: Asked) => askInTerminal(a, ac.signal) : null;
   const { stopped } = await runTurn(paths, config, { ...deps(paths, ac), cli: runSelf(paths.root, ac.signal, tell), ask, tell, heard: () => [] }, turn, { session, signal: ac.signal });
   if (stopped) process.exitCode = 130;
 }

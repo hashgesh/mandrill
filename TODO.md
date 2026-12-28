@@ -24,4 +24,6 @@
 - [x] Online ve offline çalışabilsin
 - [x] Mandrill ile karşılıklı konuşabileyim: işi kime yaptırırsa yaptırsın, Claude Code ve OpenCode gibi kendim yönlendireyim; Mandrill'i ayıran işleyişi olsun, diğer yönleri benzer olsun ki kullanıcı yabancılık çekmesin
 - [x] Cevap akarak gelsin
+- [x] Mandrill'in sunduğu seçenekler Claude Code gibi olsun
+- [x] Status line olsun, ccstatusline kullanabilsin
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

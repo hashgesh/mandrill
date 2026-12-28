@@ -178,6 +178,33 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 .permit form { display: flex; gap: 8px; }
 .permit input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--ground); padding: 5px 12px; }
 .permit input::placeholder { color: var(--dim); }
+.question { border: 1px solid var(--line); border-radius: 14px; background: var(--raised); padding: 12px; outline: 0; max-height: 62vh; overflow-y: auto; }
+.question .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.question .tabs button { padding: 2px 10px; border-radius: 99px; font-size: 13px; color: var(--dim); }
+.question .tabs button[data-done]::before { content: "✓ "; color: var(--pass); }
+.question .tabs button[aria-selected="true"] { background: var(--mane); border-color: transparent; color: var(--on-mane); font-weight: 600; }
+.question .tabs button[aria-selected="true"]::before { color: inherit; }
+.question .tag { display: inline-block; margin: 0 0 6px 6px; font-size: 12.5px; font-weight: 600; color: var(--dim); }
+.question .ask { font-weight: 600; margin: 0 6px 8px; white-space: pre-wrap; user-select: text; }
+.question dl { margin: 0 6px 10px; display: grid; gap: 6px; font-size: 13px; }
+.question dt { color: var(--dim); }
+.question dd[data-open] { color: var(--warn); }
+.question ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.question .row { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 6px; border: 0; border-radius: 8px; background: none; }
+.question li[data-on] .row, .question li.row[data-on] { background: var(--hover); }
+.question .row b { font-weight: 550; }
+.question .row small { display: block; font-size: 13px; color: var(--dim); }
+.question .row[data-kind="aside"] b { font-weight: 400; color: var(--dim); }
+.question kbd { flex: none; width: 20px; height: 20px; display: grid; place-items: center; align-self: start; border: 1px solid var(--line); border-radius: 5px; background: var(--ground); font: 12px/1 var(--mono); color: var(--dim); }
+.question .row[aria-pressed="true"] kbd { background: var(--mane); border-color: transparent; color: var(--on-mane); }
+.question .own { align-items: center; }
+.question .own kbd { align-self: center; }
+.question .own input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; padding: 0; user-select: text; cursor: text; }
+.question .own input::placeholder { color: var(--dim); }
+.question .own button { padding: 1px 12px; }
+.status { margin: 8px 4px -8px; font: 12px/1.5 var(--mono); white-space: pre; overflow: hidden; }
+.status > div { overflow: hidden; text-overflow: ellipsis; min-height: 1.5em; }
+.status[data-own] { font-family: inherit; color: var(--dim); font-variant-numeric: tabular-nums; }
 
 /* ---- the plan ---- */
 .plan { border-left: 1px solid var(--line); background: var(--side); display: flex; flex-direction: column; min-width: 0; min-height: 0; }

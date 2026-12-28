@@ -1,3 +1,4 @@
+import type { AskedQuestion } from "../tui/commands.js";
 import { z } from "zod";
 import type { EFFORT_LEVELS } from "../core/config.js";
 import { NODE_ID, PlanBriefSchema, TaskNodeSchema } from "../graph/schema.js";
@@ -127,7 +128,10 @@ export const QuestionsOutputSchema = z.object({
     .array(
       z.object({
         question: z.string().describe("One short sentence"),
-        options: z.array(z.string()).max(4).describe("2 to 4 short likely answers to pick from; empty when the answer must be written freely"),
+        header: z.string().describe('Its name in at most 12 letters, e.g. "Storage"'),
+        options: z.array(z.string()).max(4).describe("2 to 4 short likely answers to pick from, the one you would take first; empty when the answer must be written freely"),
+        details: z.array(z.string()).max(4).describe("For each option, in the same order, one short sentence on what it means or leads to"),
+        multi: z.boolean().describe("Several options may be picked, as when they do not exclude each other"),
       }),
     )
     .max(5)
@@ -136,7 +140,7 @@ export const QuestionsOutputSchema = z.object({
     .string()
     .describe("Only when you ask nothing: what you understood the user wants, the decisions and defaults you adopted, and the approach you will plan, for the user to approve before planning; empty when you ask questions"),
 });
-export type Question = z.infer<typeof QuestionsOutputSchema>["questions"][number];
+export type Question = AskedQuestion;
 
 /** The interview before planning a goal, or before one direct change (fast-do). */
 export function questionsPrompt(purpose: "plan" | "do"): string {

@@ -1,6 +1,6 @@
 import type { ProviderEdit, ProviderView } from "../../src/core/provider-edit.js";
 import type { Scope, SettingView, Value } from "../../src/core/settings.js";
-import type { AskedQuestion, MenuItem, ModelGroup } from "../../src/tui/commands.js";
+import type { Asked, MenuItem, ModelGroup } from "../../src/tui/commands.js";
 import type { ConversationState, Entry } from "../../src/tui/conversation.js";
 import type { PlanRow, Snapshot } from "../../src/tui/data.js";
 import type { PanelRow, Tab } from "../../src/tui/panel.js";
@@ -10,7 +10,7 @@ import type { PermissionAnswer } from "../../src/work/shell.js";
 /** What passes between the main process, which holds the conversation, and a window, which only draws it. */
 
 /** A folder at work, without its conversation's entries: those come as they are said. */
-export interface Project extends Pick<ConversationState, "model" | "verbose" | "models" | "busy" | "phases" | "planPhase" | "crew" | "graphShown" | "writing" | "todo" | "queued" | "mode" | "permit" | "isRepo" | "session"> {
+export interface Project extends Pick<ConversationState, "model" | "verbose" | "models" | "busy" | "phases" | "planPhase" | "crew" | "graphShown" | "writing" | "todo" | "queued" | "mode" | "status" | "permit" | "isRepo" | "session"> {
   root: string;
   name: string;
   /** The model for work without the internet, and whether the user chose to work so. */
@@ -22,7 +22,7 @@ export interface Project extends Pick<ConversationState, "model" | "verbose" | "
   /** The shown plan's branch while there is one, and where it can be merged now: null when it cannot. */
   branch: { into: string | null } | null;
   /** What waits for an answer in the conversation. */
-  asking: AskedQuestion | null;
+  asking: (Asked & { /** Tells one asking from the next. */ id: string }) | null;
   /** What plain text goes on with: a plan under review, a change just made. */
   stage: "reviewing" | "following" | null;
   /** The change being followed is on a branch of its own, not in the folder. */
@@ -84,6 +84,8 @@ export interface Bridge {
   /** The user's home folder, for work that belongs to no project. */
   openHome(): Promise<string | null>;
   submit(text: string): Promise<void>;
+  /** To what is asked, one for each question. */
+  answer(answers: string[]): Promise<void>;
   interrupt(): Promise<void>;
   leave(): Promise<void>;
   settle(answer: PermissionAnswer): Promise<void>;
@@ -139,4 +141,4 @@ export interface Bridge {
   onUpdate(listener: (u: Update) => void): void;
 }
 
-export type { AskedQuestion, Entry, MenuItem, ModelGroup, PanelRow, PermissionAnswer, PlanRow, ProviderEdit, ProviderView, Scope, SessionInfo, SettingView, Value, Snapshot, Tab };
+export type { Asked, Entry, MenuItem, ModelGroup, PanelRow, PermissionAnswer, PlanRow, ProviderEdit, ProviderView, Scope, SessionInfo, SettingView, Value, Snapshot, Tab };

@@ -46,7 +46,7 @@ import { renderPlan, renderState } from "./graph/render.js";
 import { GraphStoreError, graphDir, listGraphs, loadAnyPlan, loadDraft, loadGraph, loadState, savePlan } from "./graph/store.js";
 import { summarize } from "./graph/troop.js";
 import { runIndex } from "./index/indexer.js";
-import { configureLedger, enterCtx, fileSink, type Ctx } from "./obs/ledger.js";
+import { configureLedger, enterCtx, fileSink, SESSION_ENV, type Ctx } from "./obs/ledger.js";
 import { StatsInputError, statsCommand } from "./obs/command.js";
 import { IndexStoreError } from "./index/store.js";
 import { readTyped, saveSetting, settingViews, showValue } from "./core/settings.js";
@@ -84,7 +84,7 @@ function repoPaths(command?: Ctx["command"], { folder = false } = {}): MandrillP
   if (plain) {
     if (command) {
       configureLedger(fileSink(paths.ledger));
-      enterCtx({ command });
+      enterCtx({ command, ...(process.env[SESSION_ENV] ? { session: process.env[SESSION_ENV] } : {}) });
     }
     return paths;
   }
@@ -93,7 +93,7 @@ function repoPaths(command?: Ctx["command"], { folder = false } = {}): MandrillP
   if (command) {
     ignoreState(paths);
     configureLedger(fileSink(paths.ledger));
-    enterCtx({ command });
+    enterCtx({ command, ...(process.env[SESSION_ENV] ? { session: process.env[SESSION_ENV] } : {}) });
   }
   return paths;
 }

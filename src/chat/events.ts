@@ -1,4 +1,5 @@
-import type { AskedQuestion } from "../tui/commands.js";
+import type { Usage } from "../obs/ledger.js";
+import type { Asked } from "../tui/commands.js";
 
 /** What passes between `mandrill chat` and the screen that started it. */
 
@@ -17,6 +18,22 @@ export interface ToolShown {
   bad?: boolean;
 }
 
+/** What the conversation has used, for the status line. */
+export interface Meter {
+  /** Claude Code's session, when the model is Claude. */
+  session: string | null;
+  /** Of the last reply: what the model had before it, and wrote. */
+  usage: Usage | null;
+  /** How much the model can hold at once, when that is known. */
+  window: number | null;
+  apiMs: number;
+  /** Lines Mandrill's own edits put in and took out. */
+  added: number;
+  removed: number;
+  /** How much of a Claude plan's allowance is used, in the words of Claude Code's status line. */
+  limits?: Partial<Record<"five_hour" | "seven_day", { used_percentage: number; resets_at?: number }>>;
+}
+
 export type ChatEvent =
   /** It can be told what to do. */
   | { kind: "ready" }
@@ -33,7 +50,8 @@ export type ChatEvent =
   | { kind: "crew"; args: string[] }
   | { kind: "crewDone" }
   | { kind: "plan"; id: string }
-  | { kind: "ask"; id: number; question: AskedQuestion }
+  | { kind: "ask"; id: number; asked: Asked }
+  | { kind: "meter"; meter: Meter }
   /** Carries out a setting the user agreed to that belongs to the screen. */
   | { kind: "perform"; command: string }
   /** What the user typed meanwhile has reached the agent. */
@@ -49,7 +67,8 @@ export interface ChatMessage {
 export type ToChat =
   | { type: "say"; text: string }
   | { type: "start"; turn: TurnAsked }
-  | { type: "answer"; id: number; text: string }
+  /** One answer for each question. */
+  | { type: "answer"; id: number; answers: string[] }
   | { type: "interrupt" };
 
 export interface TurnAsked {

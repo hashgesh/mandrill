@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { ConfigSchema, configLayers, loadConfig, updateConfigFile, type Json } from "./config.js";
+import { ConfigSchema, configLayers, loadConfig, updateConfigFile, USER_ONLY, type Json } from "./config.js";
 import { readCertificates } from "./network.js";
 import { userConfigFile, type MandrillPaths } from "./paths.js";
 
@@ -121,6 +121,12 @@ const WORDS: [string, [string, string, string][]][] = [
     ["ask.mapBytes", "Size of the repository map", "Bytes, for mandrill ask"],
     ["ask.maxTurns", "Steps", TURNS],
   ]],
+  ["Status line", [
+    ["statusLine.enabled", "Show it", "The line under the input"],
+    ["statusLine.command", "Command", "Prints it, as in Claude Code, e.g. npx -y ccstatusline@latest. Empty = Mandrill's own line"],
+    ["statusLine.padding", "Space beside it", "Columns"],
+    ["statusLine.refreshInterval", "Again after", "Seconds, for a clock or the like; 0 = only when something happens"],
+  ]],
   ["Memory", [
     ["memory.enabled", "Remember", "What was done in the project, for later work"],
     ["memory.model", "Model", OWN_MODEL],
@@ -172,6 +178,7 @@ function kindOf(path: string, leaf: Leaf): Kind {
   return leaf.enum ? "choice" : leaf.type === "boolean" ? "yes" : leaf.type === "integer" || leaf.type === "number" ? "number" : leaf.type === "array" ? "list" : "text";
 }
 
+const isUserOnly = (path: string) => USER_ONLY.includes(path.split(".")[0]!);
 const orNull = (v: unknown): Value | null => (v === undefined ? null : (v as Value));
 
 /** The settings as they are for this folder. Throws when a config file cannot be read, naming it. */
@@ -181,7 +188,7 @@ export function settingViews(paths: MandrillPaths): SettingView[] {
   return WORDS.flatMap(([section, settings]) =>
     settings.map(([path, label, help]): SettingView => {
       const leaf = leafAt(path)!;
-      const userOnly = path.startsWith("network.");
+      const userOnly = isUserOnly(path);
       const mine = at(user, path);
       const theirs = userOnly || paths.plain ? undefined : at(project, path);
       const value = at(now, path);
@@ -221,7 +228,7 @@ function put(config: Json, keys: string[], value: Value | null): Json {
 export function saveSetting(paths: MandrillPaths, scope: Scope, path: string, value: Value | null): string {
   if (!wordedPaths().includes(path)) throw new Error(`There is no setting ${path}.`);
   const kind = kindOf(path, leafAt(path)!);
-  if (scope === "project" && path.startsWith("network.")) throw new Error("How this computer reaches the internet is set for you, never by a project.");
+  if (scope === "project" && isUserOnly(path)) throw new Error(`${path.startsWith("network.") ? "How this computer reaches the internet" : "The status line"} is set for you, never by a project.`);
   if (scope === "project" && paths.plain) throw new Error("This folder is no project; set it for yourself.");
   if (path === "network.caFile" && value !== null) readCertificates(String(value));
   updateConfigFile(scope === "user" ? userConfigFile() : paths.config, (c) => put(c, path.split("."), value));

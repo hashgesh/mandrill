@@ -17,13 +17,13 @@ import { externalModel } from "../core/providers.js";
 import { memoryAccess } from "../memory/access.js";
 import { withCtx } from "../obs/ledger.js";
 import { loadSkills } from "../skills/store.js";
-import type { AskedQuestion } from "../tui/commands.js";
+import type { Asked } from "../tui/commands.js";
 import { FolderGuard, WriteGuard, type WriteCheck } from "../work/contract.js";
 import { freeShell, freeShellNote } from "../work/direct.js";
 import type { CommandRunner } from "../work/gates.js";
 import { newRunId, snapshotDirty } from "../work/run.js";
 import type { Permissions } from "../work/shell.js";
-import type { ChatEvent, TurnAsked } from "./events.js";
+import type { ChatEvent, Meter, TurnAsked } from "./events.js";
 import { callShown, resultShown } from "./shown.js";
 import { loadChat, printOf, saveChat, type ChatState } from "./store.js";
 import { crewTools, type CrewDeps } from "./tools.js";
@@ -40,7 +40,7 @@ export interface TurnDeps {
   permissions: Permissions;
   look?: LookRunner;
   cli: CrewDeps["cli"];
-  ask: ((q: AskedQuestion) => Promise<string>) | null;
+  ask: ((a: Asked) => Promise<string[]>) | null;
   tell: (e: ChatEvent) => void;
   /** What the user typed since it was last asked. */
   heard: () => string[];
@@ -191,6 +191,12 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
       asked.text,
     ].join("\n");
 
+  const meter: Meter = { usage: null, window: null, apiMs: 0, added: 0, removed: 0, ...known?.meter, session: null };
+  state.meter = meter;
+  if (known?.of !== of) meter.window = null;
+  const apiBefore = meter.apiMs;
+  const metered = () => d.tell({ kind: "meter", meter: { ...meter } });
+
   const calls = new Map<string, { name: string; input: Record<string, unknown> }>();
   const go = (from: ChatState["past"]) =>
     d.talk({
@@ -234,14 +240,26 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
           const c = calls.get(r.id);
           const shown = c && resultShown(c.name, c.input, r, root);
           if (shown) d.tell({ kind: "tool", tool: shown });
+          if (!shown?.diff) return;
+          for (const l of shown.detail.split("\n")) l.startsWith("+") ? meter.added++ : l.startsWith("-") && meter.removed++;
+          metered();
+        },
+        onUsed: (u) => {
+          if (u.usage) meter.usage = u.usage;
+          if (u.window) meter.window = u.window;
+          if (u.apiMs) meter.apiMs = apiBefore + u.apiMs;
+          if (u.limit) meter.limits = { ...meter.limits, [u.limit.of]: { used_percentage: u.limit.percent, ...(u.limit.resetsAt ? { resets_at: u.limit.resetsAt } : {}) } };
+          metered();
         },
         onPast: (p) => {
           state.past = p;
+          meter.session = "session" in p ? p.session : null;
           keep();
         },
         // The messages before it are gone, and with them the places to go back to.
         onCompacted: () => {
           if (of !== "claude") state.turns.length = 0;
+          meter.usage = null;
           keep();
           d.tell({ kind: "info", text: "The conversation so far was summed up, to make room." });
         },
