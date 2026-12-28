@@ -7,17 +7,21 @@ import { buildWorkPrompt, CAPUCHIN_SYSTEM_PROMPT, shellNote, withExpertise, type
 import type { ReviewRunner } from "../agents/howler.js";
 import { buildRepairPrompt, MACAQUE_SYSTEM_PROMPT } from "../agents/macaque.js";
 import type { Shell, WorkerRole, WorkerRunner } from "../agents/worker.js";
+import type { LookRunner } from "../agents/vervet.js";
 import type { MandrillConfig } from "../core/config.js";
 import { isStatePath, type MandrillPaths } from "../core/paths.js";
 import type { AgentSpec } from "../graph/schema.js";
 import { record as recordEvent, withCtx } from "../obs/ledger.js";
 import { buildRepoMap } from "../index/map.js";
 import { IndexStoreError, loadIndex } from "../index/store.js";
+import { skillList } from "../agents/skill.js";
+import { loadSkills } from "../skills/store.js";
 import { memoryAccess } from "../memory/access.js";
 import { collectDiff } from "../review/diff.js";
 import { ReviewInputError, runReview } from "../review/review.js";
 import { compileContext } from "./context.js";
 import { WriteGuard } from "./contract.js";
+import { mayRun } from "./permit.js";
 import { judgeCommand, shellEnv, type Permissions } from "./shell.js";
 import { describeFailures, formatCommand, type CommandRunner, type GateResult } from "./gates.js";
 
@@ -79,6 +83,8 @@ export interface WorkAgents {
   command: CommandRunner;
   /** The user's word on agents' commands; absent = nobody to ask and nothing allowed beforehand. */
   permissions?: Permissions;
+  /** Looks at commands in auto mode; absent = the user is asked about them. */
+  look?: LookRunner;
 }
 
 export interface WorkOptions {
@@ -263,10 +269,11 @@ async function runWorkInner(
   // A task bound to certain files gets the notes about them; an open one, the notes its words match.
   const memory = memoryAccess(paths, config);
   const globs = [...writes, ...(opts.contextGlobs ?? [])].filter((g) => g !== "**");
-  const { mode, deny, timeoutSec } = config.work.shell;
+  const { mode, ask, deny, timeoutSec } = config.work.shell;
   const given = () => [...config.work.shell.allow, ...(agents.permissions?.rules() ?? [])];
   const shell = mode === "off" ? undefined : shellNote({ asks: agents.permissions?.asks ?? false, mode, rules: given() });
-  const brief: WorkBrief = { goal, writes, memory: memory?.related(globs.length ? { globs } : { query: goal }), gates: gateNames, repoMap, contextFiles, shell: shell ?? shellNote(null), gateRuns: gateRunLimit };
+  const skills = loadSkills(paths, config);
+  const brief: WorkBrief = { goal, writes, memory: memory?.related(globs.length ? { globs } : { query: goal }), gates: gateNames, repoMap, contextFiles, shell: shell ?? shellNote(null), gateRuns: gateRunLimit, skills: skillList(skills) };
 
   // Who changed what: agents' paths are checked and reviewed; gate commands' paths are only recorded.
   const agentFiles = new Set<string>();
@@ -382,19 +389,14 @@ async function runWorkInner(
       const judge = () => {
         let now: Map<string, string> | undefined;
         const undoable = (f: string) => strays.has(f) && (now ??= snapshotDirty(paths.root)).get(f) === strays.get(f);
-        return judgeCommand(command, guard, { mode: mode === "allow" ? "allow" : "ask", allow: given(), deny, gates: commands, undoable });
+        return judgeCommand(command, guard, { mode: mode === "off" ? "ask" : mode, allow: given(), ask, deny, gates: commands, undoable });
       };
       const no = (reason: string) => {
         denied.push(`Bash ${command.split("\n")[0]!.slice(0, 200)}: ${reason}`);
         return { text: `Not run: ${reason}`, isError: true };
       };
-      const verdict = judge();
-      if (verdict.kind === "refuse") return no(verdict.reason);
-      if (verdict.kind === "ask") {
-        if (!agents.permissions?.asks) return no("it needs the user's permission, and nobody can be asked now. Go on without it.");
-        const answer = await agents.permissions.request({ agent: nameOf(role), command, why, rules: verdict.rules }, () => judge().kind === "allow", opts.signal);
-        if (!answer.allow) return no(answer.note ? `the user said no: ${answer.note}` : "the user said no. Go on without it.");
-      }
+      const refused = await mayRun(judge, { root: paths.root, agent: nameOf(role), command, why, task: goal, mode, model: config.work.shell.model ?? config.model, permissions: agents.permissions, look: agents.look, signal: opts.signal, onEvent: opts.onEvent });
+      if (refused !== null) return no(refused);
       opts.signal?.throwIfAborted();
       const gate = commands.includes(command);
       const before = snapshotDirty(paths.root);
@@ -445,6 +447,7 @@ async function runWorkInner(
         : undefined,
       shell: shell ? inTurn : undefined,
       recall: memory?.recall,
+      skills,
       signal: opts.signal,
     });
     record.costUsd += run.costUsd;

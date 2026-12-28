@@ -31,6 +31,7 @@ const DISPLAY: Record<AgentName, string> = {
   gibbon: "Gibbon",
   capuchin: "Capuchin",
   macaque: "Macaque",
+  vervet: "Vervet",
   team: "Team lead",
 };
 

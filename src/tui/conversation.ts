@@ -1,8 +1,11 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { AskOutput, Intent } from "../agents/bonobo.js";
-import { supportedModels } from "../agents/sdk.js";
+import { modelSources, type ModelSource } from "../agents/models.js";
 import { ASK_ENV, type PermissionMessage, type PermissionReply } from "../cli-ask.js";
-import { MODEL_ENV } from "../core/config.js";
+import { loadConfig, MODEL_ENV, saveUserModel } from "../core/config.js";
+import { providerViews, removeProvider, saveProvider, type ProviderEdit, type ProviderView } from "../core/provider-edit.js";
+import { modelProblems } from "../core/providers.js";
+import { loadSkills, type Skill } from "../skills/store.js";
 import { findRepoRoot, type MandrillPaths } from "../core/paths.js";
 import { updateNotice } from "../core/update.js";
 import { currentBranch } from "../graph/merge.js";
@@ -11,7 +14,7 @@ import type { Graph, GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
 import type { PermissionAnswer, PermissionQuestion } from "../work/shell.js";
 import { agentsIn } from "./agents.js";
-import { COMMANDS, intentsFor, parseInput, talkOf, withAnswers, type AskedQuestion, type ModelChoice } from "./commands.js";
+import { COMMANDS, intentsFor, parseInput, talkOf, withAnswers, type AskedQuestion, type ModelGroup } from "./commands.js";
 import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, type PlanRow, type Snapshot } from "./data.js";
 import type { DoStep } from "./graph.js";
 import { panelRows, type PanelRow, type Tab } from "./panel.js";
@@ -23,6 +26,9 @@ import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loa
  */
 
 const TICK_MS = 1000;
+/** How long the model list is good for, and how long a source may take before the list says so. */
+const MODELS_KEPT_MS = 60_000;
+const MODELS_WAIT_MS = 15_000;
 
 export type Entry = SessionEntry;
 
@@ -80,6 +86,8 @@ export function stepLabel(args: string[]): string | null {
   if (command === "do") return args.includes("--allow-dirty") ? "Going on with the change" : "Making the change";
   if (command === "review") return "Reviewing the uncommitted changes";
   if (command === "describe") return "Describing the project";
+  if (command === "permissions" || (command === "skill" && rest[0] === "list")) return null;
+  if (command === "skill") return { add: `Adding skills from ${rest.at(-1)}`, update: "Updating the added skills", remove: `Removing the skills ${rest.at(-1)}`, run: `Carrying out the skill ${rest[1]}` }[rest[0]!] ?? null;
   if (command === "index") return "Summarizing the repository";
   if (command === "run") return `Running plan ${rest.at(-1)}`;
   if (command === "update") return "Updating Mandrill";
@@ -120,8 +128,8 @@ export interface ConversationState {
   model: string;
   /** Every tool call and command, rather than a line for each agent. */
   verbose: boolean;
-  /** For the /model list; undefined until read. */
-  models?: ModelChoice[];
+  /** For the /model list, source by source as each answers; undefined until asked for. */
+  models?: ModelGroup[];
   busy: Busy | null;
   snap: Snapshot | null;
   /** What each running node is doing, from the run's own progress lines. */
@@ -159,15 +167,18 @@ export interface ConversationOptions {
   continueLast?: boolean;
   /** Installed another way than from npm: no notice of a new version there, and no /update. */
   ownInstaller?: boolean;
+  /** Where the /model list comes from; tests give their own. */
+  sources?: (cwd: string) => ModelSource[];
   /** What /help says; the TUI's keys are not the desktop app's. */
   help: string;
   onPanel: (tab: Tab) => void;
+  onProviders: () => void;
   onQuit: () => void;
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-const AT_WORK: Record<string, string> = { plan: "planning", review: "reviewing", index: "indexing", describe: "reading the project", do: "working" };
+const AT_WORK: Record<string, string> = { plan: "planning", review: "reviewing", index: "indexing", describe: "reading the project", do: "working", skill: "working" };
 /** The agent a command starts with, shown until its output names one. */
 const LEAD: Record<string, string> = { plan: "Silverback", review: "Howler", index: "Tarsier", describe: "Chimp", do: "Capuchin", ask: "Bonobo" };
 
@@ -180,8 +191,11 @@ export class Conversation {
   private timer: NodeJS.Timeout | null = null;
   private listeners = new Set<() => void>();
   private told = false;
+  private modelsAt = 0;
+  private modelsWithClaude = false;
   /** Read when an "@" mention starts, and again after each command (it may have added files). */
   private files: string[] | null = null;
+  private known: Skill[] | null = null;
 
   constructor(readonly o: ConversationOptions) {
     this.dir = sessionsDir(o.paths.root);
@@ -189,7 +203,7 @@ export class Conversation {
     const settings = loadSettings(this.dir);
     const last = o.continueLast ? listSessions(this.dir)[0] : undefined;
     this.state = {
-      model: settings.model ?? o.model,
+      model: process.env[MODEL_ENV] || settings.model || o.model,
       verbose: settings.verbose ?? false,
       busy: null,
       snap: null,
@@ -268,17 +282,92 @@ export class Conversation {
 
   /** The repository's files, for "@" mentions. */
   mentionFiles = (): string[] => (this.files ??= repoFiles(this.o.paths.root));
+  /** The skills to use; read again after each command, which may have added some. */
+  skills = (): Skill[] => {
+    if (this.known) return this.known;
+    try {
+      this.known = loadSkills(this.o.paths, loadConfig(this.o.paths.config));
+    } catch {
+      return []; // the config's error is told where it is used
+    }
+    return this.known;
+  };
+
+  // The providers screen. Keys pass through here only; they are never part of the conversation or its history.
+  providers(): ProviderView[] {
+    try {
+      loadConfig(this.o.paths.config);
+    } catch {
+      // The ones built in are there without it.
+    }
+    return providerViews();
+  }
+  /** What is wrong with it, or "" once it is saved. */
+  private change(act: () => void): string {
+    try {
+      act();
+    } catch (err) {
+      return (err as Error).message;
+    }
+    this.modelsAt = 0;
+    this.providers(); // as they are now
+    if (this.state.models) void this.loadModels(this.modelsWithClaude);
+    return "";
+  }
+  saveProvider = (edit: ProviderEdit): string => this.change(() => saveProvider(edit));
+  removeProvider = (name: string): string => this.change(() => removeProvider(name));
+  /** Asks a provider for its models, which costs nothing; says what came of it. */
+  async testProvider(name: string): Promise<{ ok: boolean; said: string }> {
+    this.providers();
+    const source = (this.o.sources ?? modelSources)(this.o.paths.root).find((s) => s.name === name);
+    if (!source) return { ok: false, said: "there is no such provider" };
+    if (source.missing) return { ok: false, said: "it needs an API key" };
+    try {
+      const n = (await source.list()).length;
+      return { ok: true, said: `answers, ${n} model${n === 1 ? "" : "s"}` };
+    } catch (err) {
+      return { ok: false, said: (err as Error).message.split("\n")[0]! };
+    }
+  }
   sessions = (): SessionInfo[] => listSessions(this.dir);
 
-  /** The model list, once: asked of the Agent SDK, which costs nothing. */
-  async loadModels(): Promise<void> {
-    if (this.state.models) return;
+  /**
+   * Reads the model list, which costs nothing. Called as often as the list is looked at; read again after a while, as
+   * a server may have started or a key been set. `claude` is false while Claude Code's program is not here yet.
+   */
+  async loadModels(claude = true): Promise<void> {
+    const recent = Date.now() - this.modelsAt < MODELS_KEPT_MS;
+    if (recent && this.modelsWithClaude === claude) return;
+    this.modelsAt = Date.now();
+    this.modelsWithClaude = claude;
+    const { root, config } = this.o.paths;
     try {
-      this.set({ models: await supportedModels(this.o.paths.root) });
-    } catch (err) {
-      this.set({ models: [] });
-      this.bad(`Could not read the models: ${(err as Error).message}. /model <id> still sets one.`);
+      loadConfig(config); // the providers it names
+    } catch {
+      // Its error is told where the config is used; the built-in providers are there without it.
     }
+    const before = this.state.models ?? [];
+    const sources = (this.o.sources ?? modelSources)(root).map((s) => (s.name === "claude" && !claude ? { ...s, missing: "Claude Code is not here yet" } : s));
+    const group = (s: ModelSource): ModelGroup => {
+      const models = s.missing ? [] : (before.find((g) => g.name === s.name)?.models ?? []);
+      return { name: s.name, loading: !s.missing && !models.length, models, problem: s.missing };
+    };
+    this.set({ models: sources.map(group) });
+    const settle = (name: string, change: Partial<ModelGroup>) => this.set({ models: this.state.models!.map((g) => (g.name === name ? { ...g, loading: false, ...change } : g)) });
+    await Promise.all(
+      sources
+        .filter((s) => !s.missing)
+        .map(async (s) => {
+          const late = setTimeout(() => settle(s.name, { problem: "does not answer; /model <id> still sets one" }), MODELS_WAIT_MS);
+          try {
+            settle(s.name, { models: await s.list(), problem: null });
+          } catch (err) {
+            settle(s.name, { models: [], problem: (err as Error).message.split("\n")[0]! });
+          } finally {
+            clearTimeout(late);
+          }
+        }),
+    );
   }
 
   panel(tab: Tab): PanelRow[] {
@@ -360,6 +449,8 @@ export class Conversation {
     lead?: string[];
     /** The command as verbose shows it. */
     shown?: string;
+    /** `command` is a line for the system's own shell. */
+    shell?: boolean;
   }): void {
     if (this.child) return this.info("Busy with the last command; esc interrupts it.");
     const echo = p.echoStdout ?? true;
@@ -369,6 +460,8 @@ export class Conversation {
     this.set({ busy: { label: p.busy, since: started }, crew: p.lead ?? [], ...(run ? { graphShown: true } : {}) }); // a plan at work shows its graph
     const proc = spawn(p.command, p.args, {
       cwd: this.o.paths.root,
+      shell: p.shell ?? false,
+      windowsHide: true, // else each command flashes a console over the desktop app
       env: { ...process.env, NO_COLOR: "1", [MODEL_ENV]: this.state.model, ...(p.own ? { ...this.o.cli.env, [ASK_ENV]: "1" } : {}) },
       stdio: ["pipe", "pipe", "pipe", ...(p.own ? (["ipc"] as const) : [])],
     }) as ChildProcessWithoutNullStreams;
@@ -394,6 +487,7 @@ export class Conversation {
     proc.on("close", (code, signal) => {
       this.child = null;
       this.files = null;
+      this.known = null;
       this.set({ permit: null, busy: null, crew: [], phases: {}, planPhase: null, ...(run ? { graphShown: false } : {}) }); // back to the conversation, where the result is
       const took = duration(Date.now() - started);
       if (code !== 0) this.bad(signal || code === 130 ? `interrupted after ${took}` : `exited with ${code} after ${took}`);
@@ -428,7 +522,7 @@ export class Conversation {
       own: true,
       then,
       echoStdout,
-      lead: args.includes("--questions") ? ["Silverback"] : args.includes("--save") || !LEAD[name] ? [] : [LEAD[name]!],
+      lead: args.includes("--questions") ? ["Silverback"] : args.includes("--save") ? [] : name === "skill" && args[1] === "run" ? ["Capuchin"] : LEAD[name] ? [LEAD[name]] : [],
       shown: ["mandrill", ...args].map((a) => (/^[\w./=-]+$/.test(a) ? a : JSON.stringify(a))).join(" "),
     });
   }
@@ -535,7 +629,7 @@ export class Conversation {
   /** Plain text: Bonobo answers it, or says what it asks for and code starts that. */
   private askBonobo(text: string): void {
     const { planning, snap, entries } = this.state;
-    const intents = intentsFor({ stage: planning?.stage, state: snap?.state, hasPlan: !!snap });
+    const intents = intentsFor({ stage: planning?.stage, state: snap?.state, hasPlan: !!snap, hasSkills: this.skills().length > 0 });
     const situation = [
       snap && planFacts(snap),
       planning?.stage === "reviewing" && "The user is reviewing that plan before it runs.",
@@ -553,11 +647,17 @@ export class Conversation {
           // Handled with an intent that was not offered.
         }
         if (!said || !intents.includes(said.intent)) return this.bad("Could not tell what that asks for. /do, /plan or /review say it directly.");
+        if (said.intent === "skill") return this.runSkill(said.skill ?? "", text);
         // The user's own words go on; what they point back to is added, never put in their place.
         this.startWork(said.intent, said.context ? `${text}\n\nWhat this refers to, from the conversation: ${said.context}` : text, said.answer, { planning, snap });
       },
       false,
     );
+  }
+  /** Capuchin does what a skill says; what was said before comes along, as a skill may have asked something back. */
+  private runSkill(name: string, request: string): void {
+    const talk = talkOf(this.state.entries);
+    this.runCli(["skill", "run", name, ...(talk ? [`--conversation=${talk}`] : []), "--", ...(request ? [request] : [])], (code, stdout) => code === 0 && this.add({ kind: "answer", text: stdout.trim() }), false);
   }
   /** `on`: the plan and the stage Bonobo was told of, which its pick is about. */
   private startWork(intent: Intent, task: string, reply: string, on: Pick<ConversationState, "planning" | "snap">): void {
@@ -596,6 +696,7 @@ export class Conversation {
     const action = parseInput(text, this.state.snap?.graph.id ?? null);
     if (!action) return;
     if (action.kind === "panel") return this.o.onPanel(action.tab); // looked at and closed; nothing for the conversation
+    if (action.kind === "providers") return this.o.onProviders();
     if (action.kind === "clear") return this.set({ session: newSessionId(), entries: [], planning: null }); // the old one stays on disk for /resume
     if (action.kind === "resume") {
       // Typed in the conversation being left, so it is not part of either.
@@ -613,7 +714,9 @@ export class Conversation {
       case "ask":
         return this.askBonobo(action.text);
       case "shell":
-        return this.runProcess({ label: action.command, busy: "shell", command: process.env.SHELL || "/bin/sh", args: ["-c", action.command] });
+        return process.platform === "win32"
+          ? this.runProcess({ label: action.command, busy: "shell", command: action.command, args: [], shell: true })
+          : this.runProcess({ label: action.command, busy: "shell", command: process.env.SHELL || "/bin/sh", args: ["-c", action.command] });
       case "cli": {
         const [name, arg] = action.args as [string, string];
         if (name === "plan" || name === "do") {
@@ -626,13 +729,24 @@ export class Conversation {
         if (name === "update" && this.o.ownInstaller) return this.info("This copy came with its own installer; install the newer version over it.");
         return this.runCli(action.args);
       }
+      case "skill":
+        return this.runSkill(action.name, action.request);
       case "quit":
         return this.o.onQuit();
       case "model": {
         if (!action.target) return this.info(`Model: ${this.state.model}. Type /model and a space to pick another.`);
         this.set({ model: action.target });
         this.keep({ model: action.target });
-        return this.info(`Model: ${action.target}, for every agent from the next command on (a model set per agent in .mandrill/config.json still wins).`);
+        this.info(`Model: ${action.target}, for every agent from the next command on (a model set per agent in .mandrill/config.json still wins).`);
+        // Said now rather than when the first agent fails; and one that cannot be used is no default for other projects.
+        const problems = modelProblems([action.target]);
+        if (problems.length) return this.bad(problems.join("\n"));
+        try {
+          saveUserModel(action.target);
+        } catch (err) {
+          this.bad(`Kept for this project only: ${(err as Error).message}`);
+        }
+        return;
       }
       case "verbose": {
         const on = action.on ?? !this.state.verbose;

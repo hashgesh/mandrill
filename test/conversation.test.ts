@@ -1,7 +1,9 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { ModelSource } from "../src/agents/models.js";
+import { loadConfig } from "../src/core/config.js";
 import { mandrillPaths } from "../src/core/paths.js";
 import { Conversation, type ConversationOptions, type ConversationState } from "../src/tui/conversation.js";
 import { tempRepo } from "./helpers.js";
@@ -24,6 +26,7 @@ function talkTo(cases: string, over: Partial<ConversationOptions> = {}): Convers
     ownInstaller: true, // asks npm nothing
     help: "HELP",
     onPanel: () => {},
+    onProviders: () => {},
     onQuit: () => {},
     ...over,
   });
@@ -111,6 +114,34 @@ describe("Conversation", () => {
     talk.submit('!echo "[$EXTRA]"');
     await until(talk, (s) => !s.busy);
     expect(said(talk.state, "out")[1]).toBe("[]");
+  });
+
+  it("keeps the picked model for the plain CLI and for projects that choose none, and says when it cannot be used", () => {
+    const talk = talkTo("");
+    const elsewhere = tempRepo();
+    talk.submit("/model ollama/x");
+    talk.submit("/model openai/x");
+    expect(said(talk.state, "bad").join()).toMatch(/OPENAI_API_KEY/);
+    expect([loadConfig(talk.o.paths.config).model, loadConfig(mandrillPaths(elsewhere).config).model]).toEqual(["openai/x", "ollama/x"]);
+    mkdirSync(path.join(elsewhere, ".mandrill"));
+    writeFileSync(mandrillPaths(elsewhere).config, JSON.stringify({ model: "theirs" }));
+    expect(loadConfig(mandrillPaths(elsewhere).config).model).toBe("theirs");
+  });
+
+  it("lists each source's models as it answers, and why one has none", async () => {
+    let answer = (_: { value: string; displayName: string; description: string }[]) => {};
+    const source = (name: string, list: ModelSource["list"], missing: string | null = null): ModelSource => ({ name, list, missing });
+    const asked = vi.fn(async () => [{ value: "b/1", displayName: "b/1", description: "" }]);
+    const talk = talkTo("", { sources: () => [source("claude", () => new Promise((r) => (answer = r))), source("b", asked), source("c", () => Promise.reject(new Error("no server"))), source("d", asked, "set D_KEY")] });
+    const all = talk.loadModels();
+    const s = await until(talk, (s) => s.models?.[1]?.models.length === 1 && s.models[2]!.problem !== null);
+    expect(s.models!.map((g) => [g.name, g.loading, g.models.length, g.problem])).toEqual([["claude", true, 0, null], ["b", false, 1, null], ["c", false, 0, "no server"], ["d", false, 0, "set D_KEY"]]);
+    answer([{ value: "sonnet", displayName: "Sonnet", description: "" }]);
+    await all;
+    await talk.loadModels();
+    expect([talk.state.models![0]!.models.length, asked.mock.calls.length]).toEqual([1, 1]); // not asked again at once
+    void talk.loadModels(false);
+    expect(talk.state.models![0]!.problem).toMatch(/Claude Code/);
   });
 
   it("starts and resumes conversations, opens panels and quits without running anything", () => {

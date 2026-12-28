@@ -6,6 +6,8 @@ import { mandrillServer, runQuery, tool } from "./sdk.js";
 import { AgentError } from "./errors.js";
 import { enforcePolicy } from "./policy.js";
 import { recallTool, type Recall } from "./recall.js";
+import { skillTool } from "./skill.js";
+import type { Skill } from "../skills/store.js";
 
 /**
  * Shared runtime for the agents that change code: Capuchin (work) and Macaque
@@ -38,6 +40,10 @@ export interface WorkerRequest {
   shell?: Shell;
   /** The recall tool; absent = no project memory. */
   recall?: Recall;
+  /** Skills it may look into. */
+  skills?: Skill[];
+  /** The summary is an answer to the user rather than a note on a change. */
+  answers?: boolean;
   signal?: AbortSignal;
 }
 
@@ -93,8 +99,12 @@ export type WorkerRunner = (req: WorkerRequest) => Promise<WorkerRun>;
 export const READ_TOOLS = ["Read", "Grep", "Glob"];
 export const WRITE_TOOLS = ["Edit", "Write"];
 
-function workerJsonSchema(): Record<string, unknown> {
-  const { $schema: _ignored, ...schema } = z.toJSONSchema(WorkerOutputSchema) as Record<string, unknown>;
+const AnswerSchema = WorkerOutputSchema.extend({
+  summary: z.string().describe("Your answer to the user, in Markdown: all they will see. Everything the skill says to present, or what you did, or the question that has to be answered first"),
+});
+
+function workerJsonSchema(answers = false): Record<string, unknown> {
+  const { $schema: _ignored, ...schema } = z.toJSONSchema(answers ? AnswerSchema : WorkerOutputSchema) as Record<string, unknown>;
   return schema;
 }
 
@@ -102,7 +112,7 @@ export const runWorker: WorkerRunner = async (req) => {
   const denied: string[] = [];
   const policy = enforcePolicy(
     req.guard,
-    { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines, gateTool: !!req.gateRuns, shellTool: !!req.shell, recallTool: !!req.recall },
+    { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines, gateTool: !!req.gateRuns, shellTool: !!req.shell, recallTool: !!req.recall, skillTool: !!req.skills?.length },
     denied,
   );
   const handler = req.gateRuns && gateRunHandler(req.gateRuns);
@@ -134,6 +144,7 @@ export const runWorker: WorkerRunner = async (req) => {
         ]
       : []),
     ...(req.recall ? [recallTool(req.recall)] : []),
+    ...(req.skills?.length ? [skillTool(req.skills)] : []),
   ];
   const mcpServers = tools.length ? mandrillServer(tools) : undefined;
   const name = req.as ?? (req.role === "capuchin" ? "Capuchin" : "Macaque");
@@ -154,7 +165,7 @@ export const runWorker: WorkerRunner = async (req) => {
       hooks: policy.hooks,
       canUseTool: policy.canUseTool,
       settingSources: [],
-      outputFormat: { type: "json_schema", schema: workerJsonSchema() },
+      outputFormat: { type: "json_schema", schema: workerJsonSchema(req.answers) },
     },
     req.signal,
     req.as,

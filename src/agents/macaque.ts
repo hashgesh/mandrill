@@ -1,4 +1,5 @@
 import { memorySection } from "./recall.js";
+import { skillsSection } from "./skill.js";
 import { gateRunsNote, section, type WorkBrief } from "./capuchin.js";
 
 /**
@@ -54,6 +55,7 @@ export function buildRepairPrompt(brief: RepairBrief): string {
     ...gateRunsNote(brief.gateRuns),
     ...(brief.repoMap ? ["<repository_map>", brief.repoMap, "</repository_map>", ""] : []),
     ...memorySection(brief.memory),
+    ...skillsSection(brief.skills),
     "Fix the failures.",
   ].join("\n");
 }

@@ -8,7 +8,8 @@ import { bonobo, INTENTS, type Intent } from "./agents/bonobo.js";
 import { collect, explicitFlag } from "./cli-helpers.js";
 import { ROSTER } from "./agents/roster.js";
 import { describeProject } from "./agents/describe.js";
-import { supportedModels, traceTools } from "./agents/sdk.js";
+import { traceTools } from "./agents/sdk.js";
+import { modelSources } from "./agents/models.js";
 import { chimp } from "./agents/chimp.js";
 import { mandrill, mandrillKeep, mandrillRescue } from "./agents/mandrill.js";
 import { externalModels } from "./agents/openai.js";
@@ -17,13 +18,18 @@ import { baboon, orangutan } from "./agents/plan-reviewers.js";
 import { silverback, silverbackQuestions, type Interview } from "./agents/silverback.js";
 import { tarsier } from "./agents/tarsier.js";
 import { runWorker } from "./agents/worker.js";
+import { skillList } from "./agents/skill.js";
+import { vervet } from "./agents/vervet.js";
+import { addRules, changePermissions, readPermissions, removeRule, RULE_KINDS, SHELL_MODES, type RuleKind, type ShellMode } from "./core/permissions.js";
+import { runSkill } from "./skills/run.js";
+import { addedSources, addSkills, findSkill, loadSkills, removeSkills, SkillError } from "./skills/store.js";
 import { checkModels, ConfigError, loadConfig } from "./core/config.js";
 import { initProject } from "./core/init.js";
 import { memoryAccess } from "./memory/access.js";
 import { describe } from "./memory/describe.js";
 import { loadDescription } from "./memory/store.js";
 import { finishedDo, finishedRun, remember } from "./memory/remember.js";
-import { providerKey, providers } from "./core/providers.js";
+import { keyNote, providers } from "./core/providers.js";
 import { ScanError } from "./index/files.js";
 import { runGraph } from "./graph/execute.js";
 import { GitError, headCommit } from "./graph/git.js";
@@ -239,10 +245,12 @@ program
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
     const memory = memoryAccess(paths, config);
-    const { intent, answer, context } = await bonobo({
+    const skills = intents.includes("skill") ? loadSkills(paths, config) : [];
+    const said = await bonobo({
       cwd: paths.root,
       message: text,
-      intents: intents as Intent[],
+      intents: (skills.length ? intents : intents.filter((i) => i !== "skill")) as Intent[],
+      skills: skillList(skills) || undefined,
       situation: flags.situation,
       conversation: flags.conversation,
       repoMap: planningMap(paths, config.ask.mapBytes, (e) => console.error(e)),
@@ -253,9 +261,12 @@ program
       maxTurns: config.ask.maxTurns,
       signal: ac.signal,
     });
-    if (flags.json) console.log(JSON.stringify({ intent, answer, context }));
+    const { intent, answer, context } = said;
+    const skill = intent === "skill" ? findSkill(skills, said.skill ?? "")?.id : undefined;
+    if (intent === "skill" && !skill) throw new AgentError(`Bonobo named a skill there is not: ${said.skill}.`);
+    if (flags.json) console.log(JSON.stringify({ intent, answer, context, ...(skill ? { skill } : {}) }));
     else if (intent === "answer") console.log(answer);
-    else console.log(`This is work for mandrill ${intent}. Nothing was changed.`);
+    else console.log(`This is work for mandrill ${skill ? `skill run ${skill}` : intent}. Nothing was changed.`);
   });
 
 program
@@ -301,7 +312,7 @@ program
       const { record, recordPath } = await runWork(
         paths,
         config,
-        { worker: runWorker, reviewer: howler, command: runCommandGate, permissions: permissions(paths.root, asker()) },
+        { worker: runWorker, reviewer: howler, command: runCommandGate, permissions: permissions(paths.root, asker()), look: vervet },
         {
           goal: task.join(" "),
           writes: flags.writes,
@@ -438,7 +449,7 @@ program
       ac.abort();
     });
     const runConfig = flags.concurrency ? { ...config, run: { ...config.run, concurrency: flags.concurrency } } : config;
-    const result = await runGraph(paths, runConfig, graph, { worker: runWorker, reviewer: howler, command: runCommandGate, permissions: permissions(paths.root, asker()), explorer: gibbon, staffer: mandrill, rescuer: mandrillRescue }, {
+    const result = await runGraph(paths, runConfig, graph, { worker: runWorker, reviewer: howler, command: runCommandGate, permissions: permissions(paths.root, asker()), look: vervet, explorer: gibbon, staffer: mandrill, rescuer: mandrillRescue }, {
       allowDirty: flags.allowDirty,
       signal: ac.signal,
       onEvent: (e) => {
@@ -586,34 +597,170 @@ program
 
 program
   .command("models")
-  .description("The models the agents can use: Claude's, as Claude Code offers them to this account, or those of another provider.")
-  .argument("[provider]", "list this provider's models (see mandrill providers)")
+  .description("The models the agents can use: Claude's, as Claude Code offers them to this account, and those of the other providers that can be reached.")
+  .argument("[provider]", "only this provider's models (see mandrill providers)")
   .option("--json", "print them as JSON")
   .action(async (name: string | undefined, flags: { json?: boolean }) => {
     if (name) {
-      const root = findRepoRoot(process.cwd());
-      if (root) loadConfig(mandrillPaths(root).config);
+      loadConfig(mandrillPaths(findRepoRoot(process.cwd()) ?? process.cwd()).config);
       const provider = providers().find((p) => p.name === name);
       if (!provider) throw new UsageError(`There is no provider "${name}". Known: ${providers().map((p) => p.name).join(", ")}.`);
       const ids = (await externalModels(provider)).map((id) => `${name}/${id}`);
       console.log(flags.json ? JSON.stringify(ids, null, 2) : ids.join("\n"));
       return;
     }
-    const models = await supportedModels(process.cwd());
+    loadConfig(mandrillPaths(findRepoRoot(process.cwd()) ?? process.cwd()).config); // the providers it names
+    const read = await Promise.all(
+      modelSources(process.cwd()).map(async (s) => {
+        if (s.missing) return { name: s.name, models: [], problem: s.missing };
+        return s.list().then((models) => ({ name: s.name, models, problem: null }), (err: Error) => ({ name: s.name, models: [], problem: err.message.split("\n")[0]! }));
+      }),
+    );
+    const models = read.flatMap((r) => r.models);
     if (flags.json) console.log(JSON.stringify(models, null, 2));
-    else for (const m of models) console.log(`${m.value.padEnd(22)} ${m.displayName.padEnd(22)} ${m.description}`);
+    else for (const m of models) console.log(`${m.value.padEnd(22)} ${m.displayName === m.value ? "" : `${m.displayName.padEnd(22)} ${m.description}`}`.trimEnd());
+    for (const r of read) if (r.problem) console.error(`${r.name}: ${r.problem}`);
+    if (!models.length) process.exitCode = EXIT_ERROR;
   });
 
 program
   .command("providers")
-  .description('Model providers beside Claude, and whether their API key is set. Use a model as "<provider>/<model id>".')
+  .description('Model providers beside Claude, and whether their API key is set. Use a model as "<provider>/<model id>". /providers in Mandrill\'s own screen adds them and their keys.')
   .action(() => {
-    const root = findRepoRoot(process.cwd());
-    if (root) loadConfig(mandrillPaths(root).config);
+    loadConfig(mandrillPaths(findRepoRoot(process.cwd()) ?? process.cwd()).config);
     for (const p of providers()) {
-      const key = p.keyEnv === null ? "no key needed" : `${p.keyEnv} ${providerKey(p) === undefined ? "is not set" : "is set"}`;
-      console.log(`${p.name.padEnd(12)} ${p.baseUrl.padEnd(58)} ${key}`);
+      console.log(`${p.name.padEnd(12)} ${p.baseUrl.padEnd(58)} ${keyNote(p)}`);
     }
+  });
+
+const skillCommand = program
+  .command("skill")
+  .alias("skills")
+  .alias("plugin")
+  .description("Skills (SKILL.md files, alone or in Claude Code plugins): list them, add a repository's or a folder's, run one.");
+
+skillCommand
+  .command("list", { isDefault: true })
+  .description("The skills there are, and where they come from.")
+  .option("--json", "print them as JSON")
+  .action((flags: { json?: boolean }) => {
+    const paths = mandrillPaths(findRepoRoot(process.cwd()) ?? process.cwd());
+    const config = loadConfig(paths.config);
+    const skills = loadSkills(paths, config);
+    if (flags.json) return console.log(JSON.stringify(skills, null, 2));
+    if (!config.skills.enabled) return console.log('Skills are off ("skills": { "enabled": false } in the config).');
+    if (!skills.length) return console.log("No skills yet. Add some from a repository or a folder: mandrill skill add <owner/repo>");
+    for (const s of skills) console.log(`${s.id.padEnd(34)} ${s.from === "project" ? "(project) " : ""}${s.description.length > 110 ? `${s.description.slice(0, 109)}…` : s.description}`);
+    const sources = [...addedSources(), ...addedSources(paths).map((s) => ({ ...s, name: `${s.name} (project)` }))];
+    if (sources.length) console.log("\nAdded:");
+    for (const s of sources) console.log(`${s.name.padEnd(34)} ${s.from}${s.commit ? ` at ${s.commit.slice(0, 7)}` : ""}`);
+  });
+
+const PROJECT_OPTION = ["--project", "in this project's .mandrill/skills, for everyone who works on it, rather than for you in every project"] as const;
+const skillPlace = (flags: { project?: boolean }) => (flags.project ? repoPaths() : null);
+const tellAdded = ({ source, skills }: ReturnType<typeof addSkills>) => {
+  console.log(`${source.name}: ${skills.length} skill(s) from ${source.from}${source.commit ? ` at ${source.commit.slice(0, 7)}` : ""}`);
+  for (const s of skills) console.log(`  ${s.id}`);
+};
+
+skillCommand
+  .command("add")
+  .description("Add the skills of a repository or a folder. Of a plugin only its skills are used, not its hooks, servers or commands.")
+  .argument("<source>", "owner/repo on GitHub, a git address, or a folder")
+  .option(...PROJECT_OPTION)
+  .action((source: string, flags: { project?: boolean }) => tellAdded(addSkills(source, skillPlace(flags))));
+
+skillCommand
+  .command("update")
+  .description("Get the added skills again from where they came.")
+  .argument("[name]", "only these, by the name they were added as")
+  .option(...PROJECT_OPTION)
+  .action((name: string | undefined, flags: { project?: boolean }) => {
+    const place = skillPlace(flags);
+    const wanted = addedSources(place).filter((s) => !name || s.name === name);
+    if (!wanted.length) throw new SkillError(name ? `No skills were added as "${name}".` : "No skills were added yet.");
+    for (const s of wanted) tellAdded(addSkills(s.from, place));
+  });
+
+skillCommand
+  .command("remove")
+  .description("Remove skills that were added.")
+  .argument("<name>", "the name they were added as, e.g. skill-hive")
+  .option(...PROJECT_OPTION)
+  .action((name: string, flags: { project?: boolean }) => {
+    removeSkills(name, skillPlace(flags));
+    console.log(`Removed ${name}.`);
+  });
+
+skillCommand
+  .command("run")
+  .description("Have Capuchin carry out a skill. Commands that change git are always asked about.")
+  .argument("<skill>", "its name, with its plugin if others share it: git-workflow:review")
+  .argument("[request...]", "what you want of it, in plain words")
+  .option("--conversation <text>", "what was said before")
+  .action(async (name: string, request: string[], flags: { conversation?: string }) => {
+    const paths = repoPaths("skill");
+    const config = loadConfig(paths.config);
+    checkModels(config, "skill");
+    const ac = new AbortController();
+    process.once("SIGINT", () => ac.abort());
+    console.error("Capuchin is working…");
+    const done = await runSkill(
+      paths,
+      config,
+      { worker: runWorker, command: runCommandGate, permissions: permissions(paths.root, asker()), look: vervet },
+      loadSkills(paths, config),
+      { skill: name, request: request.join(" "), conversation: flags.conversation, signal: ac.signal, onEvent: (e) => console.error(e) },
+    );
+    console.log([done.answer, done.notes && `Note: ${done.notes}`, done.files.length && `Changed and uncommitted: ${done.files.join(", ")}`].filter(Boolean).join("\n\n"));
+  });
+
+const permissionsCommand = program
+  .command("permissions")
+  .description("Which commands agents may run here: allowed, asked about or denied. Deny goes before ask, and ask before allow.");
+/** In a folder that is no repository the rules wait for the day it is one. */
+const permissionsRoot = () => findRepoRoot(process.cwd()) ?? process.cwd();
+
+permissionsCommand
+  .command("list", { isDefault: true })
+  .description("The mode and the rules that count here, yours and the config's.")
+  .action(() => {
+    const root = permissionsRoot();
+    const { shell } = loadConfig(mandrillPaths(root).config).work;
+    const own = readPermissions(root);
+    console.log(`mode   ${shell.mode}${own.mode ? "" : " (from the config)"}`);
+    for (const kind of RULE_KINDS) for (const r of new Set([...shell[kind], ...own[kind]])) console.log(`${kind.padEnd(6)} ${r}${own[kind].includes(r) ? "" : " (from the config)"}`);
+    console.log(`\nGates and plain reads always run. "npm test" is that command only, "npm test *" also with anything after it.`);
+  });
+
+for (const kind of RULE_KINDS) {
+  permissionsCommand
+    .command(kind)
+    .description({ allow: "Run these commands without asking.", ask: "Always ask about these commands, whatever else allows them.", deny: "Never run these commands." }[kind])
+    .argument("<rule...>", 'a command, or its start and " *", e.g. "npm run lint *"')
+    .action((rule: string[]) => {
+      const text = rule.join(" ").trim().replace(/^Bash\((.*)\)$/, "$1").replace(/:\*$/, " *"); // as Claude Code writes them
+      if (!text || text === "*") throw new UsageError(`Name a command. For every command there is the mode: mandrill permissions mode <${SHELL_MODES.join("|")}>`);
+      addRules(permissionsRoot(), kind satisfies RuleKind, [text]);
+      console.log(`${kind} ${text}`);
+    });
+}
+permissionsCommand
+  .command("remove")
+  .description("Remove one of your rules.")
+  .argument("<rule...>", "the rule as it is listed")
+  .action((rule: string[]) => {
+    if (!removeRule(permissionsRoot(), rule.join(" ").trim())) throw new UsageError(`You have no rule "${rule.join(" ")}" here; rules from a config are changed in its file.`);
+    console.log("Removed.");
+  });
+permissionsCommand
+  .command("mode")
+  .description("ask: you are asked. auto: Vervet looks first and you are asked when it is not sure. allow: everything not denied runs. off: agents have no shell. config: as the config says.")
+  .argument("<mode>", [...SHELL_MODES, "config"].join(", "))
+  .action((mode: string) => {
+    if (mode !== "config" && !(SHELL_MODES as readonly string[]).includes(mode)) throw new UsageError(`Expected one of ${[...SHELL_MODES, "config"].join(", ")}.`);
+    changePermissions(permissionsRoot(), ({ mode: _before, ...rules }) => (mode === "config" ? rules : { ...rules, mode: mode as ShellMode }));
+    console.log(`mode ${mode}`);
   });
 
 program
@@ -642,7 +789,7 @@ try {
     process.exitCode = err.exitCode === 0 ? 0 : EXIT_ERROR;
     process.exit();
   }
-  const known = [UsageError, ConfigError, DiffError, ReviewInputError, AgentError, IndexStoreError, ScanError, WorkInputError, PlanError, GraphStoreError, GitError, StatsInputError, UpdateError].some((E) => err instanceof E);
+  const known = [UsageError, ConfigError, DiffError, ReviewInputError, AgentError, IndexStoreError, ScanError, WorkInputError, PlanError, GraphStoreError, GitError, StatsInputError, UpdateError, SkillError].some((E) => err instanceof E);
   console.error(`mandrill: ${known ? (err as Error).message : (err as Error).stack ?? String(err)}`);
   if (err instanceof PlanError) for (const p of err.problems) console.error(`  - ${p}`);
   process.exitCode = EXIT_ERROR;

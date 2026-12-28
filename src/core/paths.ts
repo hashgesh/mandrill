@@ -59,6 +59,12 @@ export function isStatePath(rel: string): boolean {
   return STATE_DIRS.some((d) => rel.startsWith(d));
 }
 
+/** What this user set for every project: config, providers' keys, added skills. */
+export const userConfigDir = (): string => path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"), "mandrill");
+
+/** This user's own config, under every project's: the same settings as .mandrill/config.json. */
+export const userConfigFile = (): string => path.join(userConfigDir(), "config.json");
+
 /** What is this user's and not the repository's: sessions, prompt history, commands allowed for good. */
 export function sessionsDir(root: string): string {
   const state = process.env.XDG_STATE_HOME || path.join(homedir(), ".local", "state");

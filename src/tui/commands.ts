@@ -4,6 +4,7 @@ import type { GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
 import { TABS, type Tab } from "./panel.js";
 import type { SessionEntry, SessionInfo } from "./session.js";
+import type { Skill } from "../skills/store.js";
 
 /**
  * What the TUI's input line means, Claude Code style. Plain text goes to Bonobo,
@@ -38,6 +39,16 @@ export interface ModelChoice {
   description: string;
 }
 
+/** Where the /model list comes from: Claude, then each provider. */
+export interface ModelGroup {
+  name: string;
+  /** Still being read. */
+  loading: boolean;
+  models: ModelChoice[];
+  /** Why there are none, when that is known. */
+  problem: string | null;
+}
+
 export interface SlashCommand {
   name: string;
   args?: string;
@@ -60,6 +71,10 @@ export const COMMANDS: SlashCommand[] = [
   { name: "open", args: "<n|id>", description: "show another plan (n from /plans)" },
   { name: "follow", description: "show the newest plan again" },
   { name: "model", args: "[model]", description: "choose the model the agents use" },
+  { name: "providers", description: "add model providers and their API keys, and see whether they answer" },
+  { name: "skill", args: "[skill] [request]", description: "have Capuchin carry out a skill, such as a commit or a release" },
+  { name: "skills", args: "[add|update|remove]", description: "the skills there are; add those of a repository, a plugin or a folder" },
+  { name: "permissions", args: "[allow|ask|deny|mode]", description: "which commands agents may run without asking you" },
   { name: "verbose", args: "[on|off]", description: "show every tool call and the commands run, or a line for each agent (ctrl+o)" },
   { name: "resume", args: "[session]", description: "go back to an earlier conversation" },
   { name: "clear", description: "start a new conversation; this one stays in /resume" },
@@ -77,6 +92,8 @@ export type Action =
   | { kind: "model"; target: string | null }
   | { kind: "panel"; tab: Tab }
   | { kind: "verbose"; on: boolean | null }
+  | { kind: "skill"; name: string; request: string }
+  | { kind: "providers" }
   | { kind: "follow" | "plans" | "clear" | "help" | "quit" }
   | { kind: "error"; message: string };
 
@@ -110,10 +127,12 @@ export interface MenuContext {
   session: string | null;
   /** The model in use, marked in the /model list. */
   model?: string;
-  /** The models to offer; undefined while they are being read. */
-  models?: ModelChoice[];
+  /** The models to offer; undefined before they are read. */
+  models?: ModelGroup[];
   /** The repository's files, for "@" mentions. */
   files?: string[];
+  /** For the /skill list. */
+  skills?: Skill[];
 }
 
 /** The "@path" being typed at the end of the input, without the "@"; null when there is none. */
@@ -148,6 +167,25 @@ const ago = (ms: number): string => {
   return m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`;
 };
 
+/** What can follow a command that has parts of its own; `more` = it needs something typed after it. */
+const PARTS: Record<string, { word: string; detail: string; more: boolean }[]> = {
+  skills: [
+    { word: "add", detail: "owner/repo on GitHub, a git address or a folder, e.g. hashgesh/skill-hive", more: true },
+    { word: "update", detail: "get the added ones again from where they came", more: false },
+    { word: "remove", detail: "the name they were added as", more: true },
+  ],
+  permissions: [
+    { word: "mode ask", detail: "you are asked about commands no rule covers", more: false },
+    { word: "mode auto", detail: "Vervet looks at them first; you are asked when it is not sure", more: false },
+    { word: "mode allow", detail: "everything that is not denied runs", more: false },
+    { word: "mode off", detail: "agents run no commands", more: false },
+    { word: "allow", detail: 'run it without asking, e.g. npm run lint *', more: true },
+    { word: "ask", detail: "always ask, whatever else allows it", more: true },
+    { word: "deny", detail: "never run it", more: true },
+    { word: "remove", detail: "take back one of your rules", more: true },
+  ],
+};
+
 /**
  * The menu for what is typed: commands after "/"; after "/run " or "/open "
  * the plans, newest first, and after "/resume " the earlier sessions, most
@@ -157,19 +195,44 @@ export function menuItems(text: string, ctx: MenuContext, now = Date.now()): Men
   if (atToken(text) !== null) return fileItems(text, ctx.files ?? []);
   const model = /^\/model (.*)$/i.exec(text);
   if (model) {
-    if (!ctx.models) return [{ key: "loading", label: "  reading the models…", detail: "", complete: text, submit: null }];
     const q = model[1]!.trim().toLowerCase();
+    const groups = ctx.models ?? [{ name: "the models", loading: true, models: [], problem: null }];
+    const all = groups.flatMap((g) => g.models);
     // The one in use: named exactly, else the alias that resolves to it.
-    const inUse = ctx.models.find((m) => m.value === ctx.model) ?? ctx.models.find((m) => m.resolvedModel === ctx.model);
-    return ctx.models
-      .filter((m) => !q || `${m.value} ${m.displayName} ${m.description}`.toLowerCase().includes(q))
-      .map((m) => ({
-        key: m.value,
-        label: `${m === inUse ? "●" : " "} ${m.displayName}`,
-        detail: m.description,
-        complete: `/model ${m.value}`,
-        submit: `/model ${m.value}`,
-      }));
+    const inUse = all.find((m) => m.value === ctx.model) ?? (ctx.model === undefined ? undefined : all.find((m) => m.resolvedModel === ctx.model));
+    const found = all.filter((m) => !q || `${m.value} ${m.displayName} ${m.description}`.toLowerCase().includes(q));
+    // An id typed in full comes before the longer ones that hold it.
+    const exact = found.filter((m) => m.value.toLowerCase() === q);
+    const rows = [...exact, ...found.filter((m) => !exact.includes(m))].map((m) => ({
+      key: m.value,
+      label: `${m === inUse ? "●" : " "} ${m.displayName}`,
+      detail: m.description,
+      complete: `/model ${m.value}`,
+      submit: `/model ${m.value}` as string | null,
+    }));
+    // What is still to come, or missing and why. Enter there uses what was typed, so no list has to be waited for.
+    const notes = groups.filter((g) => (g.loading || g.problem) && (!q || !rows.length || g.name.startsWith(q.split("/")[0]!)));
+    return [
+      ...rows,
+      ...notes.map((g) => ({ key: `about ${g.name}`, label: `  ${g.loading ? `reading ${g.name}…` : g.name}`, detail: g.problem ?? "", complete: text, submit: q ? text.trim() : null })),
+    ];
+  }
+  const parts = /^\/(skills|permissions) (.*)$/i.exec(text);
+  if (parts) {
+    const command = parts[1]!.toLowerCase();
+    const q = parts[2]!.toLowerCase();
+    return PARTS[command]!
+      .filter((p) => p.word.startsWith(q))
+      .map((p) => ({ key: p.word, label: p.word, detail: p.detail, complete: `/${command} ${p.word}${p.more ? " " : ""}`, submit: p.more ? null : `/${command} ${p.word}` }));
+  }
+  const skill = /^\/skill (\S*)$/i.exec(text);
+  if (skill) {
+    const q = skill[1]!.toLowerCase();
+    const rank = (s: Skill) => (s.id.toLowerCase().includes(q) ? 0 : q.length >= 3 && s.description.toLowerCase().includes(q) ? 1 : 2);
+    const found = (ctx.skills ?? []).filter((s) => rank(s) < 2).sort((a, b) => rank(a) - rank(b));
+    if (!ctx.skills?.length) return [{ key: "none", label: "no skills yet", detail: "add some: /skills add <owner/repo or folder>", complete: "/skills add ", submit: null }];
+    // Picked, it waits for what is wanted of it; enter once more runs it as it is.
+    return found.map((s) => ({ key: s.id, label: s.id, detail: s.description, complete: `/skill ${s.id} `, submit: null }));
   }
   const resume = /^\/resume (.*)$/i.exec(text);
   if (resume) {
@@ -205,7 +268,7 @@ export function menuItems(text: string, ctx: MenuContext, now = Date.now()): Men
     detail: c.description,
     complete: completion(c),
     // /run, /resume and /model open their pickers instead of acting unasked.
-    submit: c.args?.startsWith("<") || ["run", "resume", "model"].includes(c.name) ? null : `/${c.name}`,
+    submit: c.args?.startsWith("<") || ["run", "resume", "model", "skill"].includes(c.name) ? null : `/${c.name}`,
   }));
 }
 
@@ -257,6 +320,22 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
       return arg ? { kind: "open", target: arg } : { kind: "error", message: "/open needs a plan number or id; see /plans." };
     case "model":
       return { kind: "model", target: arg || null };
+    case "providers":
+      return { kind: "providers" };
+    case "skill":
+      return arg ? { kind: "skill", name: rest[0]!, request: rest.slice(1).join(" ") } : { kind: "error", message: "Type /skill and a space, then pick one from the list." };
+    case "skills": {
+      const [what = "list", ...of] = rest;
+      if (!["list", "add", "update", "remove"].includes(what)) return { kind: "error", message: "/skills takes add, update or remove, or nothing." };
+      if ((what === "add" || what === "remove") && !of.length) return { kind: "error", message: what === "add" ? "Say where from: /skills add owner/repo, a git address or a folder." : "Say which: /skills remove <name>." };
+      return { kind: "cli", args: ["skill", what, ...(of.length ? ["--", of.join(" ")] : [])] };
+    }
+    case "permissions": {
+      const [what = "list", ...of] = rest;
+      if (!["list", "allow", "ask", "deny", "remove", "mode"].includes(what)) return { kind: "error", message: "/permissions takes allow, ask, deny, remove or mode, or nothing." };
+      if (what !== "list" && !of.length) return { kind: "error", message: what === "mode" ? "/permissions mode takes ask, auto, allow, off or config." : `/permissions ${what} needs a command, e.g. npm run lint *` };
+      return { kind: "cli", args: ["permissions", what, ...(of.length ? ["--", of.join(" ")] : [])] };
+    }
     case "verbose": {
       const to = arg.toLowerCase();
       if (to && to !== "on" && to !== "off") return { kind: "error", message: "/verbose takes on or off; alone it switches." };
@@ -278,13 +357,14 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
 }
 
 /** What plain text may ask for, given what is on screen: a plan is run, merged or revised only when there is one to. */
-export function intentsFor(on: { stage?: "reviewing" | "following" | string; state?: GraphState | null; hasPlan: boolean }): Intent[] {
+export function intentsFor(on: { stage?: "reviewing" | "following" | string; state?: GraphState | null; hasPlan: boolean; hasSkills?: boolean }): Intent[] {
   const done = !!on.state && summarize(on.state).done;
   return [
     "answer",
     "do",
     "plan",
     "review",
+    ...(on.hasSkills ? (["skill"] as const) : []),
     ...(on.hasPlan && !done ? (["run"] as const) : []),
     ...(done && on.state?.finalReview?.passed !== false ? (["merge"] as const) : []),
     ...(on.stage === "reviewing" ? (["revise"] as const) : []),

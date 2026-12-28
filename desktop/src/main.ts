@@ -64,6 +64,7 @@ class Desk {
       ownInstaller: true,
       help: HELP,
       onPanel: (tab) => this.send("panel", tab),
+      onProviders: () => this.send("providers", null),
       onQuit: () => this.window.close(),
     });
     this.talk = talk;
@@ -169,7 +170,8 @@ const desks = new Map<number, Desk>();
 const { updates: how, claude: claudePackage } = load(path.join(app.getAppPath(), "package.json")) as { updates: "install" | "page"; claude?: ClaudePackage };
 const updates = new Updates(updater.autoUpdater, how, (update) => {
   for (const desk of desks.values()) desk.send("update", update);
-});
+}, path.join(app.getPath("userData"), "update.json"));
+app.on("will-quit", () => updates.quitting());
 
 function update(): void {
   const ready = updates.found;
@@ -204,7 +206,10 @@ async function lookForUpdate(): Promise<void> {
 
 const claude = new ClaudeProgram(path.join(app.getPath("userData"), "claude"), claudePackage, (url, init) => net.fetch(url, init), (state) => {
   tellPath();
-  for (const desk of desks.values()) desk.send("claude", state);
+  for (const desk of desks.values()) {
+    desk.send("claude", state);
+    if (state.state === "ready" && desk.talk?.state.models) void desk.talk.loadModels(); // looked at without Claude's
+  }
 });
 /** The CLI, and the Agent SDK in this process, read it from the environment. */
 const tellPath = () => claude.path && (process.env[CLAUDE_ENV] = claude.path);
@@ -298,18 +303,26 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
     d.talk?.pin(text(v));
     d.talk?.showGraph(true);
   },
-  loadModels: (d) => (claude.state.state === "ready" ? d.talk?.loadModels() : undefined),
+  loadModels: (d) => d.talk?.loadModels(claude.state.state === "ready"),
   getClaude: () => claude.get(),
   menu: (d, v) => {
     if (!d.talk) return [];
     const { plans, snap, session: current, model, models } = d.talk.state;
     const typed = text(v);
     const mention = /(?:^|\s)@\S*$/.test(typed);
-    const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, models, files: mention ? d.talk.mentionFiles() : [] });
-    return items.filter((i) => i.key !== "update").slice(0, 50);
+    const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, models, files: mention ? d.talk.mentionFiles() : [], skills: typed.startsWith("/skill ") ? d.talk.skills() : [] });
+    return items.filter((i) => i.key !== "update").slice(0, typed.startsWith("/model ") ? 1000 : 50);
   },
   history: (d) => d.talk?.history ?? [],
   panel: (d, v) => d.talk?.panel(tab(v)) ?? [],
+  providers: (d) => d.talk?.providers() ?? [],
+  saveProvider: (d, v) => {
+    const e = (v ?? {}) as Record<string, unknown>;
+    if (e.api !== "chat" && e.api !== "responses") throw new Error("no such API");
+    return d.talk?.saveProvider({ name: text(e.name), baseUrl: text(e.baseUrl), api: e.api, needsKey: e.needsKey === true, key: text(e.key) }) ?? "no folder is open";
+  },
+  removeProvider: (d, v) => d.talk?.removeProvider(text(v)) ?? "no folder is open",
+  testProvider: (d, v) => d.talk?.testProvider(text(v)) ?? { ok: false, said: "no folder is open" },
   update: () => update(),
   changed: (d) => (d.talk?.state.isRepo ? countChanges(d.talk.o.paths.root) : 0),
   changes: (d, v) => {

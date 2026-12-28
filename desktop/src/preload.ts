@@ -6,7 +6,7 @@ import type { Bridge } from "./shared.js";
 const call = (name: string) => (...args: unknown[]) => ipcRenderer.invoke("mandrill", name, ...args);
 const on = (channel: string) => (listener: (value: never) => void) => void ipcRenderer.on(channel, (_, value) => listener(value as never));
 
-const calls = ["version", "recent", "open", "submit", "interrupt", "leave", "settle", "setVerbose", "showGraph", "showPlan", "loadModels", "menu", "history", "panel", "update", "getClaude", "changed", "changes", "commit", "copy"] as const;
+const calls = ["version", "recent", "open", "submit", "interrupt", "leave", "settle", "setVerbose", "showGraph", "showPlan", "loadModels", "menu", "history", "panel", "update", "getClaude", "changed", "changes", "commit", "copy", "providers", "saveProvider", "removeProvider", "testProvider"] as const;
 /** Only files a person dropped have a path; the page cannot name one of its own. */
 const paths = (files: File[]) => files.map((f) => webUtils.getPathForFile(f)).filter(Boolean);
 contextBridge.exposeInMainWorld("mandrill", {
@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("mandrill", {
   onProject: on("project"),
   onSaid: on("said"),
   onPanel: on("panel"),
+  onProviders: on("providers"),
   onUpdate: on("update"),
   onClaude: on("claude"),
 } as unknown as Bridge);

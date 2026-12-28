@@ -95,6 +95,13 @@ export const ROSTER = {
     llm: true,
     status: "available",
   },
+  vervet: {
+    name: "Vervet",
+    animal: "Vervet maymunu",
+    role: "Gözcü: auto modunda, kuralların açık bıraktığı kabuk komutuna bakar; zararsızsa geçirir, emin değilse kullanıcıya sordurur.",
+    llm: true,
+    status: "available",
+  },
 } as const;
 
 export type AgentId = keyof typeof ROSTER;

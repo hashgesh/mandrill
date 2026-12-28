@@ -1,4 +1,5 @@
 import { memorySection } from "./recall.js";
+import { skillsSection } from "./skill.js";
 import type { AgentSpec } from "../graph/schema.js";
 
 /**
@@ -15,6 +16,8 @@ export interface WorkBrief {
   contextFiles?: string;
   /** Notes from the project memory about these files. */
   memory?: string;
+  /** The skills it may look into (skillList). */
+  skills?: string;
   /** What the worker may do in the shell (shellNote). */
   shell?: string;
   /** run_gates calls allowed per session; 0 or absent = no tool. */
@@ -61,14 +64,16 @@ export function gateRunsNote(n: number | undefined): string[] {
 }
 
 /** What a worker is told about its shell. */
-export function shellNote(shell: { asks: boolean; mode: "ask" | "allow"; rules: string[] } | null): string {
+export function shellNote(shell: { asks: boolean; mode: "ask" | "auto" | "allow"; rules: string[] } | null): string {
   if (!shell) return "You have no shell.";
   const free = `the gate commands, reads such as git diff or tail${shell.rules.length ? `, ${shell.rules.join(", ")}` : ""}`;
   return [
     "You can run shell commands with the bash tool, to check what you wrote or to find something out.",
     shell.mode === "allow"
       ? "Commands run without asking."
-      : shell.asks
+      : shell.mode === "auto"
+        ? `These run at once: ${free}. Any other command is looked at first and runs when it is harmless and serves the task; ${shell.asks ? "the user is asked about the rest" : "the rest does not run"}. Do not look for another way to do what was refused; go on without it.`
+        : shell.asks
         ? `These run at once: ${free}. Any other command is put to the user first, who may say no. Do not look for another way to do what was refused; go on without it.`
         : `Only these run: ${free}. Nobody can be asked about others now, so do not try them.`,
     "- Change files with Edit and Write, not with commands.",
@@ -97,6 +102,7 @@ export function buildWorkPrompt(brief: WorkBrief): string {
     ...section("repository_map", brief.repoMap),
     ...section("context_files", brief.contextFiles),
     ...memorySection(brief.memory),
+    ...skillsSection(brief.skills),
     "Implement the task.",
   ].join("\n");
 }

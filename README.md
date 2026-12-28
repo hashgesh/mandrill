@@ -39,6 +39,17 @@ npx mandrill stats [--since 7d] [--plan <id>]      # cost, tokens, gate and repa
 npx mandrill agents               # the agent roster
 ```
 
+In the TUI, selecting text with the mouse copies it. On Windows that needs Node 22.17 or later (or 24.2); with an older one the
+terminal selects by itself, and the wheel does not scroll. `npm uninstall -g mandrill-cli` removes the command; close Mandrill first.
+
+### Settings
+
+Mandrill's defaults, then yours for every project in `~/.config/mandrill/config.json` (on Windows too, under your user folder), then the project's in
+`.mandrill/config.json`: each file sets only what it changes. The CLI, the TUI and the desktop app all read them this way.
+A project's value that equals Mandrill's default counts as not set, since `mandrill init` used to write all of them out.
+What a project says never loosens your own `work.shell` mode and refusals, nor redirects a provider of yours.
+`/model` keeps its pick for the project it was made in, for the plain CLI as well, and makes it your default for projects that choose none.
+
 ### Desktop app
 
 The same conversation in a window: plans as a live graph beside it, commands agents want to run as a question with
@@ -54,7 +65,10 @@ npm run dist                      # an installer for this system, in desktop/rel
 
 Installers for macOS (Apple silicon), Windows and Linux are on the releases page, made by the Desktop workflow for each new
 version. The installed app looks there for a newer one, fetches it, and offers a restart; quitting installs it too. An unsigned
-macOS app cannot replace itself, so it only shows where the new version is.
+macOS app cannot replace itself, so it only shows where the new version is. So does any app where a version did not install the first time.
+
+On Windows the installer is `Mandrill-Setup-<version>`: run it once, then start Mandrill from the Start menu. Settings, Apps
+uninstalls it, with Claude Code and what it downloaded; conversations and settings, which the TUI shares, stay in `.local` and `.config` in your user folder.
 
 Claude Code, which the agents run on, is not in the installer: the app gets it from npm when it first starts, checks it against
 the hash fixed when the installer was made, and keeps it in its own folder. A new version of the app gets it again only when it
@@ -109,13 +123,36 @@ others go on. Where nobody can be asked (a pipe, CI) such a command is not run.
 { "work": { "shell": { "mode": "ask", "allow": ["npm run lint *"], "deny": ["npm publish *"], "timeoutSec": 300 } } }
 ```
 
-- `"allow"` as the mode runs every command without asking, `"off"` gives no shell. `npm test` in a list is that
+- Three lists of rules: `deny` goes before `ask`, and `ask` before `allow`. A denied command never runs; one under `ask`
+  is always put to you, whatever else allows it. `/permissions` (or `mandrill permissions`) shows and changes yours for
+  this project: `/permissions allow npm run lint *`, `/permissions deny npm publish *`, `/permissions mode auto`.
+- `"auto"` as the mode has Vervet, a small agent call, look at each command no rule settles. What it finds harmless and
+  part of the task runs; about the rest you are asked, with its reason. It cannot overrule a rule, and it can be wrong:
+  put what must never run under `deny`. `work.shell.model` gives it a model of its own.
+- `"allow"` as the mode runs every command that is not denied without asking, `"off"` gives no shell. `npm test` in a list is that
   command only; `npm test *` takes any arguments. In a line with `&&`, `;` or `|` every part must be allowed.
 - What you allow from now on is kept outside the repository; `/config` in the TUI shows it and the file it is in.
 - Never run, whatever is allowed: `sudo`, git commands that change anything, commands that name a secret-looking file.
 - Commands get your environment without variables named like keys, tokens or passwords.
 - The writes contract still holds: a file a command changes outside it fails the task unless the agent undoes it.
 - This is not a sandbox. A command you allow can do what you can, including read files and use the network.
+
+### Skills
+
+A skill is a `SKILL.md` that says how some kind of work is done, as Claude Code and OpenCode have them. None come with
+Mandrill; add those of a repository, a Claude Code plugin or a folder:
+
+```bash
+mandrill skill add hashgesh/skill-hive   # or /skills add … in the TUI and the desktop app
+mandrill skill list                      # also: update, remove
+mandrill skill run conventional-commit "commit what I changed"
+```
+
+- They are kept for you in every project, or with `--project` in `.mandrill/skills/` for everyone who works on this one.
+- Capuchin and Macaque see which skills there are and read the one that fits their task. `/skill` has Capuchin carry one
+  out, and plain words do too ("commit these changes"). Then every command that changes git is put to you, in any mode.
+- Of a plugin only its skills are used, never its hooks, servers or commands. A skill is instructions to an agent, so add
+  only those you trust. `"skills": { "off": ["code-quality"] }` in the config leaves some out, `"enabled": false` all.
 
 ### Plans
 
@@ -219,15 +256,17 @@ Any other name is a Claude model. Providers can be mixed, for example a local mo
 | `deepseek` | `DEEPSEEK_API_KEY` | Chat Completions |
 | `ollama` | none | Chat Completions, `localhost:11434` |
 
-`mandrill providers` shows them and whether their keys are set; `mandrill models <provider>`
-lists a provider's models. Add any other OpenAI-compatible endpoint (vLLM, LM Studio, a company
+`/providers` in the TUI and the desktop app adds a provider, takes its key and tries whether it answers. The key is kept in
+`~/.config/mandrill/keys.json`, readable by you only and not encrypted, and is sent only to the address it was given for; a key in
+the environment goes first. `mandrill providers` shows them and whether their keys are set; `mandrill models <provider>`
+lists a provider's models, and without a name those of Claude and every provider that can be reached, as `/model` does. Add any other OpenAI-compatible endpoint (vLLM, LM Studio, a company
 gateway) in the config:
 
 ```json
 { "providers": { "corp": { "baseUrl": "https://llm.corp.example/v1", "prices": { "<model id>": { "input": 1, "output": 4, "cacheRead": 0.1 } } } } }
 ```
 
-- Its key is read from `MANDRILL_CORP_API_KEY`; `"key": false` if it needs none. A config, which
+- Its key is the one given in `/providers`, or read from `MANDRILL_CORP_API_KEY`; `"key": false` if it needs none. A config, which
   comes with the repository, cannot name another variable or redirect a built-in provider's key.
   `"api": "responses"` picks the other format.
 - `prices` are USD per million tokens. OpenRouter reports its costs itself. For other paid models

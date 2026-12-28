@@ -272,6 +272,22 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 .panel [role="tab"][aria-selected="true"] { background: var(--hover); color: var(--text); font-weight: 550; }
 .settings { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px 0; }
 .settings input { accent-color: var(--mane); margin-right: 6px; vertical-align: -1px; }
+.panel h2 { font-size: 15px; padding: 4px 8px; }
+.providers ul { list-style: none; padding: 0; margin: 12px 0 16px; }
+.providers li { display: flex; align-items: center; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.providers li > span { flex: 1; min-width: 0; display: grid; }
+.providers li button { flex: none; font-size: 13px; padding: 3px 10px; }
+.providers small { color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+.providers small:is([data-key="saved"], [data-key="env"]) { color: var(--pass); }
+.providers em { font-style: normal; color: var(--fail); }
+.providers em[data-ok="true"] { color: var(--pass); }
+.provider { display: grid; gap: 14px; padding: 16px 20px; overflow: auto; }
+.provider label { display: grid; gap: 5px; font-size: 13px; color: var(--dim); }
+.provider label.check { display: block; }
+.provider :is(input:not([type="checkbox"]), select) { border: 1px solid var(--line); border-radius: 8px; background: var(--ground); color: var(--text); padding: 6px 12px; font: inherit; }
+.provider p { color: var(--dim); }
+.provider p.problem { color: var(--fail); }
+.provider .buttons { display: flex; gap: 8px; }
 .rows { flex: 1; overflow: auto; padding: 16px 20px 20px; user-select: text; }
 .rows hr { border: 0; height: 14px; margin: 0; }
 .rows h3 { font-size: 13px; margin-bottom: 6px; }

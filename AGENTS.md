@@ -34,17 +34,20 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - `src/cli.ts` — commander entry and all commands. Exit codes are contractual: `0`
   ok/gate passed, `1` gate failed, `2` usage or runtime error.
 - `src/agents/` — monkey-named roles (Bonobo reads TUI messages, Howler review, Tarsier index, Silverback plan,
-  Orangutan + Baboon plan review, Mandrill staffing, Chimp memory, Capuchin work, Macaque repair, Gibbon explore; see `roster.ts`). `sdk.ts` is the only
+  Orangutan + Baboon plan review, Mandrill staffing, Chimp memory, Vervet commands in auto mode, Capuchin work, Macaque repair, Gibbon explore; see `roster.ts`). `sdk.ts` is the only
   code that calls the Agent SDK; `policy.ts` is the only tool-access decision. `openai.ts` (with `files.ts`, its
   file tools) runs the same agents on other providers, which `src/core/providers.ts` defines.
 - `src/review/`, `src/index/`, `src/work/`, `src/graph/` — one stage each; `src/graph/`
   also holds plan validation, the deterministic Troop scheduler, and git worktree/merge.
+- `src/skills/` — SKILL.md files the user added (`store.ts`) and carrying one out (`run.ts`); none ship with the package. `src/agents/skill.ts` is how agents read them.
 - `src/tui/` — `conversation.ts` holds a conversation without a screen (it runs the CLI itself, never a pipeline of its own); the Ink app draws it (`graph.ts` draws plans, `theme.ts` holds the colours); `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
   (zod), paths, init. Build output and `bench/results/` are gitignored.
+- `src/agents/models.ts` lists the models to pick from, of Claude and the other providers; `src/tui/select.ts` is selecting with the mouse.
 - `desktop/` — Electron app over the same `Conversation`. `src/main.ts` holds it, `src/window/` only draws what it is sent, `src/changes.ts` reads and commits changes with git; `src/shared.ts` is all
   that passes between them. `build.mjs` puts the app and the packed CLI together in `desktop/app/`. The window's code may import from `src/tui/` only files free of Node.
 - Defaults live in the zod schema in `src/core/config.ts`; `.mandrill/config.json` is
-  this repo's own snapshot, not the definition. `mandrill init` writes schema defaults.
+  this repo's own snapshot, not the definition. `loadConfig` puts the user's file (`userConfigFile`) under the project's and applies the `/model` pick;
+  read settings only through it. `mandrill init` writes no defaults: they would outlive a change of ours.
 - `.mandrill/` mixes tracked files (`config.json`, `review-rules.md`, `.gitignore`) with
   generated state (`reviews/ index/ graphs/ ledger/ cache/`) ignored by
   `.mandrill/.gitignore`. `memory/` and `agents/` are generated too, but meant to be committed. Don't move that to the root ignore file or commit state.
@@ -55,20 +58,27 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 
 - A config is as untrusted as its repository: it may never name the variable a key is read from, nor send a
   built-in provider's key to another address (`src/core/providers.ts`).
+- Keys typed into `/providers` (`src/core/keys.ts`) are bound to the address they were given for, and never enter the conversation, its
+  history, a log or the desktop window. Both screens go through `src/core/provider-edit.ts`.
 - The desktop window is sandboxed and gets no Node: it may only make the named calls in `desktop/src/main.ts`, which checks what they are given.
 - The desktop installers never hold Anthropic's `claude` program: `desktop/build.mjs` takes it out and pins its npm package by hash, and the app
   fetches that on first start (`desktop/src/claude.ts`) and names it to the CLI in `MANDRILL_CLAUDE_PATH`.
+- The desktop app is packed in one file (`asar`), and its Windows installer replaces the older version itself (`desktop/assets/installer.nsh`);
+  `desktop/installer-test.ps1` installs, updates and uninstalls it on Windows in `desktop.yml`.
 - `files.ts` tools keep the SDK tools' names and inputs, since the policy judges by them.
 - Every model call goes through `runQuery` (`src/agents/sdk.ts`): it links cancellation,
   normalizes failures, and is the only ledger recorder. Orchestrators take injectable
   `*Runner` types so tests can fake them; don't call the SDK directly.
 - Tool access is enforced in code, not prompts: `decideToolCall` allows Read/Grep/Glob,
-  contract-bounded Edit/Write, and the in-process `bash`, `run_gates` and `recall`; everything else
+  contract-bounded Edit/Write, and the in-process `bash`, `run_gates`, `recall` and `skill`; everything else
   is refused. Add a new tool there and to that agent's `tools` list, or it cannot be used.
 - `WriteGuard` (`src/work/contract.ts`) owns the writes contract. Gates are fixed commands Mandrill runs, and changed files are measured from git, not
   self-reported.
 - Only Capuchin and Macaque have a shell. `judgeCommand` (`src/work/shell.ts`) decides what runs, asks or is refused;
-  what it cannot parse is asked, never guessed. Git changes are always refused, since snapshots depend on HEAD.
+  what it cannot parse is asked, never guessed. Deny goes before ask, and ask before allow. Git changes are always refused, since snapshots
+  depend on HEAD; only `mandrill skill run` may make them, and each is asked about in every mode.
+  In `auto` mode `mayRun` (`src/work/permit.ts`) has Vervet look at what the rules leave open. It may only spare the user a question: it never
+  overrules a rule, and when it doubts or fails the user is asked.
   The user is asked by `src/cli-ask.ts` (terminal, or IPC to the TUI); rules they keep live outside the repository.
 - The npm package is `mandrill-cli`, the command `mandrill`. Every published build gets its own version.
   `.github/workflows/publish.yml` publishes when `main` gets a new version in `package.json`; so change it only to release.

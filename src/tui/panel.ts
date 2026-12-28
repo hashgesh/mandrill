@@ -1,7 +1,7 @@
 import path from "node:path";
 import { loadConfig, type MandrillConfig } from "../core/config.js";
-import type { MandrillPaths } from "../core/paths.js";
-import { externalModel, modelProblems, providerKey } from "../core/providers.js";
+import { userConfigFile, type MandrillPaths } from "../core/paths.js";
+import { externalModel, keyNote, modelProblems } from "../core/providers.js";
 import { git } from "../graph/git.js";
 import { loadKept } from "../graph/kept.js";
 import { renderPlan, renderState } from "../graph/render.js";
@@ -25,7 +25,7 @@ export type PanelRow =
   | { kind: "head" | "text" | "warn"; text: string }
   | { kind: "fact"; label: string; value: string }
   /** A setting that enter changes. */
-  | { kind: "set"; id: "verbose" | "model"; label: string; value: string }
+  | { kind: "set"; id: "verbose" | "model" | "providers"; label: string; value: string }
   | { kind: "bar"; label: string; share: number; value: string };
 
 export interface PanelInput {
@@ -54,7 +54,7 @@ const attempt = <T>(read: () => T, otherwise: T): T => {
 /** Where a model's calls are paid from. Names the variable a key is in, never the key. */
 export function credentials(model: string, env: NodeJS.ProcessEnv = process.env): string {
   const ext = externalModel(model);
-  if (ext) return ext.provider.keyEnv === null ? `${ext.provider.name} (needs no key)` : `${ext.provider.name}, ${ext.provider.keyEnv} ${providerKey(ext.provider) === undefined ? "is not set" : "is set"}`;
+  if (ext) return `${ext.provider.name}, ${keyNote(ext.provider)}`;
   if (env.CLAUDE_CODE_USE_BEDROCK) return "Amazon Bedrock";
   if (env.CLAUDE_CODE_USE_VERTEX) return "Google Vertex AI";
   return env.ANTHROPIC_API_KEY ? "API key (ANTHROPIC_API_KEY)" : "Claude Code login (ANTHROPIC_API_KEY is not set)";
@@ -103,7 +103,7 @@ function statusRows(p: PanelInput, config: MandrillConfig | null, problem: strin
   ];
 }
 
-const SHELL_MODE = { ask: "asks you before a command it does not know", allow: "runs every command without asking", off: "none" };
+const SHELL_MODE = { ask: "asks you before a command it does not know", auto: "Vervet looks at a command it does not know, and asks you when not sure", allow: "runs every command without asking", off: "none" };
 
 function configRows(p: PanelInput, config: MandrillConfig | null, problem: string | null): PanelRow[] {
   const yes = (on: boolean) => (on ? "yes" : "no");
@@ -112,17 +112,19 @@ function configRows(p: PanelInput, config: MandrillConfig | null, problem: strin
   return [
     { kind: "set", id: "verbose", label: "Verbose", value: p.verbose ? "on" : "off" },
     { kind: "set", id: "model", label: "Model", value: p.model },
+    { kind: "set", id: "providers", label: "Providers", value: "addresses and API keys" },
     { kind: "gap" },
-    { kind: "head", text: path.relative(p.paths.root, p.paths.config) + " (edit the file to change these)" },
+    { kind: "head", text: `${path.relative(p.paths.root, p.paths.config)}, over your own for every project in ${userConfigFile()} (edit the files to change these)` },
     ...(!config
       ? [{ kind: "warn", text: problem ?? "It cannot be read." } as const]
       : [
           fact("Gates", list(config.work.gates)),
           fact("Format", list(config.work.format)),
           fact("Agents' shell", SHELL_MODE[config.work.shell.mode]),
-          ...(config.work.shell.mode === "ask" ? [fact("Allowed", list([...config.work.shell.allow, ...own]))] : []),
+          ...(["ask", "auto"].includes(config.work.shell.mode) ? [fact("Allowed", list([...config.work.shell.allow, ...own]))] : []),
+          ...(config.work.shell.ask.length ? [fact("Always asked", list(config.work.shell.ask))] : []),
           ...(config.work.shell.deny.length ? [fact("Refused", list(config.work.shell.deny))] : []),
-          ...(own.length ? [fact("", `Those you allowed for good are in ${permissionsFile(p.paths.root)}`)] : []),
+          ...(own.length ? [fact("", `Those you allowed for good are in ${permissionsFile(p.paths.root)}; /permissions changes them`)] : []),
           fact("Howler reviews", `${yes(config.work.review)}, fails on ${config.review.failOn} or worse`),
           fact("Repairs", `${config.work.maxRepairs} per change`),
           fact("Plan review", config.plan.reviewRounds ? `up to ${some(config.plan.reviewRounds, "round")}` : "off"),

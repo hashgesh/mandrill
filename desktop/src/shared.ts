@@ -1,4 +1,5 @@
-import type { AskedQuestion, MenuItem, ModelChoice } from "../../src/tui/commands.js";
+import type { ProviderEdit, ProviderView } from "../../src/core/provider-edit.js";
+import type { AskedQuestion, MenuItem, ModelGroup } from "../../src/tui/commands.js";
 import type { ConversationState, Entry } from "../../src/tui/conversation.js";
 import type { PlanRow, Snapshot } from "../../src/tui/data.js";
 import type { PanelRow, Tab } from "../../src/tui/panel.js";
@@ -91,6 +92,13 @@ export interface Bridge {
   /** Restarts into the newer version, or shows where it is. */
   update(): Promise<void>;
   panel(tab: Tab): Promise<PanelRow[]>;
+  /** The model providers beside Claude; their keys never come here. */
+  providers(): Promise<ProviderView[]>;
+  /** What is wrong with it, or "". */
+  saveProvider(edit: ProviderEdit): Promise<string>;
+  removeProvider(name: string): Promise<string>;
+  testProvider(name: string): Promise<{ ok: boolean; said: string }>;
+  onProviders(listener: () => void): void;
   onProject(listener: (p: Project) => void): void;
   onSaid(listener: (s: Said) => void): void;
   onPanel(listener: (tab: Tab) => void): void;
@@ -100,4 +108,4 @@ export interface Bridge {
   onUpdate(listener: (u: Update) => void): void;
 }
 
-export type { AskedQuestion, Entry, MenuItem, ModelChoice, PanelRow, PermissionAnswer, PlanRow, SessionInfo, Snapshot, Tab };
+export type { AskedQuestion, Entry, MenuItem, ModelGroup, PanelRow, PermissionAnswer, PlanRow, ProviderEdit, ProviderView, SessionInfo, Snapshot, Tab };

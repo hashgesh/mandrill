@@ -119,8 +119,12 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    Releases'tan günceller (Linux'ta uçtan uca denendi; depo herkese açılınca çalışır). İmza hazır, sertifika bekliyor: README, "Signing".
    İmzasız macOS sürümü kendini değiştiremez, yalnız yeni sürümün sayfasını gösterir. Değişiklikler dosya dosya görünür ve
    oradan commit'lenir (`desktop/src/changes.ts`), biten plan düğmeyle birleştirilir, pencere arkadayken bildirim gelir
-   (2026-12-27; sistem bildirimi gerçek bir masaüstünde denenmedi). *Sıradaki:* Desktop iş akışını çalıştırıp macOS ve
-   Windows kurulumlarını denemek.
+   (2026-12-27; sistem bildirimi gerçek bir masaüstünde denenmedi). Windows kurucusunu `desktop.yml` gerçek bir Windows'ta
+   kurup güncelleyip kaldırarak dener (`desktop/installer-test.ps1`); henüz çalıştırılmadı. *Sıradaki:* onu çalıştırmak ve macOS kurulumunu denemek.
+0. **Skill'ler, izin kuralları ve provider ekranı (2026-12-28): yazıldı, gerçek modelle denenmedi.** Depo, plugin ya da klasörden
+   skill eklenir (`mandrill skill add`, `src/skills/`); işçiler okur, `/skill` birini doğrudan yaptırır. Kabuk kuralları deny > ask > allow;
+   `auto` modunda Vervet (`src/agents/vervet.ts`) açıkta kalan komuta bakar, emin değilse kullanıcıya sorulur. `/providers` ekranı TUI'de ve
+   masaüstünde. *Sıradaki:* gerçek modelle Vervet'in kararlarını önceden belli bir komut listesiyle ölçmek, bir skill'i uçtan uca denemek.
 0. **Ajanlara terminal ve npm'den güncelleme (2026-12-26): yazıldı, gerçek modelle denenmedi.** Capuchin ve Macaque
    komut çalıştırabiliyor (`src/work/shell.ts`): gate'ler ve düz okumalar hemen, gerisi kullanıcıya sorularak
    (`work.shell`). Paket adı `mandrill-cli`; `mandrill update` yerel bir npm kaydıyla baştan sona denendi.

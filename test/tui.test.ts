@@ -9,6 +9,7 @@ import path from "node:path";
 import { openLines, searchHistory, View, type ViewProps } from "../src/tui/app.js";
 import { activeAgents, agentsIn, shortPhase } from "../src/tui/agents.js";
 import { parsePhase, planFacts, stepLabel } from "../src/tui/conversation.js";
+import { menuItems as realMenu } from "../src/tui/commands.js";
 import { answerMenu, argHint, atToken, ghostFor, intentsFor, menuItems as menuFor, parseInput, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
 import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
 import { at as textAt, edit, EMPTY, insert, verticalMove } from "../src/tui/editor.js";
@@ -779,14 +780,26 @@ describe("/model", () => {
       { value: "haiku", resolvedModel: "claude-haiku-5-5", displayName: "Haiku", description: "Haiku 5.5 · Fastest for quick answers" },
     ];
     expect(menuItems("/model ", [], null).map((m) => [m.label, m.submit])).toEqual([["  reading the models…", null]]);
-    const items = menuItems("/model ", [], null, { model: "claude-opus-5-5", models });
+    expect(menuItems("/model ollama/x", [], null)[0]!.submit).toBe("/model ollama/x"); // typed out, it waits for no list
+    const claude = { name: "claude", loading: false, models, problem: null };
+    const items = menuItems("/model ", [], null, { model: "claude-opus-5-5", models: [claude] });
     expect(items.map((m) => [m.label, m.detail, m.submit])).toEqual([
       ["● Default (recommended)", "Opus 5.5 · Best for everyday, complex tasks", "/model default"], // in use through its alias
       ["  Sonnet", "Sonnet 5.5 · Efficient for routine tasks", "/model sonnet"],
       ["  Haiku", "Haiku 5.5 · Fastest for quick answers", "/model haiku"],
     ]);
-    expect(menuItems("/model ", [], null, { model: "haiku", models })[2]!.label).toBe("● Haiku");
-    expect(menuItems("/model fast", [], null, { models }).map((m) => m.key)).toEqual(["haiku"]);
+    expect(menuItems("/model ", [], null, { model: "haiku", models: [claude] })[2]!.label).toBe("● Haiku");
+    expect(menuItems("/model fast", [], null, { models: [claude] }).map((m) => m.key)).toEqual(["haiku"]);
+    const id = (value: string) => ({ value, displayName: value, description: "" });
+    const all = [claude, { name: "openai", loading: false, models: ["openai/big-mini", "openai/big"].map(id), problem: null }, { name: "gemini", loading: false, models: [], problem: "set GEMINI_API_KEY to use its models" }, { name: "ollama", loading: true, models: [], problem: null }];
+    expect(menuItems("/model ", [], null, { models: all }).map((m) => [m.label.trim(), m.submit]).slice(3)).toEqual([
+      ["openai/big-mini", "/model openai/big-mini"],
+      ["openai/big", "/model openai/big"],
+      ["gemini", null],
+      ["reading ollama…", null],
+    ]);
+    expect(menuItems("/model openai/big", [], null, { models: all }).map((m) => m.submit)).toEqual(["/model openai/big", "/model openai/big-mini"]);
+    expect(menuItems("/model gemini/x", [], null, { models: all }).map((m) => [m.detail, m.submit])[0]).toEqual(["set GEMINI_API_KEY to use its models", "/model gemini/x"]);
     expect(parseInput("/model my-local-model", null)).toEqual({ kind: "model", target: "my-local-model" });
     expect(parseInput("/model", null)).toEqual({ kind: "model", target: null });
   });
@@ -838,5 +851,25 @@ describe("a command to allow", () => {
 
   it("names an agent's commands in its line", () => {
     expect(condense([{ kind: "out", text: "  Capuchin › Bash npm test\n  Capuchin › Bash npm run lint" }])[0]!.text).toBe("Capuchin › shell: npm test, npm run lint");
+  });
+});
+
+describe("skills, permissions and providers in the input", () => {
+  it("runs the CLI's own commands for them", () => {
+    const args = (t: string) => { const a = parseInput(t, null); return a?.kind === "cli" ? a.args : a?.kind; };
+    expect(args("/skills")).toEqual(["skill", "list"]);
+    expect(args("/skills add a/b")).toEqual(["skill", "add", "--", "a/b"]);
+    expect(args("/permissions deny rm -rf *")).toEqual(["permissions", "deny", "--", "rm -rf *"]);
+    expect(args("/permissions mode auto")).toEqual(["permissions", "mode", "--", "auto"]);
+    expect([args("/skills add"), args("/permissions nope"), args("/skill"), args("/providers")]).toEqual(["error", "error", "error", "providers"]);
+    expect(parseInput("/skill git:commit all of it", null)).toEqual({ kind: "skill", name: "git:commit", request: "all of it" });
+  });
+
+  it("offers the skills there are, or how to add some", () => {
+    const ctx = { plans: [], sessions: [], shownPlan: null, session: null };
+    const skills = [{ id: "git:commit", name: "commit", description: "Commits.", from: "user" as const, dir: "/x" }];
+    expect(realMenu("/skill com", { ...ctx, skills }).map((i) => [i.complete, i.submit])).toEqual([["/skill git:commit ", null]]);
+    expect(realMenu("/skill ", ctx)[0]!.complete).toBe("/skills add ");
+    expect(realMenu("/permissions mode a", ctx).map((i) => i.submit)).toEqual(["/permissions mode ask", "/permissions mode auto", "/permissions mode allow"]);
   });
 });

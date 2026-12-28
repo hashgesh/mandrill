@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { ConfigSchema } from "./config.js";
 import type { MandrillPaths } from "./paths.js";
 
 export const DEFAULT_REVIEW_RULES = `# Review rules
@@ -25,6 +24,9 @@ export interface InitResult {
   skipped: string[];
 }
 
+/** Only what differs from the defaults belongs in it: a default written here would stay as it was when Mandrill's changes. */
+const CONFIG = { work: { gates: [] } };
+
 /** Creates the `.mandrill/` layout. Never overwrites existing files. */
 export function initProject(paths: MandrillPaths): InitResult {
   const created: string[] = [];
@@ -38,7 +40,7 @@ export function initProject(paths: MandrillPaths): InitResult {
   }
 
   const files: [string, string][] = [
-    [paths.config, JSON.stringify(ConfigSchema.parse({}), null, 2) + "\n"],
+    [paths.config, JSON.stringify(CONFIG, null, 2) + "\n"],
     [paths.reviewRules, DEFAULT_REVIEW_RULES],
     [paths.gitignore, GITIGNORE],
   ];

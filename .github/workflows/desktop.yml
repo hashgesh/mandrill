@@ -101,6 +101,14 @@ jobs:
       - if: runner.os == 'Linux'
         working-directory: desktop
         run: npm run dist
+      # Also over the first release, whose own uninstaller could not be relied on.
+      - if: runner.os == 'Windows'
+        working-directory: desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.4.0 --repo "$env:GITHUB_REPOSITORY" --pattern "*.exe" --dir old
+          ./installer-test.ps1 -Old (Get-ChildItem old/*.exe).FullName
       # The .yml files tell installed apps what is new; a .blockmap lets them fetch only what changed.
       - uses: actions/upload-artifact@v4
         with:

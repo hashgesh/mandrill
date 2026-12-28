@@ -21,23 +21,23 @@ describe("the desktop app's environment", () => {
 });
 
 describe("the desktop app's updates", () => {
-  const fake = (o: { active?: boolean; answer?: () => Promise<unknown> }) => ({
+  const fake = (o: { active?: boolean; answer?: () => Promise<unknown>; download?: () => Promise<unknown> }) => ({
     autoDownload: false,
     autoInstallOnAppQuit: false,
     logger: null,
     isUpdaterActive: () => o.active ?? true,
-    checkForUpdates: vi.fn(o.answer ?? (async () => ({ isUpdateAvailable: true, updateInfo: { version: "2.0.0" }, downloadPromise: Promise.resolve([]) }))),
+    checkForUpdates: vi.fn(o.answer ?? (async () => ({ isUpdateAvailable: true, updateInfo: { version: "2.0.0" } }))),
+    downloadUpdate: vi.fn(o.download ?? (async () => [])),
     quitAndInstall: vi.fn(),
   });
-  const make = (updater: ReturnType<typeof fake>, how: "install" | "page" = "install") => {
+  const make = (updater: ReturnType<typeof fake>, how: "install" | "page" = "install", file = path.join(mkdtempSync(path.join(tmpdir(), "mandrill-update-")), "update.json")) => {
     const told: unknown[] = [];
-    return { told, updates: new Updates(updater as never, how, (u) => told.push(u)) };
+    return { told, updates: new Updates(updater as never, how, (u) => told.push(u), file) };
   };
 
   it("tells of a new version once, after it is downloaded", async () => {
     let done = () => {};
-    const downloadPromise = new Promise<void>((r) => (done = r));
-    const { told, updates } = make(fake({ answer: async () => ({ isUpdateAvailable: true, updateInfo: { version: "2.0.0" }, downloadPromise }) }));
+    const { told, updates } = make(fake({ download: () => new Promise<void>((r) => (done = r)) }));
     const looking = updates.look();
     await new Promise((r) => setTimeout(r));
     expect(told).toEqual([]);
@@ -47,10 +47,27 @@ describe("the desktop app's updates", () => {
     expect(told).toEqual([{ version: "2.0.0", how: "install" }]);
   });
 
-  it("downloads and installs nothing where it can only show the page", () => {
+  it("downloads and installs nothing where it can only show the page", async () => {
     const updater = fake({});
-    make(updater, "page");
-    expect([updater.autoDownload, updater.autoInstallOnAppQuit]).toEqual([false, false]);
+    const { told, updates } = make(updater, "page");
+    await updates.look();
+    expect(told).toEqual([{ version: "2.0.0", how: "page" }]);
+    expect([updater.autoDownload, updater.autoInstallOnAppQuit, updater.downloadUpdate.mock.calls.length]).toEqual([false, false, 0]);
+  });
+
+  it("does not install a version again and again when that did not work", async () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "mandrill-update-")), "update.json");
+    const first = make(fake({}), "install", file);
+    await first.updates.look();
+    first.updates.quitting();
+    const updater = fake({}); // started again, and still the older version
+    const again = make(updater, "install", file);
+    await again.updates.look();
+    expect(again.told).toEqual([{ version: "2.0.0", how: "page" }]);
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+    const later = make(fake({ answer: async () => ({ isUpdateAvailable: true, updateInfo: { version: "2.0.1" } }) }), "install", file);
+    await later.updates.look();
+    expect(later.told).toEqual([{ version: "2.0.1", how: "install" }]);
   });
 
   it("says so when there is nothing newer, no connection, or no release behind this copy", async () => {

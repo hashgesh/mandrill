@@ -7,6 +7,7 @@ import { ChangesView } from "./changes.js";
 import { Composer, Permit } from "./composer.js";
 import { ago, took } from "./format.js";
 import { AtWork, PlanView } from "./graph.js";
+import { Providers } from "./providers.js";
 import { Mascot } from "./mascot.js";
 import { Transcript } from "./talk.js";
 
@@ -160,7 +161,7 @@ function PanelBody({ rows }: { rows: PanelRow[] }) {
   );
 }
 
-function Panel({ tab, verbose, onTab, onModel, onClose }: { tab: Tab; verbose: boolean; onTab: (t: Tab) => void; onModel: () => void; onClose: () => void }) {
+function Panel({ tab, verbose, onTab, onModel, onProviders, onClose }: { tab: Tab; verbose: boolean; onTab: (t: Tab) => void; onModel: () => void; onProviders: () => void; onClose: () => void }) {
   const [rows, setRows] = useState<PanelRow[]>([]);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => dialog.current!.showModal(), []);
@@ -174,7 +175,7 @@ function Panel({ tab, verbose, onTab, onModel, onClose }: { tab: Tab; verbose: b
       {tab === "Config" && (
         <div className="settings">
           <label><input type="checkbox" checked={verbose} onChange={(e) => void mandrill.setVerbose(e.target.checked)} /> Show every tool call and command</label>
-          <button onClick={onModel}>Choose the model</button>
+          <span><button onClick={onProviders}>Model providers</button> <button onClick={onModel}>Choose the model</button></span>
         </div>
       )}
       <PanelBody rows={tab === "Config" ? rows.filter((r) => r.kind !== "set") : rows} />
@@ -210,6 +211,7 @@ function App() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [claude, setClaude] = useState<Claude>({ state: "ready", share: null });
   const [tab, setTab] = useState<Tab | null>(null);
+  const [providers, setProviders] = useState(false);
   const [update, setUpdate] = useState<Update | null>(null);
   const [problem, setProblem] = useState("");
   const [text, setText] = useState("");
@@ -235,6 +237,7 @@ function App() {
     mandrill.onProject(setProject);
     mandrill.onSaid((s) => setEntries((all) => [...all.slice(0, s.from), ...s.entries]));
     mandrill.onPanel(setTab);
+    mandrill.onProviders(() => setProviders(true));
     mandrill.onUpdate(setUpdate);
     mandrill.onClaude(setClaude);
   }, []);
@@ -251,8 +254,8 @@ function App() {
   useEffect(() => setChanges(null), [project?.root]);
   // A plan or a change that starts to show itself takes the pane back.
   useEffect(() => void (project?.graphShown && setChanges(null)), [project?.graphShown]);
-  const latest = useRef({ project, tab, text });
-  latest.current = { project, tab, text };
+  const latest = useRef({ project, tab: tab ?? providers, text });
+  latest.current = { project, tab: tab ?? providers, text };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const { project: p, tab, text } = latest.current;
@@ -355,7 +358,8 @@ function App() {
       </main>
       {showPlan && <PlanView project={project} waiting={waiting} now={now} onRun={(id) => void mandrill.submit(`/run ${id}`)} onChanges={(plan) => setChanges({ plan })} onMerge={(id) => void mandrill.submit(`/merge ${id}`)} onClose={() => void mandrill.showGraph(false)} />}
       {changes && <ChangesView key={changes.plan ?? ""} project={project} plan={changes.plan} turn={turn} onChanged={look} onClose={() => setChanges(null)} />}
-      {tab && <Panel tab={tab} verbose={project.verbose} onTab={setTab} onModel={pickModel} onClose={() => setTab(null)} />}
+      {tab && <Panel tab={tab} verbose={project.verbose} onTab={setTab} onModel={pickModel} onProviders={() => (setTab(null), setProviders(true))} onClose={() => setTab(null)} />}
+      {providers && <Providers onModels={(name) => (setProviders(false), setText(`/model ${name}/`))} onClose={() => setProviders(false)} />}
     </Drop>
   );
 }

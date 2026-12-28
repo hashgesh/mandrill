@@ -14,10 +14,10 @@ import path from "node:path";
  */
 
 /** Mandrill's agents, plus "team": the role-based baseline the benchmark compares against. */
-export type AgentName = "bonobo" | "howler" | "tarsier" | "chimp" | "mandrill" | "silverback" | "orangutan" | "baboon" | "gibbon" | "capuchin" | "macaque" | "team";
+export type AgentName = "bonobo" | "howler" | "tarsier" | "chimp" | "mandrill" | "silverback" | "orangutan" | "baboon" | "gibbon" | "capuchin" | "macaque" | "vervet" | "team";
 
 export interface Ctx {
-  command?: "review" | "index" | "do" | "plan" | "run" | "ask" | "describe";
+  command?: "review" | "index" | "do" | "plan" | "run" | "ask" | "describe" | "skill";
   runId?: string;
   planId?: string;
   nodeId?: string;

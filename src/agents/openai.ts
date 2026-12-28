@@ -376,7 +376,7 @@ function reportIn(text: string, report: AgentTool): Json | undefined {
 
 /** The ids of the models a provider offers. */
 export async function externalModels(provider: Provider): Promise<string[]> {
-  const res = await request(provider, "GET", "/models").catch((err: Error & { code?: string }) => {
+  const res = await request(provider, "GET", "/models", undefined, AbortSignal.timeout(15_000)).catch((err: Error & { code?: string }) => {
     throw new Error(`${provider.name}: ${err.message || err.code}`);
   });
   if (res.status !== 200 || !Array.isArray(res.json?.data)) throw new Error(`${provider.name}: ${errorText(provider, res)}`);

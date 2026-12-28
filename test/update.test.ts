@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installOf, latestVersion, newer, update, updateNotice } from "../src/core/update.js";
+import { installOf, latestVersion, newer, npmArgs, update, updateNotice } from "../src/core/update.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -14,6 +14,12 @@ function installed(name = "mandrill-cli"): { prefix: string; dir: string } {
   return { prefix, dir };
 }
 const npm = (version: string) => vi.fn(async () => `${version}\n`);
+
+it("keeps a Windows folder with a space in it one argument", () => {
+  const args = ["install", "-g", "mandrill-cli@0.3.0", "--prefix", "C:\\Users\\Ada Lovelace\\npm"];
+  expect(npmArgs(args, "win32")).toEqual(["install", "-g", "mandrill-cli@0.3.0", "--prefix", '"C:\\Users\\Ada Lovelace\\npm"']);
+  expect(npmArgs(args, "linux")).toEqual(args);
+});
 
 it("compares versions by number", () => {
   expect([newer("0.10.0", "0.9.1"), newer("0.2.0", "0.2.0"), newer("0.2.0", "0.3.0"), newer("1.0.0", "1.0.0-beta.1"), newer("1.0.0-beta.1", "1.0.0"), newer("junk", "0.1.0")]).toEqual([true, false, false, true, false, false]);

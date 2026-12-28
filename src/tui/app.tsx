@@ -1,11 +1,13 @@
-import { Box, render, Text, useAnimation, useApp, useInput, usePaste, useStdin, useWindowSize } from "ink";
+import { Box, render, renderToString, Text, useAnimation, useApp, useInput, usePaste, useStdin, useWindowSize } from "ink";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { MandrillPaths } from "../core/paths.js";
 import type { OpenPoint } from "../graph/open.js";
 import type { GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
+import { copy } from "./clipboard.js";
+import { mouseEvents, mouseWorks, MOUSE_OFF, MOUSE_ON, paint, selectedParts, textOf, type Cell, type Part } from "./select.js";
 import { activeAgents, AGENTS, stopsOf } from "./agents.js";
-import { answerMenu, argHint, atToken, ghostFor, menuItems, type MenuItem, type ModelChoice } from "./commands.js";
+import { answerMenu, argHint, atToken, ghostFor, menuItems, type MenuItem, type ModelGroup } from "./commands.js";
 import { asking, Conversation, helpText, type Busy, type Entry, type Planning } from "./conversation.js";
 import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
@@ -15,6 +17,8 @@ import type { SessionInfo } from "./session.js";
 import { condense } from "./condense.js";
 import { layRows, panelSize, TABS, type Tab } from "./panel.js";
 import { Panel, type PanelState } from "./panelview.js";
+import { openProviders, Providers, providersKey, providersPaste, type ProvidersState, type ProvidersWish } from "./providers.js";
+import type { Skill } from "../skills/store.js";
 import { answerOf, choices, Permit, permitHeight, type PermitState } from "./permit.js";
 import { ACCENT, gradient, INK, MUTED, RUN_COLOR, SHELL_COLOR, STATUS_COLOR, SURFACE } from "./theme.js";
 
@@ -23,9 +27,7 @@ const MAX_SUGGESTIONS = 8;
 const CTRL_C_WINDOW_MS = 2000;
 const WHEEL_LINES = 3;
 const PERMIT_GUARD_MS = 600;
-// SGR mouse reporting (buttons and wheel); terminals then select with shift+drag.
-const MOUSE_ON = "\x1b[?1000h\x1b[?1006h";
-const MOUSE_OFF = "\x1b[?1000l\x1b[?1006l";
+const COPIED_MS = 2500;
 
 /** ctrl+r: a search back through the prompt history. */
 export interface Search {
@@ -52,7 +54,7 @@ export interface ViewProps {
   sessions: SessionInfo[];
   session: string | null;
   /** For the /model list; undefined until read. */
-  models?: ModelChoice[];
+  models?: ModelGroup[];
   following: boolean;
   /** The graph in place of the conversation (ctrl+g switches). */
   graphShown: boolean;
@@ -67,6 +69,10 @@ export interface ViewProps {
   files: string[];
   /** /status, in place of the input; null when closed. */
   panel: PanelState | null;
+  /** /providers, in place of the input. */
+  providers?: ProvidersState | null;
+  /** For the /skill list; empty unless one is being typed. */
+  skills?: Skill[];
   /** A command an agent wants to run, in place of the input and any panel. */
   permit?: PermitState | null;
   /** A newer version than this one, when there is one. */
@@ -79,6 +85,8 @@ export interface ViewProps {
   busy: Busy | null;
   /** Shown after one ctrl+c: a second one quits. */
   quitArmed: boolean;
+  /** Said for a moment in the status line, e.g. that something was copied. */
+  notice?: string | null;
   now: number;
   frame: number;
   width: number;
@@ -427,6 +435,7 @@ function Suggestions({ items, selected }: { items: MenuItem[]; selected: number 
           </Text>
         );
       })}
+      {items.length > MAX_SUGGESTIONS && <Text color={MUTED}>{`    ${selected + 1} of ${items.length} · ↑↓ for more, type to narrow`}</Text>}
     </Box>
   );
 }
@@ -441,7 +450,7 @@ const STAGE_HINT: Record<NonNullable<Planning>["stage"], string> = {
 };
 
 /** The line under the input: where things stand and the keys that matter now. */
-function StatusLine(p: { planning: Planning; shell: boolean; quitArmed: boolean; graph: "shown" | "hidden" | null; verbose: boolean; width: number }) {
+function StatusLine(p: { planning: Planning; shell: boolean; quitArmed: boolean; notice?: string | null; graph: "shown" | "hidden" | null; verbose: boolean; width: number }) {
   const count = p.planning?.stage === "answering" ? `${p.planning.answers.length + 1}/${p.planning.questions.length} · ` : "";
   return (
     <Box justifyContent="space-between" width={p.width} paddingX={2} height={1}>
@@ -449,6 +458,8 @@ function StatusLine(p: { planning: Planning; shell: boolean; quitArmed: boolean;
         <Text color={MUTED} wrap="truncate-end">
           {p.quitArmed ? (
             <Text color="yellow">Press ctrl+c again to exit</Text>
+          ) : p.notice ? (
+            <Text color={STATUS_COLOR.passed}>{p.notice}</Text>
           ) : p.shell ? (
             <Text>
               <Text color={SHELL_COLOR}>shell command</Text>, runs in the repository
@@ -497,17 +508,17 @@ function Activity({ busy, active, now, frame, width }: { busy: Busy | null; acti
 }
 
 export function View(p: ViewProps) {
-  const menu = p.search || p.panel || p.permit
+  const menu = p.search || p.panel || p.providers || p.permit
     ? []
-    : [...answerMenu(asking(p.planning), p.editor.text), ...menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files })];
+    : [...answerMenu(asking(p.planning), p.editor.text), ...menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files, skills: p.skills })];
   const ghost = menu.length || p.search || p.editor.cursor !== p.editor.text.length ? "" : ghostFor(p.editor.text, p.history);
-  const sugg = Math.min(MAX_SUGGESTIONS, menu.length);
+  const sugg = Math.min(MAX_SUGGESTIONS, menu.length) + (menu.length > MAX_SUGGESTIONS ? 1 : 0); // and how many there are
   const inputRows = (p.search ? 1 : p.editor.text.split("\n").length) + 2;
   const top = headerRows(p.isRepo);
   const body = p.height - top;
   const size = panelSize(body - 1);
   const permitRows = p.permit ? permitHeight(p.permit.question, p.width, body - 1) : 0;
-  const fixed = 1 + (p.permit ? permitRows : p.panel ? size.height : inputRows + 1 + sugg); // activity, then the panel, or input box, status line and menu
+  const fixed = 1 + (p.permit ? permitRows : p.panel || p.providers ? size.height : inputRows + 1 + sugg); // activity, then the panel, or input box, status line and menu
   const rows = Math.max(0, body - fixed);
   const all = transcriptLines(p.entries, p.width, p.verbose);
   const scroll = Math.min(p.scroll, Math.max(0, all.length - rows));
@@ -546,13 +557,15 @@ export function View(p: ViewProps) {
         <Activity busy={p.busy} active={atWork} now={p.now} frame={p.frame} width={p.width} />
         {p.permit ? (
           <Permit permit={p.permit} width={p.width} height={permitRows} />
+        ) : p.providers ? (
+          <Providers state={p.providers} width={p.width} height={size.height} />
         ) : p.panel ? (
           <Panel panel={p.panel} width={p.width} height={size.height} room={size.room} />
         ) : (
           <>
             <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={placeholder(p.planning)} search={p.search} history={p.history} width={p.width} />
             {sugg > 0 && <Suggestions items={menu} selected={p.menuIdx} />}
-            <StatusLine planning={p.planning} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={p.width} />
+            <StatusLine planning={p.planning} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} notice={p.notice} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={p.width} />
           </>
         )}
       </Box>
@@ -572,9 +585,10 @@ export interface LiveProps {
 
 const HELP = helpText([
   "/status opens a panel over the input: ←→ its tabs, esc closes it.",
-  "/run, /open, /resume and /model list what to pick from; type to narrow the list.",
+  "/providers adds model providers and their keys; /skills add <owner/repo> adds skills; /permissions says which commands run unasked.",
+  "/run, /open, /resume, /model and /skill list what to pick from; type to narrow the list.",
   "Editing: ←→ move · alt+b/f by word · ctrl+a/e line start/end · ctrl+w/u/k delete · \\ then enter or alt+enter for a new line",
-  "Keys: ↑↓ history · ctrl+g graph or conversation · ctrl+o more or less detail · ctrl+r search history · PgUp/PgDn or the wheel scroll (shift+drag selects) · esc interrupt · ctrl+c clear, twice to quit",
+  "Keys: ↑↓ history · ctrl+g graph or conversation · ctrl+o more or less detail · ctrl+r search history · PgUp/PgDn or the wheel scroll · select with the mouse to copy · esc interrupt · ctrl+c clear, twice to quit",
   "Start with mandrill -c to continue the last conversation.",
 ]);
 
@@ -582,6 +596,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   const { exit } = useApp();
   const { columns, rows } = useWindowSize();
   const onPanel = useRef((_: Tab) => {});
+  const onProviders = useRef(() => {});
   const [talk] = useState(
     () =>
       new Conversation({
@@ -595,11 +610,13 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
         continueLast,
         help: HELP,
         onPanel: (tab) => onPanel.current(tab),
+        onProviders: () => onProviders.current(),
         onQuit: () => exit(),
       }),
   );
   const s = useSyncExternalStore(talk.subscribe, () => talk.state);
   const { model, verbose, models, busy, snap, planning } = s;
+  const typedSkills = () => (editor.text.startsWith("/skill ") ? talk.skills() : []);
   const mentionFiles = () => (atToken(editor.text) === null ? [] : talk.mentionFiles());
   // Animate, and so redraw, only while something runs.
   const moving = busy !== null || Object.values(snap?.state?.nodes ?? {}).some((n) => n.status === "running");
@@ -609,6 +626,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   const [search, setSearch] = useState<Search | null>(null);
   const [scroll, setScroll] = useState(0);
   const [panel, setPanel] = useState<PanelState | null>(null);
+  const [providers, setProviders] = useState<ProvidersState | null>(null);
   const panelRef = useRef(panel);
   panelRef.current = panel;
   // The row picked and the words typed on it belong to one question.
@@ -623,7 +641,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   const draft = useRef("");
 
   useEffect(() => {
-    process.stdout.write(MOUSE_ON);
+    if (mouseWorks()) process.stdout.write(MOUSE_ON);
     const off = () => process.stdout.write(MOUSE_OFF);
     process.once("exit", off); // also if the process dies, so the terminal is not left reporting the mouse
     talk.start();
@@ -651,14 +669,67 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       return { ...p, scroll: Math.min(most, Math.max(0, p.scroll - up)) };
     });
   };
-  // The wheel: Ink drops mouse sequences before any handler sees them, so read the same chunks it reads.
+  // Selecting: the screen as it was when the button went down, from there to where the mouse is. Letting go copies.
+  const viewRef = useRef<ReactNode>(null);
+  const selection = useRef<{ lines: string[]; from: Cell; parts: Part[]; held: boolean } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const screen = () => renderToString(viewRef.current, { columns }).split("\n");
+  const unselect = () => {
+    const sel = selection.current;
+    selection.current = null;
+    if (sel?.parts.length) process.stdout.write(paint(screen(), sel.parts.map((p) => p.row), []));
+  };
+  const copySelection = (parts: Part[]) => {
+    const text = textOf(parts);
+    if (!text) return unselect();
+    copy(text, (s) => process.stdout.write(s));
+    const n = text.split("\n").length;
+    setNotice(n > 1 ? `Copied ${n} lines` : "Copied");
+  };
+  const onMouse = useRef((_: { kind: "press" | "drag" | "release" } & Cell) => {});
+  onMouse.current = ({ kind, row, col }) => {
+    if (kind === "press") {
+      unselect();
+      selection.current = { lines: screen(), from: { row, col }, parts: [], held: true };
+      return;
+    }
+    const sel = selection.current;
+    if (!sel?.held) return;
+    if (kind === "drag") {
+      const before = sel.parts;
+      sel.parts = selectedParts(sel.lines, sel.from, { row, col });
+      process.stdout.write(paint(sel.lines, new Set([...before, ...sel.parts].map((p) => p.row)), sel.parts));
+      return;
+    }
+    sel.held = false;
+    if (sel.parts.length) copySelection(sel.parts);
+    else selection.current = null; // only a click
+  };
+  // What Ink draws goes over the selection: it is painted again, or dropped once other text stands there.
+  useEffect(() => {
+    if (!selection.current) return;
+    const later = setImmediate(() => {
+      const sel = selection.current;
+      if (!sel?.parts.length) return;
+      const now = sel.held ? sel.lines : screen();
+      if (sel.parts.some((p) => now[p.row] !== sel.lines[p.row])) unselect();
+      else process.stdout.write(paint(now, [], sel.parts));
+    });
+    return () => clearImmediate(later);
+  });
+  // The wheel and the button: Ink drops mouse sequences before any handler sees them, so read the same chunks it reads.
   // With Ink's 'readable' listener in charge of the flow, a 'data' listener only sees what Ink's read() returns.
   const { stdin } = useStdin();
   useEffect(() => {
     const onData = (chunk: Buffer | string) => {
-      for (const m of String(chunk).matchAll(/\x1b\[<(\d+);\d+;\d+[Mm]/g)) {
-        const button = Number(m[1]);
-        if (button & 64) scrollBy.current(button & 1 ? -WHEEL_LINES : WHEEL_LINES);
+      for (const e of mouseEvents(String(chunk))) {
+        if (e.kind === "wheel") scrollBy.current(e.up ? WHEEL_LINES : -WHEEL_LINES);
+        else onMouse.current(e);
       }
     };
     stdin.on("data", onData);
@@ -677,6 +748,30 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
 
   const openPanel = (tab: Tab) => setPanel({ tab, rows: talk.panel(tab), scroll: 0, picked: 0 });
   onPanel.current = openPanel;
+  onProviders.current = () => setProviders(openProviders(talk.providers()));
+  const tryProvider = (name: string) => {
+    const tell = (said: ProvidersState["tried"][string]) => setProviders((s) => s && { ...s, tried: { ...s.tried, [name]: said } });
+    tell("trying");
+    void talk.testProvider(name).then(tell);
+  };
+  const grant = (state: ProvidersState, wish: ProvidersWish | undefined) => {
+    if (!wish) return setProviders(state);
+    if (wish.kind === "close") return setProviders(null);
+    if (wish.kind === "try") return setProviders(state), tryProvider(wish.name);
+    if (wish.kind === "models") return setProviders(null), setEditor(at(`/model ${wish.name}/`));
+    if (wish.kind === "save") {
+      const problem = talk.saveProvider(wish.edit);
+      if (problem) return setProviders({ ...state, form: state.form && { ...state.form, problem } });
+      const name = wish.edit.name.trim().toLowerCase();
+      const views = talk.providers();
+      setProviders({ ...state, views, form: null, picked: Math.max(0, views.findIndex((v) => v.name === name)) });
+      return tryProvider(name);
+    }
+    const problem = talk.removeProvider(wish.name);
+    const { [wish.name]: _gone, ...tried } = state.tried;
+    const views = talk.providers();
+    return setProviders({ ...state, views, tried, problem, picked: Math.min(state.picked, views.length) });
+  };
 
   const submit = (text: string) => {
     setEditor(EMPTY);
@@ -696,11 +791,23 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
 
   usePaste((text) => {
     if (permit) return setPermit({ ...permit, picked: choices(permit.question).length - 1, note: permit.note + text.replace(/\s+/g, " ") });
+    if (providers) return setProviders(providersPaste(providers, text));
     if (search) setSearch((s) => s && { query: s.query + text.replace(/\s+/g, " "), back: 0 });
     else setEditor((s) => insert(s, text.replace(/\r\n?/g, "\n")));
   });
 
   useInput((ch, key) => {
+    const sel = selection.current;
+    if (sel?.parts.length && !sel.held) {
+      // As in other programs, ctrl+c on a selection copies it; it must not stop the work.
+      if (key.ctrl && ch === "c") copySelection(sel.parts);
+      unselect();
+      if (key.ctrl && ch === "c") return;
+    }
+    if (providers && !permit) {
+      const { state, wish } = providersKey(providers, ch, key);
+      return grant(state, wish);
+    }
     if (key.pageUp) return scrollBy.current(page);
     if (key.pageDown) return scrollBy.current(-page);
     if (permit) {
@@ -738,6 +845,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
           return openPanel("Config");
         }
         setPanel(null);
+        if (set.id === "providers") return onProviders.current();
         setEditor(at("/model "));
       }
       return;
@@ -768,7 +876,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       }
       return;
     }
-    const menu = [...answerMenu(asking(planning), editor.text), ...menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, models, files: mentionFiles() })];
+    const menu = [...answerMenu(asking(planning), editor.text), ...menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, models, files: mentionFiles(), skills: typedSkills() })];
     const picked = menu[Math.min(menuIdx, menu.length - 1)];
     const ghost = menu.length || editor.cursor !== editor.text.length ? "" : ghostFor(editor.text, history);
     if (key.tab) {
@@ -811,7 +919,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
     else setEditor((s) => insert(s, first));
   });
 
-  return (
+  const view = (
     <View
       version={version}
       root={paths.root}
@@ -835,6 +943,8 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       history={history}
       files={mentionFiles()}
       panel={panel}
+      providers={providers}
+      skills={typedSkills()}
       permit={permit}
       latest={s.latest}
       scroll={scroll}
@@ -842,12 +952,15 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       isRepo={s.isRepo}
       busy={busy}
       quitArmed={quitArmed}
+      notice={notice}
       now={now}
       frame={frame}
       width={columns}
       height={rows}
     />
   );
+  viewRef.current = view;
+  return view;
 }
 
 export async function runTui(props: LiveProps): Promise<void> {

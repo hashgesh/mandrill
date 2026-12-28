@@ -31,7 +31,8 @@ export default {
   productName: "Mandrill",
   directories: { app: "app", output: "release", buildResources: "assets" },
   files: ["**/*"],
-  asar: false,
+  // One file rather than thousands: quick to install, replace and remove, with a virus scanner looking on. The CLI runs from in it.
+  asar: true,
   icon: "assets/icon.png",
   artifactName: "Mandrill-${version}-${os}-${arch}.${ext}",
   forceCodeSigning: signed,
@@ -44,5 +45,7 @@ export default {
     ...(signed ? { hardenedRuntime: true, notarize: true } : { identity: "-", hardenedRuntime: false, notarize: false }),
   },
   win: { target: ["nsis"], ...windows() },
+  // Named for what it is, so that it is not taken for the app. The steps of its own are in assets/installer.nsh.
+  nsis: { artifactName: "Mandrill-Setup-${version}-${os}-${arch}.${ext}", include: "assets/installer.nsh", deleteAppDataOnUninstall: true },
   linux: { target: ["AppImage"], category: "Development" },
 };

@@ -131,6 +131,7 @@ ise hiç LLM kullanmaz. Güncel liste: `mandrill agents`.
 
 | İsim | Hayvan | Görev | LLM | Durum |
 |---|---|---|---|---|
+| **Vervet** | Vervet maymunu | Gözcü: `auto` modunda, kuralların açık bıraktığı komuta bakar; zararsızı geçirir, gerisini kullanıcıya sordurur | evet | hazır (gerçek modelle denenmedi) |
 | **Bonobo** | Bonobo | Karşılama: yazılanı okur, soruysa koddan cevaplar, işse hangi komutun işi olduğunu seçer (mod seçimi yok) | evet | hazır (`mandrill ask`, TUI) |
 | **Howler** | Uluyan maymun | Review kapısı: diff'i inceler, yapılandırılmış bulgular üretir | evet | hazır |
 | **Tarsier** | Tarsier (iri gözlü) | Kod tabanı indeksi: dosya başına kalıcı özetler | evet | hazır |

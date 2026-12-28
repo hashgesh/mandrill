@@ -20,6 +20,7 @@ import type { WriteGuard } from "../work/contract.js";
  * - run_gates: only for workers given the tool; it runs the node's own gate commands, never the agent's.
  * - bash: only for workers given the tool; which command may run is decided in src/work/shell.ts, where the user is asked.
  * - recall: only for agents given the project memory; it searches Mandrill's own notes, never files.
+ * - skill: only for agents given skills; it reads files of those skills, never others.
  * - Anything else: refused.
  */
 
@@ -31,6 +32,9 @@ export const SHELL_TOOL = "mcp__mandrill__bash";
 
 /** The in-process tool that searches the project memory (src/agents/recall.ts). */
 export const RECALL_TOOL = "mcp__mandrill__recall";
+
+/** The in-process tool that reads skills (src/agents/skill.ts). */
+export const SKILL_TOOL = "mcp__mandrill__skill";
 
 /** How the Agent SDK delivers `outputFormat` results; refusing it makes every run fail. */
 export const STRUCTURED_OUTPUT_TOOL = "StructuredOutput";
@@ -48,6 +52,8 @@ export interface PolicyOptions {
   shellTool?: boolean;
   /** The agent has the recall tool. */
   recallTool?: boolean;
+  /** The agent has the skill tool. */
+  skillTool?: boolean;
 }
 
 export const DEFAULT_LARGE_FILE_BYTES = 32_000;
@@ -88,6 +94,8 @@ export function decideToolCall(guard: WriteGuard, toolName: string, input: Recor
       return opts.allowWrites && opts.shellTool ? { allow: true } : refuse(`${toolName} is not available to this agent`);
     case RECALL_TOOL:
       return opts.recallTool ? { allow: true } : refuse(`${toolName} is not available to this agent`);
+    case SKILL_TOOL:
+      return opts.skillTool ? { allow: true } : refuse(`${toolName} is not available to this agent`);
     case "Read": {
       const file = str(input.file_path) ?? "";
       const allowed = read(file);

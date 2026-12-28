@@ -45,7 +45,7 @@ fi
 $MANDRILL init >/dev/null
 GATES="$GATES" node -e '
 const f=".mandrill/config.json"; const c=JSON.parse(require("fs").readFileSync(f));
-c.work.gates=JSON.parse(process.env.GATES); c.run.shareDirs=["node_modules"];
+c.work.gates=JSON.parse(process.env.GATES); (c.run??={}).shareDirs=["node_modules"];
 require("fs").writeFileSync(f, JSON.stringify(c,null,2)+"\n");'
 printf 'node_modules\n' >> .mandrill/.gitignore
 git add .mandrill && git -c user.email=trial@local -c user.name=trial commit -qm "mandrill init (local trial)"

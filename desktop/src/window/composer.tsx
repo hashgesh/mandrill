@@ -5,7 +5,7 @@ import { AtWork } from "./graph.js";
 const { mandrill } = window;
 
 /** What starts no agent, and so does without Claude Code. */
-const free = (t: string) => /^[!/]/.test(t.trim()) && !/^\/(?:run|plan|do|review|describe|index)\b/.test(t.trim());
+const free = (t: string) => /^[!/]/.test(t.trim()) && !/^\/(?:run|plan|do|review|describe|index|skill)(?:\s|$)/.test(t.trim());
 
 /** Where the user types: a message, a /command with its menu, an @file, a !shell line. */
 export function Composer({ project, waiting, text, setText, onChanges }: { project: Project; waiting: boolean; text: string; setText: (t: string) => void; /** Shows what was just changed, when it is not shown already. */ onChanges: (() => void) | null }) {

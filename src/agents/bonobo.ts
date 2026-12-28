@@ -20,6 +20,7 @@ const INTENT_HELP = {
   run: "the user wants the plan shown carried out now, and says so.",
   merge: "the user wants the finished plan's branch merged.",
   revise: "the message says what to change in the plan under review.",
+  skill: "the message asks for what one of the skills below is for, such as a commit, a release or a tour of the code, and nothing else here fits better. Name the skill.",
   continue: "the message asks for a further change to the work just done, or says what is wrong with it.",
 } as const;
 
@@ -35,6 +36,8 @@ export interface AskRequest {
   situation?: string;
   /** The last part of the conversation. */
   conversation?: string;
+  /** Skills the user could be asking for, as skillList has them. */
+  skills?: string;
   repoMap?: string;
   memory?: string;
   recall?: Recall;
@@ -48,6 +51,7 @@ const outputSchema = (intents: readonly Intent[]) =>
   z.object({
     intent: z.enum(intents).describe("What the message asks for"),
     answer: z.string().describe("For answer: the reply, in Markdown. Otherwise empty"),
+    skill: z.string().nullish().describe("For skill: its name as listed, plugin included. Otherwise null"),
     context: z.string().nullable().describe("When the message cannot be understood without the conversation (\"do that\", \"the second one\"): what it refers to, in one or two sentences. Otherwise null"),
   });
 export type AskOutput = z.infer<ReturnType<typeof outputSchema>>;
@@ -74,6 +78,7 @@ export const bonobo: AskRunner = async (req) => {
     [
       ...section("repository_map", req.repoMap),
       ...memorySection(req.memory),
+      ...section("skills", req.skills),
       ...section("conversation", req.conversation),
       ...section("situation", req.situation),
       ...section("message", req.message),

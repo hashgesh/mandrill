@@ -90,7 +90,7 @@ describe("provider names and config", () => {
   it("says what is missing before any agent runs, only for the agents the command uses", () => {
     delete process.env.MANDRILL_FAKE_API_KEY;
     const config = ConfigSchema.parse({ review: { model: "fake/m" }, index: { model: "opnai/x" }, crew: { models: ["fake/"] } });
-    expect(() => checkModels(config, "review")).toThrow(new ConfigError('Model "fake/m" needs an API key: set MANDRILL_FAKE_API_KEY.'));
+    expect(() => checkModels(config, "review")).toThrow(new ConfigError('Model "fake/m" needs an API key: add it with /providers, or set MANDRILL_FAKE_API_KEY.'));
     expect(() => checkModels(config, "index")).toThrow('there is no provider "opnai"');
     expect(() => checkModels(config, "plan")).toThrow("names a provider but no model");
     expect(() => checkModels(ConfigSchema.parse({ crew: { enabled: false, models: ["fake/"] } }), "plan")).not.toThrow();

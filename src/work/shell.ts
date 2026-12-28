@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
-import { sessionsDir } from "../core/paths.js";
+import { addRules, readPermissions, type ShellMode } from "../core/permissions.js";
+
+export { permissionsFile } from "../core/permissions.js";
 import type { WriteGuard } from "./contract.js";
 
 /**
@@ -13,18 +15,27 @@ import type { WriteGuard } from "./contract.js";
 export type Verdict =
   | { kind: "allow" }
   /** `rules`: what "don't ask again" would allow; null when the command can only be allowed once. */
-  | { kind: "ask"; rules: string[] | null }
+  | {
+      kind: "ask";
+      rules: string[] | null;
+      /** Only the user can answer it, not Vervet. */
+      always?: true;
+    }
   | { kind: "refuse"; reason: string };
 
 export interface ShellRules {
-  mode: "ask" | "allow";
+  mode: Exclude<ShellMode, "off">;
   /** "npm test" allows that command, "npm test *" also with anything after it. */
   allow: string[];
+  /** Commands the user is asked about even where something else allows them. Deny goes before ask, ask before allow. */
+  ask?: string[];
   deny: string[];
   /** The node's gate commands: Mandrill runs these anyway. */
   gates: string[];
   /** Whether `rel` is a file a command left outside the contract, as it left it: removing it again needs no question. */
   undoable?: (rel: string) => boolean;
+  /** The user runs a skill, which may be about git: its changes are put to them, each time and whatever the mode, not refused. */
+  asksGit?: boolean;
 }
 
 interface Segment {
@@ -170,8 +181,9 @@ export function judgeCommand(command: string, guard: WriteGuard, rules: ShellRul
   const segments = segmentsOf(line);
   const inUndo = (s: Segment) => onlyUndoes(s, rules.undoable);
   if (segments ? segments.some((s) => /^(?:sudo|doas|su)$/.test(s.words[0]!)) : /(?:^|[\s;|&(])(?:sudo|doas|su)(?:\s|$)/.test(line)) return refuse("commands do not run as another user");
-  const denied = rules.deny.find((d) => (segments ? segments.some((s) => matches(d, s.words)) : line.includes(d.replace(/\s\*$/, ""))));
-  if (denied) return refuse(`"${denied}" is refused by work.shell.deny`);
+  const hit = (rule: string) => (segments ? segments.some((s) => matches(rule, s.words)) : line.includes(rule.trim().replace(/\s\*$/, "")));
+  const denied = rules.deny.find(hit);
+  if (denied) return refuse(`"${denied}" is refused by a deny rule`);
   // Files no agent may read are not to be read this way either.
   for (const token of line.split(/[\s;|&<>()"'=`:$]+/).filter(Boolean)) {
     const c = guard.checkRead(token);
@@ -181,9 +193,10 @@ export function judgeCommand(command: string, guard: WriteGuard, rules: ShellRul
   }
   if (segments) {
     const bad = segments.find((s) => s.words[0] === "git" && !GIT_READS.includes(s.words[1] ?? "") && !inUndo(s));
-    if (bad) return refuse(GIT_REASON);
-  } else if (GIT_CHANGES.test(line)) return refuse(GIT_REASON);
+    if (bad) return rules.asksGit ? { kind: "ask", rules: null, always: true } : refuse(GIT_REASON);
+  } else if (GIT_CHANGES.test(line)) return rules.asksGit ? { kind: "ask", rules: null, always: true } : refuse(GIT_REASON);
 
+  if (rules.ask?.some(hit)) return { kind: "ask", rules: null, always: true };
   if (rules.mode === "allow" || rules.allow.some((r) => r.trim() === line && !r.trim().endsWith(" *"))) return { kind: "allow" };
   if (!segments) return { kind: "ask", rules: line.length <= 200 && !/[\n\r]/.test(line) && !line.endsWith(" *") ? [line] : null };
   const open = segments.filter((s) => !(rules.gates.some((g) => matches(g.replace(/\s\*$/, ""), s.words)) || rules.allow.some((r) => matches(r, s.words)) || onlyReads(guard, s) || inUndo(s)));
@@ -219,19 +232,8 @@ export interface Permissions {
   request(q: PermissionQuestion, settled: () => boolean, signal?: AbortSignal): Promise<PermissionAnswer>;
 }
 
-/** Outside the repository: a rule is this user's word, and must not come with a clone. */
-export const permissionsFile = (root: string): string => path.join(sessionsDir(root), "permissions.json");
-
 export function permissions(root: string, ask: Asker | null): Permissions {
-  const file = permissionsFile(root);
-  const rules = (): string[] => {
-    try {
-      const { allow } = JSON.parse(readFileSync(file, "utf8")) as { allow?: unknown };
-      return Array.isArray(allow) ? allow.filter((r) => typeof r === "string") : [];
-    } catch {
-      return [];
-    }
-  };
+  const rules = () => readPermissions(root).allow;
   let last: Promise<unknown> = Promise.resolve();
   return {
     rules,
@@ -242,10 +244,7 @@ export function permissions(root: string, ask: Asker | null): Permissions {
         if (settled()) return { allow: true };
         if (!ask) return { allow: false };
         const a = await ask(q, signal);
-        if (a.allow && a.remember && q.rules) {
-          mkdirSync(path.dirname(file), { recursive: true });
-          writeFileSync(file, JSON.stringify({ allow: [...new Set([...rules(), ...q.rules])] }, null, 2) + "\n");
-        }
+        if (a.allow && a.remember && q.rules) addRules(root, "allow", q.rules);
         return a;
       });
       last = turn.catch(() => {});

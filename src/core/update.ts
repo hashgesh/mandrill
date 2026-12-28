@@ -43,11 +43,14 @@ export function installOf(packageDir: string, name: string, platform = process.p
 
 // From the home directory: the .npmrc of the repository at hand must not choose where this package comes from.
 const npmOptions = { cwd: homedir(), shell: process.platform === "win32" };
+/** npm is a script on Windows, so its arguments pass through a shell: a path such as C:/Users/Ada Lovelace must stay one. */
+export const npmArgs = (args: string[], platform: string = process.platform): string[] =>
+  platform === "win32" ? args.map((a) => (/^[\w@.:\\/=-]+$/.test(a) ? a : `"${a}"`)) : args;
 
 export type Npm = (args: string[]) => Promise<string>;
 const askNpm: Npm = (args) =>
   new Promise((resolve, reject) =>
-    execFile("npm", args, { ...npmOptions, timeout: 20_000 }, (err, stdout, stderr) => (err ? reject(new Error(stderr.trim() || err.message)) : resolve(stdout))),
+    execFile("npm", npmArgs(args), { ...npmOptions, timeout: 20_000 }, (err, stdout, stderr) => (err ? reject(new Error(stderr.trim() || err.message)) : resolve(stdout))),
   );
 
 export async function latestVersion(name: string, npm: Npm = askNpm): Promise<string> {
@@ -75,7 +78,7 @@ export interface UpdateOptions {
 }
 
 const installNpm = (args: string[]) =>
-  new Promise<number | null>((resolve, reject) => spawn("npm", args, { ...npmOptions, stdio: ["ignore", "inherit", "inherit"] }).on("error", reject).on("close", resolve));
+  new Promise<number | null>((resolve, reject) => spawn("npm", npmArgs(args), { ...npmOptions, stdio: ["ignore", "inherit", "inherit"] }).on("error", reject).on("close", resolve));
 
 /** Installs the latest version over this one; returns what to tell the user. */
 export async function update(o: UpdateOptions): Promise<string> {

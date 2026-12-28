@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { savedKey } from "./keys.js";
 
 /**
  * Model providers other than Claude. A model is named "<provider>/<model id>", e.g. "openai/gpt-5.6" or
@@ -107,8 +108,13 @@ export function externalModel(model: string): { provider: Provider; id: string }
   return provider ? { provider, id: model.slice(slash + 1) } : null;
 }
 
-/** The key to send, or undefined when the provider needs one and it is not set. "" = needs none. */
-export const providerKey = (p: Provider): string | undefined => (p.keyEnv === null ? "" : process.env[p.keyEnv]?.trim() || undefined);
+export const isBuiltIn = (name: string): boolean => BUILT_IN.has(name);
+
+/** The key to send, or undefined when the provider needs one and there is none. "" = needs none. The environment goes before a saved one. */
+export const providerKey = (p: Provider): string | undefined => (p.keyEnv === null ? "" : process.env[p.keyEnv]?.trim() || savedKey(p.name, p.baseUrl));
+export const keySource = (p: Provider): "env" | "saved" | null => (p.keyEnv && process.env[p.keyEnv]?.trim() ? "env" : providerKey(p) ? "saved" : null);
+/** A key as status lines tell of it. */
+export const keyNote = (p: Provider): string => (p.keyEnv === null ? "needs no key" : { env: `${p.keyEnv} is set`, saved: "its key is saved", none: `${p.keyEnv} is not set` }[keySource(p) ?? "none"]);
 
 /** Why agents could not use these models, found before any of them has run. Empty when they can. */
 export function modelProblems(models: string[]): string[] {
@@ -116,10 +122,10 @@ export function modelProblems(models: string[]): string[] {
   for (const model of models) {
     const ext = externalModel(model);
     if (ext && !ext.id) problems.add(`Model "${model}" names a provider but no model.`);
-    else if (ext && providerKey(ext.provider) === undefined) problems.add(`Model "${model}" needs an API key: set ${ext.provider.keyEnv}.`);
+    else if (ext && providerKey(ext.provider) === undefined) problems.add(`Model "${model}" needs an API key: add it with /providers, or set ${ext.provider.keyEnv}.`);
     // A gateway behind ANTHROPIC_BASE_URL may use names like these itself; Bedrock's hold colons or dots.
     else if (!ext && /^[a-z][a-z0-9-]*\//.test(model) && !process.env.ANTHROPIC_BASE_URL) {
-      problems.add(`Model "${model}": there is no provider "${model.split("/")[0]}". Known: ${[...configured.keys()].join(", ")}; add others under "providers" in .mandrill/config.json.`);
+      problems.add(`Model "${model}": there is no provider "${model.split("/")[0]}". Known: ${[...configured.keys()].join(", ")}; add others with /providers, or under "providers" in the config.`);
     }
   }
   return [...problems];

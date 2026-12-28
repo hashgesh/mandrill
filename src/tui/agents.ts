@@ -29,6 +29,7 @@ export const AGENT_STOPS: Record<string, [number, number, number][]> = {
   Macaque: [[225, 60, 85], [250, 160, 170]], // the red face to pink
   Howler: [[170, 50, 190], [240, 140, 230]], // its call, purple to magenta
   Tarsier: [[20, 140, 150], [120, 225, 215]], // deep teal to its glowing eyes
+  Vervet: [[90, 130, 120], [200, 220, 170]], // grey-green fur of the one that calls the alarm
   Chimp: [[95, 85, 80], [215, 180, 155]], // black fur to a bare face
 };
 

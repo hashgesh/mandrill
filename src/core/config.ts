@@ -1,6 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { SEVERITIES } from "../review/findings.js";
+import { sessionsDir, userConfigFile } from "./paths.js";
+import { readPermissions, SHELL_MODES, type ShellMode } from "./permissions.js";
 import { configureProviders, modelProblems, providerProblems, ProvidersSchema } from "./providers.js";
 
 export const DEFAULT_INDEX_EXCLUDE = [
@@ -86,13 +90,17 @@ export const ConfigSchema = z.object({
       agentGateRuns: z.number().int().min(0).max(10).default(0),
       /**
        * The shell Capuchin and Macaque have (src/work/shell.ts). The node's gates and plain reads always run; "ask" asks
-       * the user about any other command, "allow" runs them all, "off" gives no shell. Rules: "npm test", or "npm test *"
+       * the user about any other command, "auto" has Vervet look at it first and asks about what it is not sure of,
+       * "allow" runs them all, "off" gives no shell. Deny goes before ask, and ask before allow. Rules: "npm test", or "npm test *"
        * for any arguments. What the user allows for good is kept outside the repository.
        */
       shell: z
         .object({
-          mode: z.enum(["ask", "allow", "off"]).default("ask"),
+          mode: z.enum(SHELL_MODES).default("ask"),
+          /** Vervet's model in auto mode. */
+          model: z.string().optional(),
           allow: z.array(z.string().trim().min(1)).default([]),
+          ask: z.array(z.string().trim().min(1)).default([]),
           deny: z.array(z.string().trim().min(1)).default([]),
           /** Longest a command may take; an agent may ask for less. */
           timeoutSec: z.number().int().positive().default(300),
@@ -149,6 +157,14 @@ export const ConfigSchema = z.object({
       describeTurns: z.number().int().positive().default(40),
     })
     .prefault({}),
+  /** SKILL.md files agents may look into and the user may run (src/skills/). */
+  skills: z
+    .object({
+      enabled: z.boolean().default(true),
+      /** Skills not to use: "plugin:name", a name, or a whole plugin. */
+      off: z.array(z.string()).default([]),
+    })
+    .prefault({}),
   explore: z
     .object({
       model: z.string().optional(),
@@ -197,7 +213,68 @@ export class ConfigError extends Error {}
 
 /** Set by the TUI's /model: replaces the default model for this process; per-agent models in the config still win. */
 export const MODEL_ENV = "MANDRILL_MODEL";
-const withEnvModel = (c: MandrillConfig): MandrillConfig => (process.env[MODEL_ENV] ? { ...c, model: process.env[MODEL_ENV] } : c);
+
+export type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** `over` on `base`, setting by setting; a list is one setting. */
+function layered(base: Json, over: Json): Json {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = isObject(v) && isObject(out[k]) ? layered(out[k], v) : v;
+  return out;
+}
+
+/**
+ * What a file sets beyond Mandrill's defaults. mandrill init used to write every default into the project's file, and
+ * those nobody chose: they must not stand over what the user set for all projects.
+ */
+function chosen(file: Json, defaults: Json): Json {
+  return Object.fromEntries(
+    Object.entries(file).flatMap(([k, v]): [string, unknown][] => {
+      const d = defaults[k];
+      if (isObject(v) && isObject(d)) return [[k, chosen(v, d)]];
+      return isDeepStrictEqual(v, d) ? [] : [[k, v]];
+    }),
+  );
+}
+
+/** The project's settings on the user's. The project may be someone else's, so it loosens nothing the user made strict. */
+function together(user: Json, project: Json): Json {
+  const all = layered(user, chosen(project, ConfigSchema.parse({})));
+  // A provider of the user's keeps its address: its key goes there.
+  if (isObject(all.providers) && isObject(user.providers)) all.providers = { ...all.providers, ...user.providers };
+  const shell = (c: Json): Json => (isObject(c.work) && isObject(c.work.shell) ? c.work.shell : {});
+  const [mine, theirs] = [shell(user), shell(all)];
+  for (const k of ["ask", "deny"]) if (Array.isArray(mine[k])) theirs[k] = [...new Set([...mine[k], ...(Array.isArray(theirs[k]) ? theirs[k] : [])])];
+  const strict = (m: unknown) => SHELL_MODES.indexOf(m as ShellMode);
+  if (typeof mine.mode === "string" && strict(mine.mode) < strict(theirs.mode)) theirs.mode = mine.mode;
+  return all;
+}
+
+/** The model picked with /model in this project; kept outside the repository, as it is this user's choice. */
+function pickedModel(root: string): string | undefined {
+  try {
+    const { model } = JSON.parse(readFileSync(path.join(sessionsDir(root), "settings.json"), "utf8")) as { model?: unknown };
+    return typeof model === "string" && model ? model : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Makes a model the user's own default, for the projects that choose none. */
+export const saveUserModel = (model: string): void => updateUserConfig((c) => ({ ...c, model }));
+
+/** Changes the user's own config, which stays as it is when it cannot be read or the change would break it. */
+export function updateUserConfig(change: (config: Json) => Json): void {
+  const file = userConfigFile();
+  const next = change(readConfig(file));
+  const parsed = ConfigSchema.safeParse(next);
+  if (!parsed.success) throw new ConfigError(z.prettifyError(parsed.error));
+  const problems = crossFieldProblems(parsed.data);
+  if (problems.length) throw new ConfigError(problems.join("\n"));
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(next, null, 2) + "\n");
+}
 
 /** The config sections whose agents each command may call. */
 const AGENTS_OF = {
@@ -208,21 +285,22 @@ const AGENTS_OF = {
   do: ["work", "review", "memory"],
   plan: ["plan", "crew"],
   run: ["work", "review", "crew", "explore", "memory"],
+  skill: ["work"],
 } as const;
 
 /** Throws when a model this command may use cannot be reached, before any agent has run and cost something. */
 export function checkModels(c: MandrillConfig, command: keyof typeof AGENTS_OF): void {
   const used = AGENTS_OF[command].filter((s) => !((s === "crew" || s === "memory") && !c[s].enabled));
-  const problems = modelProblems(used.flatMap((s) => [c[s].model ?? c.model, ...(s === "crew" ? c.crew.models : [])]));
+  const problems = modelProblems(used.flatMap((s) => [c[s].model ?? c.model, ...(s === "crew" ? c.crew.models : []), ...(s === "work" && c.work.shell.mode === "auto" ? [c.work.shell.model ?? c.model] : [])]));
   if (problems.length) throw new ConfigError(problems.join("\n"));
 }
 
-export function loadConfig(file: string): MandrillConfig {
-  configureProviders({});
-  if (!existsSync(file)) return withEnvModel(ConfigSchema.parse({}));
+/** One file's settings as written, checked by themselves so that an error names the file it is in. */
+function readConfig(file: string): Json {
+  if (!existsSync(file)) return {};
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
+    raw = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")); // Windows editors may put a mark first
   } catch (err) {
     throw new ConfigError(`${file} is not valid JSON: ${(err as Error).message}`);
   }
@@ -230,8 +308,32 @@ export function loadConfig(file: string): MandrillConfig {
   if (!parsed.success) {
     throw new ConfigError(`${file} is invalid:\n${z.prettifyError(parsed.error)}`);
   }
-  const problems = crossFieldProblems(parsed.data);
-  if (problems.length) throw new ConfigError(`${file} is invalid:\n${problems.map((p) => `  ✖ ${p}`).join("\n")}`);
-  configureProviders(parsed.data.providers);
-  return withEnvModel(parsed.data);
+  refuseProblems(file, parsed.data);
+  return raw as Json;
+}
+
+function refuseProblems(where: string, config: MandrillConfig): void {
+  const problems = crossFieldProblems(config);
+  if (problems.length) throw new ConfigError(`${where} is invalid:\n${problems.map((p) => `  ✖ ${p}`).join("\n")}`);
+}
+
+/**
+ * The settings for a project, whose own file is `file`: Mandrill's defaults, under the user's config, under the
+ * project's. The model is MANDRILL_MODEL, else the one picked with /model there, else what those say. Every way into Mandrill reads
+ * them here, so the CLI, the TUI and the desktop app agree.
+ */
+export function loadConfig(file: string): MandrillConfig {
+  configureProviders({});
+  const user = readConfig(userConfigFile());
+  const project = readConfig(file);
+  const config = ConfigSchema.parse(together(user, project));
+  refuseProblems(`${file} together with ${userConfigFile()}`, config);
+  configureProviders(config.providers);
+  const root = path.dirname(path.dirname(file));
+  // What the user said of commands in this project; the allowed ones are read anew for each command (permissions()).
+  const own = readPermissions(root);
+  const { shell } = config.work;
+  config.work.shell = { ...shell, mode: own.mode ?? shell.mode, ask: [...new Set([...shell.ask, ...own.ask])], deny: [...new Set([...shell.deny, ...own.deny])] };
+  const model = process.env[MODEL_ENV] || pickedModel(root);
+  return model ? { ...config, model } : config;
 }

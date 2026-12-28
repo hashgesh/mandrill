@@ -27,7 +27,7 @@ const packaged = process.env.MANDRILL_APP;
 const app = await _electron.launch({
   executablePath: packaged ?? createRequire(import.meta.url)("electron"),
   args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), `--user-data-dir=${path.join(temp, "user")}`, ...(packaged ? [] : [path.join(import.meta.dirname, "app")]), repo],
-  env: { ...process.env, XDG_STATE_HOME: path.join(temp, "state"), TERM: "xterm" },
+  env: { ...process.env, XDG_STATE_HOME: path.join(temp, "state"), XDG_CONFIG_HOME: path.join(temp, "config"), TERM: "xterm" },
 });
 try {
   const page = await app.firstWindow();
@@ -105,6 +105,30 @@ try {
   await say("/status");
   await page.locator(".panel .fact", { hasText: "Folder" }).waitFor();
   await page.keyboard.press("Escape");
+
+  // A provider of the user's own: added, tried (nothing answers there), and its key never sent back to the window.
+  await say("/providers");
+  const providers = page.getByRole("dialog", { name: "Model providers" });
+  await providers.getByRole("button", { name: "Add a provider" }).click();
+  await providers.getByLabel("Name").fill("Srv 1");
+  await providers.getByLabel("Address").fill("http://localhost:9/v1");
+  await providers.getByLabel("API key", { exact: true }).fill("k-123");
+  await providers.getByRole("button", { name: "Save" }).click();
+  await providers.getByRole("alert").waitFor();
+  await providers.getByLabel("Name").fill("srv");
+  await providers.getByRole("button", { name: "Save" }).click();
+  const row = providers.locator("li", { hasText: "srv" });
+  await row.locator("em[data-ok=false]", { hasText: "does not answer" }).waitFor();
+  assert.ok(!JSON.stringify(await page.evaluate(() => globalThis.mandrill.providers())).includes("k-123"));
+  if (process.env.MANDRILL_SHOT) await page.screenshot({ path: process.env.MANDRILL_SHOT });
+  await row.getByRole("button", { name: "Remove" }).click();
+  await row.getByRole("button", { name: "Sure?" }).click();
+  await row.waitFor({ state: "detached" });
+  await page.keyboard.press("Escape");
+
+  await input.fill("/skill ");
+  await page.getByRole("option", { name: /no skills yet/ }).waitFor();
+  await input.fill("");
 
   await page.getByRole("button", { name: "New conversation" }).click();
   await page.getByText("What should happen in shop?").waitFor();
