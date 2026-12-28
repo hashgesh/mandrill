@@ -1,7 +1,7 @@
 import dagre from "@dagrejs/dagre";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { NodeState, NodeStatus, TaskNode } from "../../../src/graph/schema.js";
-import { activeAgents, AGENTS, shortPhase, stopsOf } from "../../../src/tui/agents.js";
+import { AGENTS, atWork, sayWorking, stopsOf, workingOn } from "../../../src/tui/agents.js";
 import type { Project } from "../shared.js";
 import { money, took } from "./format.js";
 import { Mascot } from "./mascot.js";
@@ -22,7 +22,7 @@ export const Agent = ({ name }: { name: string }) => (
 );
 
 /** Agents at work, each with its portrait. */
-export const AtWork = ({ names }: { names: string[] }) => names.map((a) => <span key={a} className="worker"><Mascot agent={a} height={34} working /><Agent name={a} /></span>);
+export const AtWork = ({ names }: ReturnType<typeof atWork>) => names.map(({ name, count }) => <span key={name} className="worker"><Mascot agent={name} height={34} working /><Agent name={name} />{count > 1 && <small>×{count}</small>}</span>);
 
 const time = (s: NodeState | undefined, now: number) => (s?.startedAt ? took((s.finishedAt ? Date.parse(s.finishedAt) : now) - Date.parse(s.startedAt)) : "");
 
@@ -81,7 +81,8 @@ export function PlanView({ project, waiting, now, onRun, onChanges, onMerge, onC
   const finished = passed === graph.nodes.length && review?.passed !== false;
   const node = graph.nodes.find((n) => n.id === picked);
   // Who works on the plan as a whole, as in the final review.
-  const overall = project.planPhase ? activeAgents({ "": project.planPhase }) : [];
+  const running = project.busy?.label === "run" ? project.working : null;
+  const overall = steps ? undefined : workingOn(running);
   return (
     <section className="plan" aria-label={steps ? "The change under way" : "Plan"}>
       <header>
@@ -121,10 +122,9 @@ export function PlanView({ project, waiting, now, onRun, onChanges, onMerge, onC
             </svg>
             {graph.nodes.map((n) => {
               const st = status(n.id);
-              const phase = st === "running" ? project.phases[n.id] : undefined;
-              const doing = phase && shortPhase(phase);
+              const on = st === "running" ? workingOn(running, n.id) : undefined;
               const worker = workers[n.id] || (n.kind === "explore" ? "Gibbon" : "Capuchin");
-              const named = AGENTS.find((a) => (doing ?? (steps ? n.id : "")).startsWith(a));
+              const named = steps ? AGENTS.find((a) => n.id.startsWith(a)) : on?.name;
               const who = named || worker;
               const ns = state?.nodes[n.id];
               return (
@@ -146,7 +146,7 @@ export function PlanView({ project, waiting, now, onRun, onChanges, onMerge, onC
                     </span>
                     {!steps && (
                       <span className="under">
-                        <span>{doing ?? (st === "pending" || st === "passed" ? worker : WORD[st])}</span>
+                        <span>{(on && sayWorking(on)) ?? (st === "pending" || st === "passed" ? worker : WORD[st])}</span>
                         {ns && ns.costUsd > 0 && <span>{money(ns.costUsd)}</span>}
                       </span>
                     )}
@@ -156,7 +156,7 @@ export function PlanView({ project, waiting, now, onRun, onChanges, onMerge, onC
             })}
           </div>
         </div>
-        {project.planPhase && !steps && <p className="phase">{overall.length ? overall.map((a) => <Mascot key={a} agent={a} height={48} working />) : <i className="pulse" />}{project.planPhase}</p>}
+        {overall && <p className="phase">{overall.name ? <Mascot agent={overall.name} height={48} working /> : <i className="pulse" />}{sayWorking(overall)}</p>}
         {!node && !!open?.length && (
           <div className="open">
             <h3>Not blocking, worth a look</h3>

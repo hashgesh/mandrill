@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
 import { modelSources, type ModelSource } from "../agents/models.js";
-import { ASK_ENV, type ApartMessage, type PermissionMessage, type PermissionReply } from "../cli-ask.js";
+import { ASK_ENV, type ApartMessage, type PermissionMessage, type PermissionReply, type WorkingMessage } from "../cli-ask.js";
 import type { ChatEvent, ChatMessage, Meter, TodoItem, ToChat, TurnAsked } from "../chat/events.js";
 import { loadChat, undoTurn } from "../chat/store.js";
 import { CHECKOUT, holderOf, sayHolder } from "../core/lock.js";
@@ -21,7 +21,7 @@ import { summarize } from "../graph/troop.js";
 import { readLedger, SESSION_ENV } from "../obs/ledger.js";
 import type { PermissionAnswer, PermissionQuestion } from "../work/shell.js";
 import { plain } from "../work/plain.js";
-import { agentsIn } from "./agents.js";
+import type { Working } from "./agents.js";
 import { COMMANDS, parseInput, settingOf, type Action, talkOf, withAnswers, type Asked, type AskedQuestion, type ModelGroup, type PluginChoice } from "./commands.js";
 import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, type PlanRow, type Snapshot } from "./data.js";
 import type { DoStep } from "./graph.js";
@@ -90,14 +90,9 @@ const INTERVIEW_ROUNDS = 3;
 const YES = /^\s*(y|yes|e|evet)\b/i;
 const NO = /^\s*(n|no|h|hay[ıi]r)\b/i;
 
-/** A progress line of mandrill run ("  [node] Capuchin is working…", "final review: …") or of mandrill do ("gate: npm test"). */
-export function parsePhase(line: string): { node: string | null; text: string } | null {
-  const node = /^\s*\[([^\]]+)\] (.+?)…?$/.exec(line);
-  if (node) return { node: node[1]!, text: node[2]! };
-  const plan = /^final review: (.+)$/.exec(line.trim());
-  if (plan) return { node: null, text: `final review: ${plan[1]}` };
-  const step = /^((?:Capuchin|Macaque) is .+?|gate: .+?|\w+ runs gate: .+?)…?$/.exec(line.trim());
-  return step ? { node: null, text: step[1]! } : null;
+/** The step of a change (mandrill do) that a line of its output begins: "Capuchin is working…", "gate: npm test". */
+export function parseStep(line: string): string | null {
+  return /^((?:Capuchin|Macaque|Chimp) is .+?|gate: .+?)…?$/.exec(line.trim())?.[1] ?? null;
 }
 
 /** What a command does, in words, for its step in the conversation; null = it speaks for itself. */
@@ -157,11 +152,9 @@ export interface ConversationState {
   models?: ModelGroup[];
   busy: Busy | null;
   snap: Snapshot | null;
-  /** What each running node is doing, from the run's own progress lines. */
-  phases: Record<string, string>;
-  /** Plan-wide progress, e.g. the final review. */
-  planPhase: string | null;
-  /** The agents the running command's output last named at work. */
+  /** Who is at work now, as the running command tells; null until it has. */
+  working: Working[] | null;
+  /** The agents shown at work until then. */
   crew: string[];
   /** The graph rather than the conversation is what to look at. */
   graphShown: boolean;
@@ -253,7 +246,8 @@ export class Conversation {
   /** The command under way is Mandrill's own turn. */
   private talking = false;
   /** Its crew is carrying out a plan. */
-  private crewRuns = false;
+  /** Mandrill has set its crew to work. */
+  private crewing = false;
   private stopping = false;
   /** The plan Mandrill was last told of. */
   private toldPlan = "";
@@ -277,8 +271,7 @@ export class Conversation {
       verbose: settings.verbose ?? false,
       busy: null,
       snap: null,
-      phases: {},
-      planPhase: null,
+      working: null,
       crew: [],
       graphShown: false,
       fastDo: null,
@@ -673,7 +666,7 @@ export class Conversation {
     const run = p.busy === "run";
     const started = Date.now();
     if (p.label) this.add({ kind: "step", text: p.label, ...(p.shown ? { command: p.shown } : {}) });
-    this.set({ busy: { label: p.busy, since: started }, crew: p.lead ?? [], ...(run ? { graphShown: true } : {}) }); // a plan at work shows its graph
+    this.set({ busy: { label: p.busy, since: started }, crew: p.lead ?? [], working: null, ...(run ? { graphShown: true } : {}) }); // a plan at work shows its graph
     const proc = spawn(p.command, p.args, {
       cwd: this.o.paths.root,
       shell: p.shell ?? false,
@@ -683,8 +676,10 @@ export class Conversation {
     }) as ChildProcessWithoutNullStreams;
     this.apart = null;
     this.talking = !!p.turn;
+    this.crewing = false;
     this.stopping = false;
-    proc.on("message", (m: PermissionMessage | ApartMessage | ChatMessage) => {
+    proc.on("message", (m: PermissionMessage | ApartMessage | ChatMessage | WorkingMessage) => {
+      if (m?.type === "working") return this.heardOf(m.working);
       if (m?.type === "chat") return this.hear(m.event, p.turn);
       if (m?.type === "apart") this.apart = m.id;
       if (m?.type === "permission") this.set({ permit: { id: m.id, question: m.question, since: Date.now() } });
@@ -699,7 +694,7 @@ export class Conversation {
         if (stream === proc.stdout && !echo) return;
         const parts = (rest + chunk).split(/\r?\n/);
         rest = parts.pop() ?? "";
-        for (const line of parts) this.progress(line, run);
+        for (const line of parts) this.step(line);
         const text = parts.filter((l, i) => l.trim() || (i > 0 && parts[i - 1]!.trim())).join("\n");
         if (text.trim()) this.add({ kind: "out", text });
       });
@@ -714,7 +709,7 @@ export class Conversation {
       if (this.state.writing.trim()) this.add({ kind: "answer", text: this.state.writing, own: true }); // cut short
       const done = this.state.todo.every((t) => t.status === "done");
       // Back to the conversation, where the result is.
-      this.set({ permit: null, question: null, busy: null, crew: [], phases: {}, planPhase: null, writing: "", ...(done ? { todo: [] } : {}), ...(run || p.turn ? { graphShown: false } : {}), ...(p.turn ? { fastDo: null } : {}) });
+      this.set({ permit: null, question: null, busy: null, crew: [], working: null, writing: "", ...(done ? { todo: [] } : {}), ...(run || p.turn ? { graphShown: false } : {}), ...(p.turn ? { fastDo: null } : {}) });
       const took = duration(Date.now() - started);
       if (p.turn && (signal || code === 130)) this.add({ kind: "info", text: "Stopped. What was done so far stays; say how to go on.", own: true });
       else if (code !== 0) this.bad(signal || code === 130 ? `interrupted after ${took}` : `exited with ${code} after ${took}`);
@@ -726,19 +721,15 @@ export class Conversation {
     proc.on("error", (err) => this.bad(err.message));
   }
 
-  /** Who is at work and on what, from a line of a command's output. */
-  private progress(line: string, run: boolean): void {
-    // A plan run's nodes work in parallel; who is at work there comes from each node's phase.
-    const named = run ? null : agentsIn(line);
-    if (named) this.set({ crew: named });
-    const ph = parsePhase(line);
-    if (ph?.node) this.set({ phases: { ...this.state.phases, [ph.node]: ph.text } });
-    else if (ph) {
-      const { fastDo } = this.state;
-      // A gate Capuchin runs while it works is part of its step, not a step of its own.
-      const step = fastDo && !/ runs gate: /.test(ph.text) && fastDo.steps.at(-1)?.text !== ph.text;
-      this.set({ planPhase: ph.text, ...(step ? { fastDo: { ...fastDo, steps: [...fastDo.steps, { text: ph.text, at: Date.now() }] } } : {}) });
-    }
+  private heardOf(working: Working[]): void {
+    // With nobody of the crew at work, a turn is Mandrill's own again.
+    this.set({ working: working.length || !this.talking || this.crewing ? working : null });
+  }
+  /** The steps of a change, from its output. */
+  private step(line: string): void {
+    const { fastDo } = this.state;
+    const text = fastDo && parseStep(line);
+    if (text && fastDo.steps.at(-1)?.text !== text) this.set({ fastDo: { ...fastDo, steps: [...fastDo.steps, { text, at: Date.now() }] } });
   }
 
   private runCli(args: string[], then?: (code: number | null, stdout: string) => void, echoStdout = true): void {
@@ -894,7 +885,7 @@ export class Conversation {
       case "doing":
         return void label(e.text);
       case "line":
-        this.progress(e.text, this.crewRuns);
+        this.step(e.text);
         return this.add({ kind: "out", text: e.text, own });
       case "tool": {
         const { title, ...tool } = e.tool;
@@ -906,18 +897,21 @@ export class Conversation {
       case "crew": {
         const [name = ""] = e.args;
         const step = stepLabel(e.args);
-        this.crewRuns = name === "run";
+        this.crewing = true;
         if (step) this.add({ kind: "step", text: step, own });
         return this.set({
           busy: { label: AT_WORK[name] ?? "working", since: Date.now() },
           crew: LEAD[name] ? [LEAD[name]] : [],
+          working: null,
           ...(name === "run" ? { graphShown: true } : {}),
           ...(name === "do" ? { fastDo: { task: e.args.at(-1)!, steps: [] }, graphShown: true } : {}),
         });
       }
       case "crewDone":
-        this.crewRuns = false;
-        return this.set({ busy: { label: "thinking", since: Date.now() }, crew: ["Mandrill"], fastDo: null, graphShown: false, phases: {}, planPhase: null });
+        this.crewing = false;
+        return this.set({ busy: { label: "thinking", since: Date.now() }, crew: ["Mandrill"], fastDo: null, graphShown: false, working: null });
+      case "working":
+        return this.heardOf(e.working);
       case "plan":
         return this.pin(e.id);
       case "ask":

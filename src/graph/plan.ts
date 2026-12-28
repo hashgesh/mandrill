@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import type { StaffRunner } from "../agents/mandrill.js";
 import type { PlanReviewer } from "../agents/plan-reviewers.js";
 import type { Interview, PlanOutput, PlanRunner, QuestionsRunner } from "../agents/silverback.js";
+import { asJob } from "../agents/working.js";
 import type { MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { buildRepoMap } from "../index/map.js";
@@ -49,7 +50,7 @@ export async function planQuestions(
   if (!goal) throw new PlanError('Give the goal as text, e.g. mandrill plan --questions "add rate limiting to the API".', []);
   const memory = memoryAccess(paths, config);
   opts.onEvent?.("Silverback is reading the code to see what it needs to ask…");
-  const { questions, brief } = await asker({
+  const { questions, brief } = await asJob("silverback", "seeing what to ask", () => asker({
     cwd: paths.root,
     goal,
     purpose: opts.purpose ?? "plan",
@@ -60,7 +61,7 @@ export async function planQuestions(
     effort: config.plan.effort,
     maxTurns: config.plan.maxTurns,
     signal: opts.signal,
-  });
+  }));
   return { questions, brief };
 }
 
@@ -132,7 +133,7 @@ export async function runPlan(
     let previousErrors: string[] | undefined;
     for (let attempt = 1; attempt <= 2; attempt++) {
       opts.onEvent?.(attempt === 1 ? event : "Silverback is fixing the plan…");
-      const run = await planner({
+      const run = await asJob("silverback", attempt > 1 ? "fixing the plan" : previous ? "revising the plan" : "planning", () => planner({
         cwd: paths.root,
         goal,
         repoMap,
@@ -147,7 +148,7 @@ export async function runPlan(
         effort: config.plan.effort,
         maxTurns: config.plan.maxTurns,
         signal: opts.signal,
-      });
+      }));
       costUsd += run.costUsd;
       const problems = validateGraph(run.output.nodes, { maxNodes: config.plan.maxNodes });
       if (problems.length === 0) return run.output;

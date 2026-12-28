@@ -1,21 +1,19 @@
-/** Who is at work, from the progress lines a run prints, and each agent's colours. No Node or terminal code: the desktop app's window uses it too. */
+/** Who is at work, and each agent's colours. No Node or terminal code: the desktop app's window uses it too. */
 
 /**
- * A run's progress line, short enough for a box: "Capuchin is working" → "Capuchin working",
+ * A step's line, short enough for a box: "Capuchin is working" → "Capuchin working",
  * "Macaque is repairing (attempt 1 of 2)" → "Macaque repairing 1/2", "gate: Howler review" → "Howler reviewing".
  */
 export function shortPhase(text: string): string {
   if (text === "gate: Howler review") return "Howler reviewing";
-  const gateRun = /^([\w-]+) runs gate: (.+)$/.exec(text);
-  if (gateRun) return `${gateRun[1]} → ${gateRun[2]}`;
   const gate = /^gate: (.+)$/.exec(text);
   if (gate) return `gate ${gate[1]}`;
-  const agent = /^([\w-]+) is (\S+)(?: (?:its \w+|the whole plan))?(?: \(attempt (\d+) of (\d+)\))?$/.exec(text);
+  const agent = /^([\w-]+) is (\S+)(?: (?:its \w+|the project memory|what did not pass))?(?: \(attempt (\d+) of (\d+)\))?$/.exec(text);
   if (agent) return `${agent[1]} ${agent[2]}${agent[3] ? ` ${agent[3]}/${agent[4]}` : ""}`;
   return text;
 }
 
-export const AGENTS = ["Bonobo", "Mandrill", "Silverback", "Orangutan", "Baboon", "Gibbon", "Capuchin", "Macaque", "Howler", "Tarsier", "Chimp"];
+export const AGENTS = ["Bonobo", "Mandrill", "Silverback", "Orangutan", "Baboon", "Gibbon", "Capuchin", "Macaque", "Howler", "Tarsier", "Vervet", "Chimp"];
 
 /** Each agent's own gradient, from its animal's colours (RGB stops), wherever it is shown at work. */
 export const AGENT_STOPS: Record<string, [number, number, number][]> = {
@@ -47,11 +45,35 @@ export function stopsOf(name: string): [number, number, number][] {
   return [rgb(0.45), rgb(0.75)];
 }
 
-/** The agents named in what the running nodes are doing, crew agents last, e.g. ["Howler", "colobus-migrations"]. */
-export function activeAgents(phases: Record<string, string>): string[] {
-  const shorts = Object.values(phases).map(shortPhase);
-  const crew = shorts.flatMap((p) => /^([a-z]+(?:-[a-z0-9]+)+) (?:working|repairing|→)/.exec(p)?.[1] ?? []);
-  return [...AGENTS.filter((n) => shorts.some((p) => p.startsWith(n))), ...new Set(crew)];
+/** One at work right now, as the code that runs it says (src/agents/working.ts). */
+export interface Working {
+  /** Null: a command Mandrill runs itself, such as a gate. */
+  name: string | null;
+  /** The plan's node it works on; none = the plan as a whole, or no plan. */
+  node?: string;
+  /** What it was called for: "reviewing the change". */
+  job: string;
+  /** What it does this moment: "reading src/a.ts". */
+  tool?: string;
+}
+
+/** "Capuchin editing src/a.ts", "running npm test". */
+export const sayWorking = (w: Working) => [w.name, w.tool ?? w.job].filter(Boolean).join(" ");
+/** Who is on a node, or without one on the plan as a whole; the last to begin, for whom the others wait. */
+export const workingOn = (working: Working[] | null, node?: string) => working?.findLast((w) => w.node === node);
+
+/**
+ * Who to show at work, and what the one is doing when there is only one. Before anything is heard
+ * (`working` null) it is `lead`, the agent the command starts with.
+ */
+export function atWork(working: Working[] | null, lead: string[]): { names: { name: string; count: number }[]; doing?: string } {
+  const all = working ? working.flatMap((w) => w.name ?? []) : lead;
+  const names = [...AGENTS.filter((a) => all.includes(a)), ...new Set(all.filter((a) => !AGENTS.includes(a)))];
+  const [only] = working ?? [];
+  return {
+    names: names.map((name) => ({ name, count: all.filter((a) => a === name).length })),
+    ...(only && working!.length === 1 ? { doing: only.tool ?? only.job } : {}),
+  };
 }
 
 /**

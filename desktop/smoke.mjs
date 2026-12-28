@@ -129,12 +129,12 @@ try {
     const node = (s) => ({ status: s, reason: null, runRecord: null, commit: null, costUsd: 0, startedAt: null, finishedAt: null });
     const nodes = ["store", "page"].map((id, i) => ({ id, kind: "work", goal: id, dependsOn: i ? ["store"] : [], writes: [], reads: [], gates: { commands: null, review: null } }));
     send("project", {
-      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", bar: null, todo: [], queued: [], mode: "build", model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
+      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", bar: null, todo: [], queued: [], mode: "build", model: "m", verbose: false, busy: phase ? { label: "run", since: 0 } : null, working: phase ? [phase] : null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
       graph: { graph: { version: 1, id: "add-cart", goal: "Add a cart", summary: "", createdAt: "", model: "m", costUsd: 0, expansions: [], nodes }, state: { nodes: { store: node(status), page: node("pending") } }, steps: false, workers: {} },
     });
   }, [status, phase]);
   const before = await picture();
-  await pose("running", "Macaque is repairing (attempt 1 of 2)");
+  await pose("running", { name: "Macaque", node: "store", job: "repairing (1 of 2)" });
   await page.locator(".node .mascot[data-agent=Macaque]").waitFor();
   assert.notEqual(await picture(), before);
   await pose("passed");

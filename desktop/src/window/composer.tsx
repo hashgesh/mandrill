@@ -130,7 +130,7 @@ export function Permit({ permit }: { permit: NonNullable<Project["permit"]> }) {
   const settle = (a: PermissionAnswer) => void (ready && mandrill.settle(a));
   return (
     <div className="permit" role="alertdialog" aria-label={`${q.agent} wants to run a command`}>
-      <p className="asks"><AtWork names={[q.agent]} /> wants to run a command</p>
+      <p className="asks"><AtWork names={[{ name: q.agent, count: 1 }]} /> wants to run a command</p>
       {q.why && <p className="why">{q.why}</p>}
       <pre>{q.command}</pre>
       <div className="options">

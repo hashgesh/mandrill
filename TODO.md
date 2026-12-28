@@ -27,4 +27,5 @@
 - [x] Mandrill'in sunduğu seçenekler Claude Code gibi olsun
 - [x] Status line olsun, ccstatusline kullanabilsin (CLI için)
 - [x] Masaüstünde status bar olsun
+- [x] Çalışan ajanların ismi ve ne yaptıkları doğru görünsün
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

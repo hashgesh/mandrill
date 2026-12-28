@@ -1,4 +1,5 @@
 import type { Usage } from "../obs/ledger.js";
+import type { Working } from "../tui/agents.js";
 import type { Asked } from "../tui/commands.js";
 
 /** What passes between `mandrill chat` and the screen that started it. */
@@ -49,6 +50,8 @@ export type ChatEvent =
   /** The crew starts on a command of Mandrill, and is done with it. */
   | { kind: "crew"; args: string[] }
   | { kind: "crewDone" }
+  /** Who of the crew is at work now. */
+  | { kind: "working"; working: Working[] }
   | { kind: "plan"; id: string }
   | { kind: "ask"; id: number; asked: Asked }
   | { kind: "meter"; meter: Meter }

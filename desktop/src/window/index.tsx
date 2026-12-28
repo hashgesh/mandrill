@@ -1,7 +1,7 @@
 import "./styles.css";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { activeAgents } from "../../../src/tui/agents.js";
+import { atWork } from "../../../src/tui/agents.js";
 import type { Bridge, Claude, Entry, PanelRow, Project, Tab, Update } from "../shared.js";
 import { ChangesView } from "./changes.js";
 import { Composer, Permit } from "./composer.js";
@@ -314,7 +314,7 @@ function App() {
     setTab(null);
     setText("/model ");
   };
-  const atWork = project.busy ? [...new Set([...project.crew, ...activeAgents({ ...project.phases, "": project.planPhase ?? "" })])] : [];
+  const at = atWork(project.working, project.crew);
   // Other providers' models, named <provider>/<id>, do without it.
   // Nor does work without the internet, with a model at hand.
   const offline = project.standIn.model !== null && (project.standIn.chosen || claude.state === "failed");
@@ -360,9 +360,9 @@ function App() {
           )}
           {project.busy && (
             <div className="work" role="status">
-              {!atWork.length && <i className="pulse" />}
-              <AtWork names={atWork} />
-              <span>{project.busy.label === "run" ? "running the plan" : project.busy.label}</span>
+              {!at.names.length && <i className="pulse" />}
+              <AtWork names={at.names} />
+              <span>{at.doing ?? (project.busy.label === "run" ? "running the plan" : project.busy.label)}</span>
               <time>{took(now - project.busy.since)}</time>
             </div>
           )}

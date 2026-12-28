@@ -86,6 +86,8 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - Every model call goes through `runQuery` (`src/agents/sdk.ts`): it links cancellation,
   normalizes failures, and is the only ledger recorder. Orchestrators take injectable
   `*Runner` types so tests can fake them; don't call the SDK directly.
+- Who is at work and on what is told by the code that starts and ends it (`src/agents/working.ts`, over IPC to the screen), never read from output lines.
+  Work Mandrill does itself, such as a gate, goes through `during` and is shown as no agent's; an agent called for an unusual job through `asJob`.
 - Tool access is enforced in code, not prompts: `decideToolCall` allows Read/Grep/Glob,
   contract-bounded Edit/Write, and the in-process `bash`, `run_gates`, `recall` and `skill`; everything else
   is refused. Add a new tool there and to that agent's `tools` list, or it cannot be used.

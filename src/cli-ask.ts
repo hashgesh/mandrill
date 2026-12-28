@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline/promises";
 import { NOT_ANSWERED } from "./tui/question.js";
+import type { Working } from "./tui/agents.js";
 import type { Asked } from "./tui/commands.js";
 import { plain } from "./work/plain.js";
 import type { Asker, PermissionAnswer, PermissionQuestion } from "./work/shell.js";
@@ -21,6 +22,15 @@ export interface ApartMessage {
 }
 export function tellApart(id: string): void {
   if (process.env[ASK_ENV]) process.send?.({ type: "apart", id } satisfies ApartMessage);
+}
+/** Who is at work now (src/agents/working.ts): always the whole list. */
+export interface WorkingMessage {
+  type: "working";
+  working: Working[];
+}
+export function tellWorking(working: Working[]): void {
+  if (!process.env[ASK_ENV] || !process.connected) return;
+  process.send?.({ type: "working", working: working.map((w) => ({ ...w, job: plain(w.job), ...(w.tool ? { tool: plain(w.tool) } : {}) })) } satisfies WorkingMessage, () => {});
 }
 export interface PermissionReply {
   type: "permission";

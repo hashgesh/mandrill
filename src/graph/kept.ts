@@ -3,6 +3,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { KeepRunner } from "../agents/mandrill.js";
+import { asJob } from "../agents/working.js";
 import type { MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { redact } from "../memory/store.js";
@@ -144,7 +145,7 @@ export async function updateKept(
     if (!candidates.length && !keptFailed) return;
 
     opts.onEvent?.("Mandrill is choosing the agents to keep…");
-    const { output, costUsd } = await keeper({
+    const { output, costUsd } = await asJob("mandrill", "choosing the agents to keep", () => keeper({
       cwd: paths.root,
       candidates: candidates.map(([name, s]) => ({ agent: spec.get(name)!, result: describeResult(s) })),
       kept: keptForStaffing(paths),
@@ -153,7 +154,7 @@ export async function updateKept(
       effort: config.crew.effort,
       maxTurns: config.crew.maxTurns,
       signal: opts.signal,
-    });
+    }));
     for (const { name, reason } of output.retire) {
       const k = inUse().find((x) => x.agent.name === name);
       if (!k) continue;

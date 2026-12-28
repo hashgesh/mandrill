@@ -3,6 +3,7 @@ import path from "node:path";
 import picomatch from "picomatch";
 import type { ExploreRunner } from "../agents/gibbon.js";
 import type { RescueRunner, StaffRunner } from "../agents/mandrill.js";
+import { asJob } from "../agents/working.js";
 import type { MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { buildRepoMap } from "../index/map.js";
@@ -359,8 +360,9 @@ export async function runGraph(
     // Only what an agent did wrong: a gate that could not run would fail the next one too.
     if (!agents.rescuer || !config.crew.enabled || failed.status !== "failed" || (last && !ranOut(failed.reason) && last.changed.length > 0 && last.gates.every((g) => g.passed))) return null;
     nodeLog("Mandrill is rethinking its agent…");
+    const { rescuer } = agents;
     try {
-      const { output, costUsd } = await agents.rescuer({
+      const { output, costUsd } = await asJob("mandrill", "rethinking the agent", () => rescuer({
         cwd: dir,
         goal,
         node,
@@ -373,7 +375,7 @@ export async function runGraph(
         effort: config.crew.effort,
         maxTurns: config.crew.maxTurns,
         signal,
-      });
+      }));
       nodeLog(`Mandrill: ${output.diagnosis}`);
       return { diagnosis: output.diagnosis, costUsd, agent: output.agent && nameRescued(live().crew, node.id, tidyAgent(output.agent, config.crew.models)) };
     } catch (err) {
@@ -510,13 +512,14 @@ export async function runGraph(
       log("final review: Howler is checking the whole plan");
       let blocking: Finding[] = [];
       try {
-        const outcome = await runReview({ ...paths, root: integration }, config, agents.reviewer, {
-          source: { kind: "base", ref: state.baseCommit },
+        const ran = state;
+        const outcome = await asJob("howler", "reviewing the whole plan", () => runReview({ ...paths, root: integration }, config, agents.reviewer, {
+          source: { kind: "base", ref: ran.baseCommit },
           goal: finalGraph.goal,
           checks: [...new Set(finalGraph.nodes.flatMap((n) => (n.kind === "work" ? (n.gates.commands ?? config.work.gates) : [])))],
-          notes: agentNotes(paths, finalGraph, state).map((n) => `${n.from}: ${n.text}`),
+          notes: agentNotes(paths, finalGraph, ran).map((n) => `${n.from}: ${n.text}`),
           signal: opts.signal,
-        });
+        }));
         if (outcome.kind === "reviewed") blocking = outcome.report.gate.blocking;
         state = {
           ...state,

@@ -4,7 +4,7 @@ import { agentFor } from "../graph/crew.js";
 import { MARK } from "../graph/render.js";
 import { type Graph, type GraphState, type NodeStatus } from "../graph/schema.js";
 import { duration, usd } from "./data.js";
-import { activeAgents, shortPhase, stopsOf } from "./agents.js";
+import { AGENTS, sayWorking, shortPhase, stopsOf, workingOn, type Working } from "./agents.js";
 import { CARD, gradient, INK, INK_DIM, LINE, mix, RUN_COLOR, STATUS_COLOR } from "./theme.js";
 
 /**
@@ -129,10 +129,10 @@ function depths(graph: Graph): Map<string, number> {
 }
 
 /**
- * `phases`: what each running node is doing now, e.g. "Capuchin is working". `width` and `room`: the panel's
+ * `working`: who is at work now. `width` and `room`: the panel's
  * columns and rows; a graph that needs more rows than `room` is drawn at its tightest, for the caller to scroll.
  */
-export function graphLines(graph: Graph, state: GraphState | null, now: number, frame: number, phases: Record<string, string> = {}, width = 48, room = Infinity): GraphView {
+export function graphLines(graph: Graph, state: GraphState | null, now: number, frame: number, working: Working[] | null = null, width = 48, room = Infinity): GraphView {
   const status = (id: string): NodeStatus => state?.nodes[id]?.status ?? "pending";
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const ids = graph.nodes.map((n) => n.id);
@@ -224,11 +224,10 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
   const { pad, cardRows, tops, height } = DENSITY.map(place).find((d) => d.height <= room) ?? place(DENSITY.at(-1)!);
   const topOf = (id: string) => tops[rankOf.get(id)!]!;
 
-  // Who works on a running node: the agent its phase names (a fast-do step's goal is its phase).
+  // Who works on a running node (a fast-do step's name begins with its agent).
   const agentOf = (id: string): string | undefined => {
     if (status(id) !== "running") return undefined;
-    const phase = phases[id] ?? (steps ? byId.get(id)?.goal : undefined);
-    return phase ? activeAgents({ [id]: phase })[0] : undefined;
+    return steps ? AGENTS.find((a) => id.startsWith(a)) : (workingOn(working, id)?.name ?? undefined);
   };
   // A running node's colours: its agent's gradient, dark and light ends.
   const tone = (id: string, t: number): string => {
@@ -304,7 +303,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
     const bar = running ? tone(id, pulse) : STATUS_COLOR[st];
     const bg = running ? mix(CARD.running, RUN_COLOR, 0.08 + 0.12 * pulse) : CARD[st];
     const worker = node.kind === "explore" ? "Gibbon" : (agentFor(graph, id)?.name ?? "Capuchin");
-    const phase = phases[id] ? shortPhase(phases[id]) : undefined;
+    const on = workingOn(working, id);
     const took = s?.startedAt ? duration(Date.parse(s.finishedAt ?? new Date(now).toISOString()) - Date.parse(s.startedAt)) : "";
     const mark = running ? SPINNER[frame % SPINNER.length]! : MARK[st];
     // A row: a mark, text on the left cut to the room beside what stands on the right.
@@ -321,7 +320,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
     };
     row(0, mark, id, { color: st === "pending" ? INK_DIM : INK, bold: st !== "pending" }, took);
     if (!steps) {
-      const about = running && phase ? phase : (st === "failed" || st === "blocked") && s?.reason ? s.reason : node.kind === "explore" && st === "pending" ? "Gibbon explores" : worker;
+      const about = running && on ? sayWorking(on) : (st === "failed" || st === "blocked") && s?.reason ? s.reason : node.kind === "explore" && st === "pending" ? "Gibbon explores" : worker;
       const color = running ? tone(id, 1) : st === "failed" ? "#ffa198" : st === "passed" ? mix(gradient(1, stopsOf(worker)), bg, 0.35) : INK_DIM;
       row(1, " ", about, { color }, s?.costUsd ? usd(s.costUsd) : "");
     }
@@ -368,7 +367,7 @@ export interface DoStep {
 
 /**
  * A fast-do change as a chain of its steps so far, for the graph view: Capuchin's work, each gate,
- * Macaque's repairs. The last step is running; a step a repair follows failed; the rest passed.
+ * Macaque's repairs. The last step is running; a step that a repair or a note of failure follows failed; the rest passed.
  */
 export function doSnapshot(task: string, steps: DoStep[]): { graph: Graph; state: GraphState } {
   const seen = new Map<string, number>();
@@ -400,7 +399,7 @@ export function doSnapshot(task: string, steps: DoStep[]): { graph: Graph; state
       nodes: Object.fromEntries(
         ids.map((id, i) => {
           const next = steps[i + 1];
-          const status = !next ? "running" : next.text.startsWith("Macaque") ? "failed" : "passed";
+          const status = !next ? "running" : /^(?:Macaque|Chimp is noting)/.test(next.text) ? "failed" : "passed";
           return [id, { status, reason: null, runRecord: null, commit: null, costUsd: 0, startedAt: iso(steps[i]!.at), finishedAt: next ? iso(next.at) : null }];
         }),
       ),

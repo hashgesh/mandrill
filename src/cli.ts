@@ -10,6 +10,7 @@ import { collect, explicitFlag } from "./cli-helpers.js";
 import { ROSTER } from "./agents/roster.js";
 import { describeProject } from "./agents/describe.js";
 import { traceTools } from "./agents/sdk.js";
+import { traceWorking } from "./agents/working.js";
 import { modelSources } from "./agents/models.js";
 import { chimp } from "./agents/chimp.js";
 import { mandrill, mandrillKeep, mandrillRescue } from "./agents/mandrill.js";
@@ -60,7 +61,7 @@ import { runInFolder, type DirectResult } from "./work/direct.js";
 import { runCommandGate } from "./work/gates.js";
 import { renderRun } from "./work/render.js";
 import { permissions } from "./work/shell.js";
-import { asker, tellApart } from "./cli-ask.js";
+import { asker, tellApart, tellWorking } from "./cli-ask.js";
 import { newSessionId } from "./tui/session.js";
 import { update, UpdateError } from "./core/update.js";
 import { dirtyPaths, runWork, WorkInputError, type RunRecord } from "./work/run.js";
@@ -140,6 +141,7 @@ function diffSourceFrom(flags: ReviewFlags): DiffSource {
 
 // Progress goes to stderr, so --json output on stdout stays clean.
 traceTools((line) => console.error(`  ${line}`));
+traceWorking(tellWorking);
 
 const program = new Command()
   .name("mandrill")
@@ -415,7 +417,7 @@ program
       else console.log(renderRun(record, path.relative(paths.root, recordPath), undefined, runPoints(paths, record)));
       if (record.status !== "passed") process.exitCode = record.status === "failed" ? EXIT_GATE_FAILED : EXIT_ERROR;
       const finished = done.finished ?? (() => finishedDo(paths, record));
-      await inTurn(paths, MEMORY, "mandrill do", () => remember(paths, config, chimp, finished, { signal: ac.signal, onEvent: log }), { signal: ac.signal });
+      await inTurn(paths, MEMORY, "mandrill do", () => remember(paths, config, chimp, finished, { failed: record.status !== "passed", signal: ac.signal, onEvent: log }), { signal: ac.signal });
     },
   );
 

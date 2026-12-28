@@ -4,9 +4,10 @@ import { speciesOf } from "../src/window/troop.js";
 
 describe("the agents' portraits", () => {
   it("give each of the pipeline's agents an animal of its own, and Mandrill its own portrait", () => {
-    const others = AGENTS.filter((a) => a !== "Mandrill");
+    const others = AGENTS.filter((a) => a !== "Mandrill" && a !== "Vervet");
     expect(others.map(speciesOf)).toEqual(others.map((a) => a.toLowerCase()));
     expect(speciesOf("Mandrill")).toBeNull();
+    expect(speciesOf("Vervet")).toBe("guenon"); // which a vervet is
   });
 
   it("take a hired agent's animal from its name, and a guenon for one that has no portrait", () => {

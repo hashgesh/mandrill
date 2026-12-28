@@ -123,12 +123,15 @@ describe("Conversation", () => {
   it("shows the crew at work for Mandrill, and what it changed itself", async () => {
     const talk = talkTo(chat(`
       tell({ kind: "todo", items: [{ text: "a", status: "now" }] });
-      tell({ kind: "crew", args: ["do", "--", "add x"] }); tell({ kind: "line", text: "Capuchin is working…" }); await sleep(150); tell({ kind: "crewDone" }); await sleep(100);
+      tell({ kind: "crew", args: ["do", "--", "add x"] }); tell({ kind: "line", text: "Capuchin is working…" }); tell({ kind: "working", working: [{ name: "Howler", job: "reviewing the change" }] }); await sleep(150); tell({ kind: "working", working: [] }); await sleep(100); tell({ kind: "crewDone" }); await sleep(100);
       tell({ kind: "tool", tool: { title: "Update(a.ts)", detail: "- 1\\n+ 2", diff: true } });
       tell({ kind: "perform", command: "/model other" }); tell({ kind: "perform", command: "/run x" });`));
     talk.submit("go");
-    const during = await until(talk, (s) => !!s.fastDo?.steps.length);
-    expect([during.fastDo, during.graphShown, during.crew]).toMatchObject([{ task: "add x" }, true, ["Capuchin"]]);
+    const during = await until(talk, (s) => !!s.working?.length);
+    expect([during.fastDo, during.graphShown, during.working]).toMatchObject([{ task: "add x", steps: [{ text: "Capuchin is working" }] }, true, [{ name: "Howler" }]]);
+    await until(talk, (s) => s.working?.length === 0); // between two agents nobody is shown
+    const after = await until(talk, (s) => !s.fastDo);
+    expect([after.working, after.crew]).toEqual([null, ["Mandrill"]]);
     const s = await until(talk, (s) => !s.busy);
     expect([s.fastDo, s.graphShown, s.model, s.todo.length]).toEqual([null, false, "other", 1]);
     expect(s.entries.find((e) => e.kind === "tool")).toMatchObject({ text: "Update(a.ts)", tool: { detail: "- 1\n+ 2", diff: true } });

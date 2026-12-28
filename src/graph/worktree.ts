@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
+import { during } from "../agents/working.js";
 import type { MandrillConfig } from "../core/config.js";
 import type { CommandRunner } from "../work/gates.js";
 import { git, identityArgs, revParse } from "./git.js";
@@ -19,7 +20,7 @@ export async function prepareWorktree(root: string, dir: string, config: Mandril
   }
   for (const cmd of config.run.setup) {
     opts.onEvent?.(`setup: ${cmd}`);
-    const res = await command(cmd, dir, config.work.gateTimeoutSec * 1000, opts.signal);
+    const res = await during(`setting up: ${cmd}`, () => command(cmd, dir, config.work.gateTimeoutSec * 1000, opts.signal));
     if (opts.signal?.aborted) return "Interrupted.";
     if (!res.passed) return `Setup command "${cmd}" ${res.timedOut ? "timed out" : `exited with ${res.exitCode}`}.`;
   }

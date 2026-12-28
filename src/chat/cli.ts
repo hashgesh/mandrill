@@ -3,7 +3,7 @@ import { runCommandGate } from "../work/gates.js";
 import { permissions } from "../work/shell.js";
 import { talkWith } from "../agents/talk.js";
 import { vervet } from "../agents/vervet.js";
-import { ASK_ENV, askInTerminal, asker, type ApartMessage, type PermissionMessage, type PermissionReply } from "../cli-ask.js";
+import { ASK_ENV, askInTerminal, asker, type ApartMessage, type PermissionMessage, type PermissionReply, type WorkingMessage } from "../cli-ask.js";
 import type { MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import type { ChatEvent, ChatMessage, ToChat, TurnAsked } from "./events.js";
@@ -28,7 +28,8 @@ function runSelf(root: string, signal: AbortSignal, tell: (e: ChatEvent) => void
       const stop = () => void proc.kill("SIGINT");
       if (signal.aborted) stop();
       signal.addEventListener("abort", stop, { once: true });
-      proc.on("message", (m: PermissionMessage | ApartMessage) => {
+      proc.on("message", (m: PermissionMessage | ApartMessage | WorkingMessage) => {
+        if (m?.type === "working") return tell({ kind: "working", working: m.working });
         if (m?.type !== "permission") return;
         const reply = (answer: PermissionReply["answer"]) => void proc.send?.({ type: "permission", id: m.id, answer } satisfies PermissionReply, () => {});
         if (!ask) return reply({ allow: false });

@@ -6,6 +6,7 @@ import { createSdkMcpServer, query, type ModelInfo, type Options, type SDKMessag
 export { tool } from "@anthropic-ai/claude-agent-sdk";
 import { record, type AgentName, type Usage } from "../obs/ledger.js";
 import { linkedAbortController } from "./abort.js";
+import { beginAgent, toolWords, type AtWork } from "./working.js";
 import { modelNow, offlineProblems } from "../core/network.js";
 import { externalModel } from "../core/providers.js";
 import { AgentError } from "./errors.js";
@@ -140,15 +141,23 @@ const CONNECTION_FAILED =
  * Runs one agent. A call the connection broke is made again. Files the broken session changed stay as
  * they are, so the new one, which remembers nothing, is told which they are and to go on from there.
  */
-export async function runQuery(...args: Parameters<typeof queryOnce>): Promise<SDKResultSuccess> {
-  const [agent, prompt, given, signal, as] = args;
+export async function runQuery(agent: AgentName, prompt: string, given: Options & { model: string }, signal?: AbortSignal, as?: string): Promise<SDKResultSuccess> {
   const [problem] = offlineProblems([given.model]);
   if (problem) throw new AgentError(problem);
   const options = { ...given, model: modelNow(given.model) };
+  const work = beginAgent(agent, as ?? DISPLAY[agent]);
+  try {
+    return await tryQuery(work, agent, prompt, options, signal, as);
+  } finally {
+    work.end();
+  }
+}
+
+async function tryQuery(work: AtWork, agent: AgentName, prompt: string, options: Options & { model: string }, signal?: AbortSignal, as?: string): Promise<SDKResultSuccess> {
   const edited = new Set<string>();
   let lostUsd = 0;
   for (let n = 0; ; n++) {
-    const { result, failure, wrote, name } = await queryOnce(agent, edited.size ? `${prompt}\n\n${resumeNote([...edited])}` : prompt, options, signal, as);
+    const { result, failure, wrote, name } = await queryOnce(work, agent, edited.size ? `${prompt}\n\n${resumeNote([...edited])}` : prompt, options, signal, as);
     if (!failure) return { ...result, total_cost_usd: result.total_cost_usd + lostUsd };
     const ms = RETRY_WAITS_MS[n];
     // Other providers' sessions try again themselves, without losing the conversation.
@@ -156,9 +165,11 @@ export async function runQuery(...args: Parameters<typeof queryOnce>): Promise<S
     lostUsd += failure.costUsd;
     for (const f of wrote) edited.add(f);
     toolSink?.(`${name} › connection failed, trying again in ${ms / 1000}s`);
+    work.at("waiting to connect again");
     await wait(ms, undefined, { signal }).catch(() => {
       throw failure.error; // cancelled while waiting
     });
+    work.at();
   }
 }
 
@@ -178,6 +189,7 @@ type Tried = { name: string; wrote: string[] } & (
 );
 
 async function queryOnce(
+  work: AtWork,
   agent: AgentName,
   prompt: string,
   options: Options & { model: string },
@@ -205,8 +217,12 @@ async function queryOnce(
           const input = block.input as Record<string, unknown>;
           if ((block.name === "Edit" || block.name === "Write") && typeof input.file_path === "string") wrote.push(path.relative(options.cwd ?? process.cwd(), path.resolve(options.cwd ?? process.cwd(), input.file_path)));
           // Handing in the result is the end of every call, not something it did.
-          if (block.name !== "StructuredOutput") toolSink?.(`${name} › ${toolLine(block.name, input, options.cwd)}`);
+          if (block.name === "StructuredOutput") continue;
+          const line = toolLine(block.name, input, options.cwd);
+          toolSink?.(`${name} › ${line}`);
+          work.at(toolWords(line));
         }
+      else if (message.type === "user") work.answered();
     }
   } catch (err) {
     error = (err as Error).message;

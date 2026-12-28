@@ -103,10 +103,10 @@ export async function remember(
   config: MandrillConfig,
   chimp: RememberRunner,
   collect: () => FinishedWork,
-  opts: { signal?: AbortSignal; onEvent?: (e: string) => void; now?: () => Date } = {},
+  opts: { /** The work did not pass. */ failed?: boolean; signal?: AbortSignal; onEvent?: (e: string) => void; now?: () => Date } = {},
 ): Promise<Note | null> {
   if (!config.memory.enabled || opts.signal?.aborted) return null;
-  opts.onEvent?.("Chimp is updating the project memory…");
+  opts.onEvent?.(opts.failed ? "Chimp is noting what did not pass…" : "Chimp is updating the project memory…");
   try {
     const work = collect();
     const isSecret = picomatch(SECRET_EXCLUDE, { dot: true });

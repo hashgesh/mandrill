@@ -7,7 +7,7 @@ import type { GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
 import { copy } from "./clipboard.js";
 import { mouseEvents, mouseWorks, MOUSE_OFF, MOUSE_ON, paint, selectedParts, textOf, type Cell, type Part } from "./select.js";
-import { activeAgents, AGENTS, stopsOf } from "./agents.js";
+import { atWork, sayWorking, stopsOf, workingOn, type Working } from "./agents.js";
 import { argHint, type Asked, atToken, ghostFor, menuItems, PICKS_PLUGIN, picksModel, type MenuItem, type ModelGroup, type PluginChoice } from "./commands.js";
 import { askingIn, Conversation, helpText, type Busy, type ConversationState, type Entry, type Planning } from "./conversation.js";
 import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
@@ -52,11 +52,9 @@ export interface ViewProps {
   /** Every tool call and command, rather than a line for each agent. */
   verbose: boolean;
   snap: Snapshot | null;
-  /** What each running node is doing, from the run's own progress lines. */
-  phases: Record<string, string>;
-  /** Plan-wide progress, e.g. the final review. */
-  planPhase: string | null;
-  /** The agents the running command's output last named at work (a plan run's nodes go by phases). */
+  /** Who is at work now, as the running command tells; null until it has. */
+  working: Working[] | null;
+  /** The agents shown at work until then. */
   crew: string[];
   plans: PlanRow[];
   sessions: SessionInfo[];
@@ -165,7 +163,7 @@ function ProgressBar({ state, total, width }: { state: GraphState | null; total:
 }
 
 /** The live graph (of a plan, or of a fast-do change's steps) in place of the conversation; the running node is kept in view. */
-function PlanPanel(p: { snap: Snapshot; phases: Record<string, string>; planPhase: string | null; following: boolean; now: number; frame: number; width: number; height: number }) {
+function PlanPanel(p: { snap: Snapshot; working: Working[] | null; following: boolean; now: number; frame: number; width: number; height: number }) {
   const { graph, state } = p.snap;
   const steps = graph.id === FAST_DO_ID;
   const inner = p.width - 2;
@@ -185,10 +183,11 @@ function PlanPanel(p: { snap: Snapshot; phases: Record<string, string>; planPhas
       : [[`${graph.nodes.length} nodes · not run yet`, undefined]];
   const cost = (sum?.costUsd ?? 0) + graph.costUsd;
   const name = steps ? "one change" : `${graph.id}${p.following ? "" : " (pinned)"}`;
-  const room = Math.max(1, p.height - 3 - (p.planPhase ? 2 : 0)); // goal, progress, gap; a gap and the phase
-  const view = graphLines(graph, state, p.now, p.frame, p.phases, inner, room);
+  const overall = steps ? undefined : workingOn(p.working);
+  const room = Math.max(1, p.height - 3 - (overall ? 2 : 0)); // goal, progress, gap; a gap and the phase
+  const view = graphLines(graph, state, p.now, p.frame, p.working, inner, room);
   // Below the graph, in the rows it leaves free (less a gap and the title): what the run left to look at.
-  const openRows = openLines(p.planPhase ? [] : (p.snap.open ?? []), inner, room - view.lines.length - 2);
+  const openRows = openLines(overall ? [] : (p.snap.open ?? []), inner, room - view.lines.length - 2);
   const cut = view.lines.length > room;
   const shown = cut ? Math.max(1, room - 1) : room; // a row says what is out of view
   const start = cut ? Math.min(Math.max(0, view.focusRow - Math.floor(room / 3)), view.lines.length - shown) : 0;
@@ -242,10 +241,10 @@ function PlanPanel(p: { snap: Snapshot; phases: Record<string, string>; planPhas
           ))}
         </Box>
       )}
-      {p.planPhase && (
+      {overall && (
         <Box marginTop={1} height={1} flexShrink={0}>
           <Text color={RUN_COLOR} wrap="truncate-end">
-            {SPINNER[p.frame % SPINNER.length]} {p.planPhase}
+            {SPINNER[p.frame % SPINNER.length]} {sayWorking(overall)}
           </Text>
         </Box>
       )}
@@ -529,22 +528,22 @@ function todoRows(todo: TodoItem[]): ReactNode[] {
 }
 
 /** Above the input: who is at work, on what and for how long. The row stays when idle, so the input does not jump. */
-function Activity({ busy, active, now, frame, width }: { busy: Busy | null; active: string[]; now: number; frame: number; width: number }) {
-  const names = [...AGENTS.filter((a) => active.includes(a)), ...new Set(active.filter((a) => !AGENTS.includes(a)))];
+function Activity({ busy, at, now, frame, width }: { busy: Busy | null; at: ReturnType<typeof atWork>; now: number; frame: number; width: number }) {
+  const { names, doing } = at;
   return (
     <Box width={width} paddingX={2} height={1} overflow="hidden">
       {busy && (
         <Text wrap="truncate-end">
-          {(names.length ? names : [""]).map((a, i) => (
+          {(names.length ? names : [{ name: "", count: 1 }]).map(({ name: a, count }, i) => (
             <Text key={a} bold>
               {i > 0 ? "  " : ""}
               <Text color={a ? gradient(0.5, stopsOf(a)) : ACCENT}>{SPINNER[frame % SPINNER.length]} </Text>
-              <Gradient text={a} stops={stopsOf(a)} />
+              <Gradient text={count > 1 ? `${a} ×${count}` : a} stops={stopsOf(a)} />
             </Text>
           ))}
           <Text color={MUTED}>
             {names.length ? "  " : ""}
-            {busy.label === "run" ? "executing the plan" : busy.label} · {duration(now - busy.since)} · esc to interrupt
+            {doing ?? (busy.label === "run" ? "executing the plan" : busy.label)} · {duration(now - busy.since)} · esc to interrupt
           </Text>
         </Text>
       )}
@@ -580,8 +579,6 @@ export function View(p: ViewProps) {
   // While a fast-do change is at work the graph is its steps; otherwise the plan shown.
   const graphSnap = p.fastDo?.steps.length && p.busy ? doSnapshot(p.fastDo.task, p.fastDo.steps) : p.snap;
   const graphOn = p.graphShown && graphSnap !== null && !(p.fastDo && p.busy && !p.fastDo.steps.length);
-  // At work: who the running command's output names, and who each running plan node or fast-do step names.
-  const atWork = p.busy ? [...p.crew, ...activeAgents(p.phases), ...(p.planPhase ? activeAgents({ "": p.planPhase }) : [])] : [];
   const last = p.snap && `Last plan: ${p.snap.graph.id} (${p.snap.state ? `${summarize(p.snap.state).passed}/${p.snap.graph.nodes.length} passed` : "not run yet"}). ctrl+g shows its graph.`;
   return (
     <Box flexDirection="column" width={p.width} height={p.height}>
@@ -590,8 +587,7 @@ export function View(p: ViewProps) {
         {rows === 0 ? null : graphOn ? (
           <PlanPanel
             snap={graphSnap!}
-            phases={p.fastDo && p.busy ? {} : p.phases}
-            planPhase={p.fastDo ? null : p.planPhase}
+            working={executing ? p.working : null}
             following={p.following}
             now={p.now}
             frame={p.frame}
@@ -607,7 +603,7 @@ export function View(p: ViewProps) {
           <Welcome width={p.width} height={rows} plan={last ?? undefined} />
         )}
         {steps}
-        <Activity busy={p.busy} active={atWork} now={p.now} frame={p.frame} width={p.width} />
+        <Activity busy={p.busy} at={atWork(p.working, p.crew)} now={p.now} frame={p.frame} width={p.width} />
         {p.permit ? (
           <Permit permit={p.permit} width={p.width} height={permitRows} />
         ) : p.settings ? (
@@ -1047,8 +1043,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       model={model}
       verbose={verbose}
       snap={snap}
-      phases={s.phases}
-      planPhase={s.planPhase}
+      working={s.working}
       crew={s.crew}
       plans={s.plans}
       sessions={sessions}

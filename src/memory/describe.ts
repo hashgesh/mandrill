@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { DescribeRunner } from "../agents/describe.js";
+import { asJob } from "../agents/working.js";
 import { ConfigError, type MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { planningMap } from "../graph/plan.js";
@@ -14,7 +15,7 @@ export async function describe(
 ): Promise<string> {
   if (!config.memory.enabled) throw new ConfigError("The project memory is off (memory.enabled), so no agent would read the description.");
   opts.onEvent?.("Chimp is reading the project to describe it…");
-  const { description, costUsd } = await chimp({
+  const { description, costUsd } = await asJob("chimp", "describing the project", () => chimp({
     cwd: paths.root,
     about: opts.about && redact(opts.about),
     previous: redact(loadDescription(paths)) || undefined,
@@ -24,7 +25,7 @@ export async function describe(
     effort: config.memory.effort,
     maxTurns: config.memory.describeTurns,
     signal: opts.signal,
-  });
+  }));
   const text = redact(description);
   const file = saveDescription(paths, text, (opts.now ?? (() => new Date()))());
   opts.onEvent?.(`Saved in ${path.relative(paths.root, file)} ($${costUsd.toFixed(4)}). Edit it as you like; mandrill describe keeps what you write.`);

@@ -11,6 +11,7 @@ import type { LookRunner } from "../agents/vervet.js";
 import type { MandrillConfig } from "../core/config.js";
 import { isStatePath, type MandrillPaths } from "../core/paths.js";
 import type { AgentSpec } from "../graph/schema.js";
+import { asJob, during } from "../agents/working.js";
 import { record as recordEvent, withCtx } from "../obs/ledger.js";
 import { buildRepoMap } from "../index/map.js";
 import { IndexStoreError, loadIndex } from "../index/store.js";
@@ -305,7 +306,7 @@ async function runWorkInner(
       if (opts.signal?.aborted) return gates;
       opts.onEvent?.(`format: ${template}`);
       const snap = snapshotDirty(paths.root);
-      const res = await agents.command(formatCommand(template, toFormat), paths.root, config.work.gateTimeoutSec * 1000, opts.signal);
+      const res = await during("formatting", () => agents.command(formatCommand(template, toFormat), paths.root, config.work.gateTimeoutSec * 1000, opts.signal));
       for (const f of changedBetween(snap, snapshotDirty(paths.root))) gateFiles.add(f);
       syncFiles();
       // Not a gate: whether the files are good enough is for the gates to say.
@@ -316,7 +317,7 @@ async function runWorkInner(
       if (opts.signal?.aborted) return gates;
       opts.onEvent?.(`gate: ${command}`);
       const snap = snapshotDirty(paths.root);
-      const res = await agents.command(command, paths.root, config.work.gateTimeoutSec * 1000, opts.signal);
+      const res = await during(`running ${command}`, () => agents.command(command, paths.root, config.work.gateTimeoutSec * 1000, opts.signal));
       for (const f of changedBetween(snap, snapshotDirty(paths.root))) gateFiles.add(f);
       syncFiles();
       gates.push(res);
@@ -425,7 +426,7 @@ async function runWorkInner(
       return next;
     };
 
-    const run = await agents.worker({
+    const run = await asJob("macaque", `repairing (${record.attempts.length} of ${maxRepairs})`, () => agents.worker({
       role,
       ...(opts.agent ? { as: opts.agent.name } : {}),
       cwd: paths.root,
@@ -451,7 +452,7 @@ async function runWorkInner(
       recall: memory?.recall,
       skills,
       signal: opts.signal,
-    });
+    }));
     record.costUsd += run.costUsd;
     // A path still exactly as a gate run left it is the gate's; one the agent edited afterwards is the agent's.
     const now = snapshotDirty(paths.root);

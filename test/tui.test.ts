@@ -7,8 +7,8 @@ import { loadConfig } from "../src/core/config.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { openLines, searchHistory, View, type ViewProps } from "../src/tui/app.js";
-import { activeAgents, agentsIn, shortPhase } from "../src/tui/agents.js";
-import { parsePhase, planFacts, stepLabel } from "../src/tui/conversation.js";
+import { agentsIn, atWork, sayWorking, shortPhase } from "../src/tui/agents.js";
+import { parseStep, planFacts, stepLabel } from "../src/tui/conversation.js";
 import { menuItems as realMenu, picksModel } from "../src/tui/commands.js";
 import { argHint, atToken, ghostFor, menuItems as menuFor, parseInput, settingOf, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
 import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
@@ -90,7 +90,7 @@ describe("graphLines", () => {
   };
 
   it("lays the plan out in steps, top to bottom: a card per node, what runs side by side in one row", () => {
-    const view = graphLines(graph, state, Date.parse(at(90)), 0, { wire: "Capuchin is working" }, 48, 1);
+    const view = graphLines(graph, state, Date.parse(at(90)), 0, [{ name: "Capuchin", node: "wire", job: "working" }], 48, 1);
     expect(graphText(view.lines).split("\n").map((l) => l.trimEnd())).toEqual([
       "             ▐ ✔ routes     1m11s",
       "             ▐   Capuchin   $0.22",
@@ -108,22 +108,22 @@ describe("graphLines", () => {
   });
 
   it("draws roomier cards when the rows allow, never more rows than there are when a tighter way fits", () => {
-    const height = (room?: number) => graphLines(graph, state, 0, 0, {}, 48, room).lines.length;
+    const height = (room?: number) => graphLines(graph, state, 0, 0, null, 48, room).lines.length;
     expect([height(), height(17), height(15), height(5)]).toEqual([18, 16, 10, 10]);
   });
 
   it("puts a node in the row after the last it waits for, so a row is what can run together", () => {
     // By its reader alone "look" could wait until just before "docs"; it can start with core.
-    const rows = rowsOf(graphOf([node("base"), node("core", ["base"]), node("look", ["base"]), node("api", ["core"]), node("docs", ["api", "look"])]), null, 0, 0, {}, 60, 1);
+    const rows = rowsOf(graphOf([node("base"), node("core", ["base"]), node("look", ["base"]), node("api", ["core"]), node("docs", ["api", "look"])]), null, 0, 0, null, 60, 1);
     const row = (id: string) => rows.findIndex((l) => l.includes(`· ${id}`));
     expect(row("look")).toBe(row("core"));
     expect(row("docs")).toBeGreaterThan(row("api"));
   });
 
   it("keeps cards that could swap in plan order, and takes an edge that skips a row around the cards", () => {
-    const fan = rowsOf(graphOf([node("plan"), node("a", ["plan"]), node("b", ["plan"]), node("c", ["plan"]), node("merge", ["a", "b", "c"])]), null, 0, 0, {}, 64, 1);
+    const fan = rowsOf(graphOf([node("plan"), node("a", ["plan"]), node("b", ["plan"]), node("c", ["plan"]), node("merge", ["a", "b", "c"])]), null, 0, 0, null, 64, 1);
     expect(fan[4]).toMatch(/· a .*· b .*· c /);
-    const skip = rowsOf(graphOf([node("setup"), node("core", ["setup"]), node("api", ["core"]), node("e2e", ["api", "setup"])]), null, 0, 0, {}, 56, 1);
+    const skip = rowsOf(graphOf([node("setup"), node("core", ["setup"]), node("api", ["core"]), node("e2e", ["api", "setup"])]), null, 0, 0, null, 56, 1);
     for (const id of ["core", "api"]) expect(skip.find((l) => l.includes(`· ${id}`))!.trimStart()).toMatch(/^│ {2}▐/);
     // core and api stand right under what they wait for: straight arrows, no jog.
     expect(skip.filter((l) => l.includes("▼")).map((l) => l.indexOf("▼"))).toEqual(Array(3).fill(27));
@@ -131,7 +131,7 @@ describe("graphLines", () => {
 
   it("gives lines that do not join tracks of their own, and passes one over the other where they cross", () => {
     const x = graphOf([node("a"), node("b"), node("c", ["a"]), node("d", ["a", "b"]), node("e", ["b"]), node("f", ["c", "e"]), node("g", ["d", "a"])]);
-    const rows = rowsOf(x, null, 0, 0, {}, 70, 1);
+    const rows = rowsOf(x, null, 0, 0, null, 70, 1);
     const between = rows.slice(2, rows.findIndex((l) => l.includes("▼")));
     expect(between).toHaveLength(2); // a's lines and b's
     expect(between[0]).toContain("─│─"); // b's line comes down through a's, not into it
@@ -142,7 +142,7 @@ describe("graphLines", () => {
     const ids = "abcdefgh".split("");
     const wide = graphOf(ids.map((id) => node(id)));
     const running = { ...state, nodes: Object.fromEntries(ids.map((id) => [id, { ...fresh, status: id === "g" ? ("running" as const) : ("pending" as const) }])) };
-    const view = graphLines(wide, running, 0, 0, {}, 60, 1);
+    const view = graphLines(wide, running, 0, 0, null, 60, 1);
     expect(graphText(view.lines)).toContain("⠋ g");
     expect(view.hidden).toBeGreaterThan(3);
     for (const l of view.lines) expect(l.reduce((n, seg) => n + seg.text.length, 0)).toBeLessThanOrEqual(60);
@@ -151,25 +151,25 @@ describe("graphLines", () => {
   it("names each node's agent: its own, Capuchin without one, Gibbon for an explore node", () => {
     const agent = { name: "saki-routes", specialty: "s", instructions: "i", model: null, effort: "low" as const };
     const crewed = { ...graphOf([node("look", [], "explore"), node("routes", ["look"]), node("docs", ["routes"])]), crew: { agents: [agent], assignments: [{ node: "routes", agent: "saki-routes" }] } };
-    const rows = rowsOf(crewed, null, 0, 0, {}, 40, 1);
+    const rows = rowsOf(crewed, null, 0, 0, null, 40, 1);
     expect([rows[1], rows[4], rows[7]].map((r) => r?.replace(/^ *▐ */, "").trim())).toEqual(["Gibbon explores", "saki-routes", "Capuchin"]);
   });
 
   it("tints a card by its status and a line by where it leads, with a glint moving into the running node", () => {
-    const f0 = graphLines(graph, state, 0, 0, {}, 48, 1).lines;
+    const f0 = graphLines(graph, state, 0, 0, null, 48, 1).lines;
     expect(cellAt(f0, 0, 14)?.bg).toBe(CARD.passed);
     expect(cellAt(f0, 4, 6)?.bg).toBe(CARD.failed);
     expect(cellAt(f0, 8, 16)?.bg).toBe(CARD.pending);
     expect(cellAt(f0, 3, 13)?.color).toBe(LINE.failed); // the arrowhead into the failed card
     expect(cellAt(f0, 7, 23)?.color).toBe(LINE.pending);
-    const glint = (f: number) => [24, 25, 26, 27, 28, 29].map((c) => cellAt(graphLines(graph, state, 0, f, {}, 48, 1).lines, 2, c)?.color);
+    const glint = (f: number) => [24, 25, 26, 27, 28, 29].map((c) => cellAt(graphLines(graph, state, 0, f, null, 48, 1).lines, 2, c)?.color);
     expect(new Set(glint(0)).size).toBe(2);
     expect(glint(0)).not.toEqual(glint(1)); // it moves
   });
 
   it("draws a running node, and the lines into it, in the colours of the agent at work on it", async () => {
     const { AGENT_STOPS } = await import("../src/tui/agents.js");
-    const lines = (agent: string, frame: number) => graphLines(graph, state, 0, frame, { wire: `${agent} is working` }, 48, 1).lines;
+    const lines = (agent: string, frame: number) => graphLines(graph, state, 0, frame, [{ name: agent, node: "wire", job: "working" }], 48, 1).lines;
     const [dark, light] = [gradient(0, AGENT_STOPS.Capuchin), gradient(1, AGENT_STOPS.Capuchin)];
     expect(cellAt(lines("Capuchin", 0), 3, 36)?.color).toBe(light); // the arrowhead
     expect(cellAt(lines("Capuchin", 0), 4, 26)?.color).toBe(light); // the bar breathes: light at frame 0,
@@ -409,30 +409,24 @@ describe("planning and history helpers", () => {
   });
 });
 
-describe("shortPhase and activeAgents", () => {
+describe("who is at work", () => {
   it("shortens a run's progress lines to fit a box, keeping the agent's name", () => {
     expect(shortPhase("Capuchin is working")).toBe("Capuchin working");
     expect(shortPhase("Macaque is repairing (attempt 1 of 2)")).toBe("Macaque repairing 1/2");
     expect(shortPhase("Gibbon is fixing its nodes")).toBe("Gibbon fixing");
     expect(shortPhase("gate: Howler review")).toBe("Howler reviewing");
     expect(shortPhase("gate: npm test")).toBe("gate npm test");
-    expect(shortPhase("Capuchin runs gate: npm test")).toBe("Capuchin → npm test");
     expect(shortPhase("setup: npm ci")).toBe("setup: npm ci");
   });
 
-  it("names the agents at work, once each", () => {
-    expect(activeAgents({ a: "Capuchin is working", b: "gate: Howler review", c: "Capuchin is working", d: "gate: npm test" })).toEqual(["Capuchin", "Howler"]);
-    expect(activeAgents({})).toEqual([]);
-  });
-
-  it("names crew agents too, at work, repairing or running a gate, each with colours", async () => {
+  it("shows exactly who is told to be at work, and what the only one does", async () => {
+    const on = (name: string | null, tool?: string) => ({ name, job: "working", ...(tool ? { tool } : {}) });
+    expect(atWork(null, ["Silverback"])).toEqual({ names: [{ name: "Silverback", count: 1 }] }); // nothing heard yet
+    expect(atWork([], ["Silverback"])).toEqual({ names: [] });
+    expect(atWork([on("colobus-css"), on("Vervet"), on("Capuchin"), on("Capuchin"), on(null)], [])).toEqual({ names: [{ name: "Capuchin", count: 2 }, { name: "Vervet", count: 1 }, { name: "colobus-css", count: 1 }] });
+    expect(atWork([on(null, "running npm test")], ["Capuchin"])).toEqual({ names: [], doing: "running npm test" }); // a gate is no agent's work
+    expect(sayWorking(on("colobus-css", "reading a.ts"))).toBe("colobus-css reading a.ts");
     const { stopsOf } = await import("../src/tui/agents.js");
-    expect(shortPhase("colobus-css is repairing (attempt 1 of 2)")).toBe("colobus-css repairing 1/2");
-    expect(activeAgents({ a: "colobus-css is working", b: "tamarin-db-2 runs gate: npm test", c: "Mandrill is staffing its nodes", d: "setup: npm-check working" })).toEqual([
-      "Mandrill",
-      "colobus-css",
-      "tamarin-db-2",
-    ]);
     for (const c of stopsOf("colobus-css").flat()) expect(c >= 0 && c <= 255).toBe(true);
     expect(stopsOf("colobus-css")).not.toEqual(stopsOf("tamarin-db-2"));
   });
@@ -463,19 +457,13 @@ describe("/memory", () => {
   });
 });
 
-describe("parsePhase", () => {
-  it("reads what a node is doing from mandrill run's progress lines", () => {
-    expect(parsePhase("  [middleware] Capuchin is working…")).toEqual({ node: "middleware", text: "Capuchin is working" });
-    expect(parsePhase("  [docs] gate: npm test")).toEqual({ node: "docs", text: "gate: npm test" });
-    expect(parsePhase("final review: Howler is checking the whole plan")).toEqual({ node: null, text: "final review: Howler is checking the whole plan" });
-    expect(parsePhase("✔ impl passed")).toBeNull();
-  });
-
-  it("reads the steps of mandrill do", () => {
-    expect(parsePhase("Capuchin is working…")).toEqual({ node: null, text: "Capuchin is working" });
-    expect(parsePhase("gate: npm test")).toEqual({ node: null, text: "gate: npm test" });
-    expect(parsePhase("Macaque is repairing (attempt 1 of 2)…")).toEqual({ node: null, text: "Macaque is repairing (attempt 1 of 2)" });
-    expect(parsePhase("Capuchin runs gate: npm test")).toEqual({ node: null, text: "Capuchin runs gate: npm test" });
+describe("parseStep", () => {
+  it("reads the steps of mandrill do, and nothing else", () => {
+    expect(parseStep("Capuchin is working…")).toBe("Capuchin is working");
+    expect(parseStep("gate: npm test")).toBe("gate: npm test");
+    expect(parseStep("Macaque is repairing (attempt 1 of 2)…")).toBe("Macaque is repairing (attempt 1 of 2)");
+    expect(parseStep("Capuchin runs gate: npm test")).toBeNull(); // part of its step
+    expect(parseStep("  Howler › Read a.ts")).toBeNull();
   });
 });
 
@@ -491,7 +479,9 @@ describe("doSnapshot", () => {
       ["gate npm test #2", ["Macaque repairing 1/2"]],
     ]);
     expect(graph.nodes.map((n) => state.nodes[n.id]!.status)).toEqual(["passed", "failed", "passed", "running"]);
-    expect(graphText(graphLines(graph, state, Date.parse(at(35)), 0, {}, 60).lines)).toContain("✘ gate npm test");
+    expect(graphText(graphLines(graph, state, Date.parse(at(35)), 0, null, 60).lines)).toContain("✘ gate npm test");
+    const noted = doSnapshot("x", [{ text: "gate: npm test", at: 0 }, { text: "Chimp is noting what did not pass", at: 1 }]);
+    expect(Object.entries(noted.state.nodes).map(([id, n]) => [id, n.status])).toEqual([["gate npm test", "failed"], ["Chimp noting", "running"]]);
   });
 });
 
@@ -512,8 +502,7 @@ describe("View", () => {
     verbose: false,
     panel: null,
     snap: { graph, state },
-    phases: {},
-    planPhase: null,
+    working: null,
     crew: [],
     files: [],
     plans,
@@ -606,10 +595,10 @@ describe("View", () => {
   });
 
   it("shows what a running node is doing, and the plan-wide phase, in the graph panel", () => {
-    const out = draw(props({ width: 160, height: 40, graphShown: true, phases: { docs: "Macaque is repairing (attempt 1 of 2)" }, planPhase: null }));
+    const out = draw(props({ width: 160, height: 40, graphShown: true, busy: { label: "run", since: 0 }, working: [{ name: "Macaque", node: "docs", job: "repairing (1 of 2)" }] }));
     expect(out).toMatch(/⠋ docs +19s/);
-    expect(out).toContain("Macaque repairing 1/2");
-    expect(draw(props({ width: 160, height: 40, graphShown: true, planPhase: "final review: Howler is checking" }))).toContain("final review: Howler is checking");
+    expect(out).toContain("Macaque repairing (1 of 2)");
+    expect(draw(props({ width: 160, height: 40, graphShown: true, busy: { label: "run", since: 0 }, working: [{ name: "Howler", job: "reviewing the whole plan" }] }))).toContain("⠋ Howler reviewing the whole plan");
   });
 
   it("shows a multi-line prompt and the second ctrl+c hint", () => {
@@ -665,7 +654,7 @@ describe("View", () => {
     const out = draw(props(p));
     expect(out).toContain("Not blocking, worth a look:");
     expect(out).toContain("- [docs] not checked");
-    expect(draw(props({ ...p, planPhase: "final review: Howler is checking" }))).not.toContain("worth a look");
+    expect(draw(props({ ...p, busy: { label: "run", since: 0 }, working: [{ name: "Howler", job: "reviewing the whole plan" }] }))).not.toContain("worth a look");
   });
 
   it("fits open points into the rows left, whole, and counts the rest", () => {
@@ -691,8 +680,8 @@ describe("View", () => {
 
   it("shows executing while a plan runs, and the planning stage while planning", () => {
     expect(draw(props({ busy: { label: "run", since: Date.parse(at(50)) } }))).toContain("executing the plan · 10s");
-    const running = draw(props({ width: 180, busy: { label: "run", since: Date.parse(at(50)) }, phases: { docs: "Capuchin is working" } }));
-    expect(running).toContain("⠋ Capuchin");
+    const running = draw(props({ width: 180, busy: { label: "run", since: Date.parse(at(50)) }, working: [{ name: "Capuchin", node: "docs", job: "working", tool: "editing a.ts" }] }));
+    expect(running).toContain("⠋ Capuchin  editing a.ts · 10s");
     expect(running).not.toContain("Orangutan"); // only the ones at work
     const planning = draw(props({ width: 180, busy: { label: "planning", since: Date.parse(at(50)) }, crew: ["Orangutan", "Baboon"] }));
     expect(planning).toContain("⠋ Orangutan  ⠋ Baboon  planning");
