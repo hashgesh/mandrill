@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ModelSource } from "../src/agents/models.js";
 import { loadConfig } from "../src/core/config.js";
-import { mandrillPaths } from "../src/core/paths.js";
+import { workPaths, mandrillPaths } from "../src/core/paths.js";
 import { Conversation, type ConversationOptions, type ConversationState } from "../src/tui/conversation.js";
 import { tempRepo } from "./helpers.js";
 
@@ -27,6 +27,7 @@ function talkTo(cases: string, over: Partial<ConversationOptions> = {}): Convers
     help: "HELP",
     onPanel: () => {},
     onProviders: () => {},
+    onSettings: () => {},
     onQuit: () => {},
     ...over,
   });
@@ -57,6 +58,33 @@ describe("Conversation", () => {
     const later = new Conversation({ ...talk.o, continueLast: true });
     expect(later.state.entries.slice(0, 2)).toEqual(s.entries);
     expect(later.history).toEqual(["what is this?"]);
+  });
+
+  it("changes a setting said in plain words, once the user says yes", async () => {
+    const talk = talkTo(`
+      if (has("ask")) say({ intent: "settings", answer: "", context: null, command: args.at(-1).includes("bad") ? "/run x" : "/skills add a/b" });
+      else say(args.join(" "));`);
+    talk.submit("I want to add the skills of a/b");
+    await until(talk, (s) => s.planning?.stage === "setting");
+    expect(said(talk.state, "out")).toEqual([]);
+    talk.submit("no");
+    expect(talk.state.planning).toBeNull();
+    talk.submit("add them after all");
+    await until(talk, (s) => s.planning?.stage === "setting");
+    talk.submit("yes, do it");
+    const s = await until(talk, (s) => !s.busy && said(s, "out").length > 0);
+    expect(said(s, "out")).toEqual(["skill add -- a/b"]);
+    talk.submit("bad");
+    expect(said(await until(talk, (s) => !s.busy && said(s, "bad").length > 0), "bad")[0]).toMatch(/which setting/);
+  });
+
+  it("does work apart from a project at once, in the home folder or where there is no repository", async () => {
+    const talk = talkTo(`say(has("ask") ? { intent: "setup", answer: "", context: null } : args.filter((a) => !a.startsWith("--conversation")).join(" "));`);
+    talk.submit("install docker");
+    expect(said(await until(talk, (s) => said(s, "answer").length > 0), "answer")).toEqual(["do --home -- install docker"]);
+    const plain = talkTo(`say(has("ask") ? { intent: "do", answer: "", context: null } : args.filter((a) => !a.startsWith("--conversation")).join(" "));`, { paths: workPaths(mkdtempSync(path.join(tmpdir(), "mandrill-plain-"))) });
+    plain.submit("set it up");
+    expect(said(await until(plain, (s) => said(s, "answer").length > 0), "answer")).toEqual(["do -- set it up"]);
   });
 
   it("asks Silverback's questions one at a time before a change, follows its steps, then waits for what is next", async () => {

@@ -1,4 +1,5 @@
 import type { ProviderEdit, ProviderView } from "../../src/core/provider-edit.js";
+import type { Scope, SettingView, Value } from "../../src/core/settings.js";
 import type { AskedQuestion, MenuItem, ModelGroup } from "../../src/tui/commands.js";
 import type { ConversationState, Entry } from "../../src/tui/conversation.js";
 import type { PlanRow, Snapshot } from "../../src/tui/data.js";
@@ -12,6 +13,8 @@ import type { PermissionAnswer } from "../../src/work/shell.js";
 export interface Project extends Pick<ConversationState, "model" | "verbose" | "models" | "busy" | "phases" | "planPhase" | "crew" | "graphShown" | "permit" | "isRepo" | "session"> {
   root: string;
   name: string;
+  /** The model for work without the internet, and whether the user chose to work so. */
+  standIn: { model: string | null; chosen: boolean };
   plans: PlanRow[];
   sessions: SessionInfo[];
   /** The plan shown, or the steps of the change under way. */
@@ -63,6 +66,14 @@ export interface Claude {
   reason?: string;
 }
 
+export interface SettingsOf {
+  views: SettingView[];
+  /** The project they can be set for besides; null = for the user only. */
+  project: string | null;
+  /** Why they cannot be read, as when a config file is broken. */
+  problem: string;
+}
+
 export interface Bridge {
   platform: string;
   version(): Promise<string>;
@@ -103,6 +114,19 @@ export interface Bridge {
   removeProvider(name: string): Promise<string>;
   testProvider(name: string): Promise<{ ok: boolean; said: string }>;
   onProviders(listener: () => void): void;
+  /** Opens the settings in a window of their own. */
+  openSettings(): Promise<void>;
+  /** What there is to set in the folder of the window these settings were opened from. */
+  settings(): Promise<SettingsOf>;
+  /** Sets one, or with null takes back what was set. `said` is what is wrong, or what to know besides. */
+  saveSetting(what: { scope: Scope; path: string; value: Value | null }): Promise<{ ok: boolean; said: string }>;
+  /** Whether the model in use can be reached with the certificates and proxy as they are. */
+  tryConnection(): Promise<{ ok: boolean; said: string }>;
+  modelNames(): Promise<string[]>;
+  /** Asks for a file; its path, or null. */
+  pickFile(): Promise<string | null>;
+  /** The settings may have changed elsewhere. */
+  onSettings(listener: () => void): void;
   onProject(listener: (p: Project) => void): void;
   onSaid(listener: (s: Said) => void): void;
   onPanel(listener: (tab: Tab) => void): void;
@@ -112,4 +136,4 @@ export interface Bridge {
   onUpdate(listener: (u: Update) => void): void;
 }
 
-export type { AskedQuestion, Entry, MenuItem, ModelGroup, PanelRow, PermissionAnswer, PlanRow, ProviderEdit, ProviderView, SessionInfo, Snapshot, Tab };
+export type { AskedQuestion, Entry, MenuItem, ModelGroup, PanelRow, PermissionAnswer, PlanRow, ProviderEdit, ProviderView, Scope, SessionInfo, SettingView, Value, Snapshot, Tab };

@@ -39,9 +39,13 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   file tools) runs the same agents on other providers, which `src/core/providers.ts` defines.
 - `src/review/`, `src/index/`, `src/work/`, `src/graph/` — one stage each; `src/graph/`
   also holds plan validation, the deterministic Troop scheduler, and git worktree/merge.
-- `src/skills/` — SKILL.md files the user added (`store.ts`) and carrying one out (`run.ts`); none ship with the package. `src/agents/skill.ts` is how agents read them.
+- `src/work/direct.ts` — work without gates or commits: carrying out a skill, and any `do` in a folder without git (`paths.plain`, from `workPaths`)
+  or with `--home`. There `FolderGuard` copies a file before it is changed, and state lies in the user's state folder, not in the folder.
+- `src/skills/` — SKILL.md files the user added (`store.ts`), the marketplaces they come from (`market.ts`), how both are fetched (`source.ts`) and carrying one out (`run.ts`); none ship with the package. `src/agents/skill.ts` is how agents read them.
 - `src/tui/` — `conversation.ts` holds a conversation without a screen (it runs the CLI itself, never a pipeline of its own); the Ink app draws it (`graph.ts` draws plans, `theme.ts` holds the colours); `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
   (zod), paths, init. Build output and `bench/results/` are gitignored.
+- `src/core/settings.ts` holds the words for every setting; `/settings`, the desktop's settings window and `mandrill config` all read and write through it.
+  A setting added to the schema needs its words there (a test checks).
 - `src/agents/models.ts` lists the models to pick from, of Claude and the other providers; `src/tui/select.ts` is selecting with the mouse.
 - `desktop/` — Electron app over the same `Conversation`. `src/main.ts` holds it, `src/window/` only draws what it is sent, `src/changes.ts` reads and commits changes with git; `src/shared.ts` is all
   that passes between them. `build.mjs` puts the app and the packed CLI together in `desktop/app/`. The window's code may import from `src/tui/` only files free of Node.
@@ -58,6 +62,11 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 
 - A config is as untrusted as its repository: it may never name the variable a key is read from, nor send a
   built-in provider's key to another address (`src/core/providers.ts`).
+- `network` in a project's config is dropped (`together`, `src/core/config.ts`): certificates and the proxy are the user's own.
+  `src/core/network.ts` applies them to this process and to what it starts, and says which model works offline; `runQuery` asks it for every call.
+- Work without git must not call git: `WriteGuard`, `files.ts` and the CLI's `repoPaths` have their own way there, and secrets stay as guarded.
+- A setting Bonobo names is only taken from the list in `settingOf` (`src/tui/commands.ts`), and one that changes something waits for the user's yes.
+- A marketplace may only point into itself or at https/ssh addresses, never at a folder of this computer.
 - Keys typed into `/providers` (`src/core/keys.ts`) are bound to the address they were given for, and never enter the conversation, its
   history, a log or the desktop window. Both screens go through `src/core/provider-edit.ts`.
 - The desktop window is sandboxed and gets no Node: it may only make the named calls in `desktop/src/main.ts`, which checks what they are given.

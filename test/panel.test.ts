@@ -61,7 +61,7 @@ describe("the /status panel", () => {
 
   it("offers verbose and the model to change, and the config to read", () => {
     const rows = panelRows("Config", input({ verbose: true }));
-    expect(rows.filter((r) => r.kind === "set").map((r) => [r.id, r.value])).toEqual([["verbose", "on"], ["model", "claude-opus-5-5"], ["providers", "addresses and API keys"]]);
+    expect(rows.filter((r) => r.kind === "set").map((r) => [r.id, r.value])).toEqual([["verbose", "on"], ["model", "claude-opus-5-5"], ["providers", "addresses and API keys"], ["settings", expect.stringContaining("certificates")]]);
     expect(value(rows, "Nodes at once")).toBe("2");
     expect(value(rows, "Bonobo")).toBe("the model above · low effort");
   });

@@ -1,6 +1,7 @@
 import { externalModels } from "./openai.js";
 import { supportedModels } from "./sdk.js";
-import { providerKey, providers, type Provider } from "../core/providers.js";
+import { offlineChosen } from "../core/network.js";
+import { isLocal, providerKey, providers, type Provider } from "../core/providers.js";
 import type { ModelChoice } from "../tui/commands.js";
 
 /** The models to choose from, of Claude and of every other provider. Asks no model anything. */
@@ -18,7 +19,7 @@ const NOT_CHAT = /embed|whisper|\btts\b|dall-e|moderation|transcribe|realtime|au
 
 const external = (p: Provider): ModelSource => ({
   name: p.name,
-  missing: providerKey(p) === undefined ? `add its key with /providers, or set ${p.keyEnv}` : null,
+  missing: offlineChosen() && !isLocal(new URL(p.baseUrl)) ? "Mandrill works offline (/settings)" : providerKey(p) === undefined ? `add its key with /providers, or set ${p.keyEnv}` : null,
   list: async () =>
     (await externalModels(p).catch((err: Error) => {
       throw new Error(/ECONNREFUSED/.test(err.message) ? `does not answer at ${p.baseUrl}` : err.message.replace(`${p.name}: `, ""));
@@ -26,4 +27,4 @@ const external = (p: Provider): ModelSource => ({
 });
 
 /** The sources as the config last loaded names them. */
-export const modelSources = (cwd: string): ModelSource[] => [{ name: "claude", missing: null, list: () => supportedModels(cwd) }, ...providers().map(external)];
+export const modelSources = (cwd: string): ModelSource[] => [{ name: "claude", missing: offlineChosen() ? "Mandrill works offline (/settings)" : null, list: () => supportedModels(cwd) }, ...providers().map(external)];

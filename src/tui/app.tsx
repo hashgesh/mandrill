@@ -17,6 +17,7 @@ import type { SessionInfo } from "./session.js";
 import { condense } from "./condense.js";
 import { layRows, panelSize, TABS, type Tab } from "./panel.js";
 import { Panel, type PanelState } from "./panelview.js";
+import { openSettings, Settings, settingsKey, settingsPaste, type SettingsState, type SettingsWish } from "./settings.js";
 import { openProviders, Providers, providersKey, providersPaste, type ProvidersState, type ProvidersWish } from "./providers.js";
 import type { Skill } from "../skills/store.js";
 import { answerOf, choices, Permit, permitHeight, type PermitState } from "./permit.js";
@@ -71,6 +72,8 @@ export interface ViewProps {
   panel: PanelState | null;
   /** /providers, in place of the input. */
   providers?: ProvidersState | null;
+  /** /settings, likewise. */
+  settings?: SettingsState | null;
   /** For the /skill list; empty unless one is being typed. */
   skills?: Skill[];
   plugins?: PluginChoice[];
@@ -443,6 +446,8 @@ function Suggestions({ items, selected }: { items: MenuItem[]; selected: number 
   );
 }
 
+const modelIds = (groups: ModelGroup[] | undefined): string[] => (groups ?? []).flatMap((g) => g.models.map((m) => m.value));
+
 const STAGE_HINT: Record<NonNullable<Planning>["stage"], string> = {
   answering: "answering Silverback's questions · esc stops",
   confirming: "the brief: plan it? · esc stops",
@@ -512,7 +517,7 @@ function Activity({ busy, active, now, frame, width }: { busy: Busy | null; acti
 }
 
 export function View(p: ViewProps) {
-  const menu = p.search || p.panel || p.providers || p.permit
+  const menu = p.search || p.panel || p.providers || p.settings || p.permit
     ? []
     : [...answerMenu(asking(p.planning), p.editor.text), ...menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins })];
   const ghost = menu.length || p.search || p.editor.cursor !== p.editor.text.length ? "" : ghostFor(p.editor.text, p.history);
@@ -522,7 +527,7 @@ export function View(p: ViewProps) {
   const body = p.height - top;
   const size = panelSize(body - 1);
   const permitRows = p.permit ? permitHeight(p.permit.question, p.width, body - 1) : 0;
-  const fixed = 1 + (p.permit ? permitRows : p.panel || p.providers ? size.height : inputRows + 1 + sugg); // activity, then the panel, or input box, status line and menu
+  const fixed = 1 + (p.permit ? permitRows : p.panel || p.providers || p.settings ? size.height : inputRows + 1 + sugg); // activity, then the panel, or input box, status line and menu
   const rows = Math.max(0, body - fixed);
   const all = transcriptLines(p.entries, p.width, p.verbose);
   const scroll = Math.min(p.scroll, Math.max(0, all.length - rows));
@@ -561,6 +566,8 @@ export function View(p: ViewProps) {
         <Activity busy={p.busy} active={atWork} now={p.now} frame={p.frame} width={p.width} />
         {p.permit ? (
           <Permit permit={p.permit} width={p.width} height={permitRows} />
+        ) : p.settings ? (
+          <Settings state={p.settings} width={p.width} height={size.height} models={modelIds(p.models)} />
         ) : p.providers ? (
           <Providers state={p.providers} width={p.width} height={size.height} />
         ) : p.panel ? (
@@ -589,6 +596,7 @@ export interface LiveProps {
 
 const HELP = helpText([
   "/status opens a panel over the input: ←→ its tabs, esc closes it.",
+  "/settings holds every setting, such as a certificate, a proxy or a model for work offline.",
   "/providers adds model providers and their keys; /skills add <owner/repo> adds skills; /permissions says which commands run unasked.",
   "/run, /open, /resume, /model and /skill list what to pick from; type to narrow the list.",
   "Editing: ←→ move · alt+b/f by word · ctrl+a/e line start/end · ctrl+w/u/k delete · \\ then enter or alt+enter for a new line",
@@ -601,6 +609,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   const { columns, rows } = useWindowSize();
   const onPanel = useRef((_: Tab) => {});
   const onProviders = useRef(() => {});
+  const onSettings = useRef(() => {});
   const [talk] = useState(
     () =>
       new Conversation({
@@ -615,6 +624,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
         help: HELP,
         onPanel: (tab) => onPanel.current(tab),
         onProviders: () => onProviders.current(),
+        onSettings: () => onSettings.current(),
         onQuit: () => exit(),
       }),
   );
@@ -632,6 +642,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   const [scroll, setScroll] = useState(0);
   const [panel, setPanel] = useState<PanelState | null>(null);
   const [providers, setProviders] = useState<ProvidersState | null>(null);
+  const [settings, setSettings] = useState<SettingsState | null>(null);
   const panelRef = useRef(panel);
   panelRef.current = panel;
   // The row picked and the words typed on it belong to one question.
@@ -753,6 +764,26 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
 
   const openPanel = (tab: Tab) => setPanel({ tab, rows: talk.panel(tab), scroll: 0, picked: 0 });
   onPanel.current = openPanel;
+  onSettings.current = () => {
+    void talk.loadModels();
+    try {
+      setSettings(openSettings(talk.settings(), !!paths.plain));
+    } catch (err) {
+      talk.note((err as Error).message);
+    }
+  };
+  const change = (state: SettingsState, wish: SettingsWish | undefined) => {
+    if (!wish) return setSettings(state);
+    if (wish.kind === "close") return setSettings(null);
+    if (wish.kind === "providers") return setSettings(null), onProviders.current();
+    if (wish.kind === "try") {
+      setSettings({ ...state, said: { ok: true, text: "trying…" } });
+      return void talk.tryConnection().then(({ ok, said }) => setSettings((s) => s && { ...s, said: { ok, text: said } }));
+    }
+    const { ok, said } = talk.saveSetting(wish.scope, wish.path, wish.value);
+    if (!ok) return setSettings({ ...state, said: { ok, text: said } });
+    setSettings({ ...state, views: talk.settings(), form: null, said: { ok, text: said || (wish.value === null ? "Taken back" : "Saved") } });
+  };
   onProviders.current = () => setProviders(openProviders(talk.providers()));
   const tryProvider = (name: string) => {
     const tell = (said: ProvidersState["tried"][string]) => setProviders((s) => s && { ...s, tried: { ...s.tried, [name]: said } });
@@ -796,6 +827,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
 
   usePaste((text) => {
     if (permit) return setPermit({ ...permit, picked: choices(permit.question).length - 1, note: permit.note + text.replace(/\s+/g, " ") });
+    if (settings) return setSettings(settingsPaste(settings, text));
     if (providers) return setProviders(providersPaste(providers, text));
     if (search) setSearch((s) => s && { query: s.query + text.replace(/\s+/g, " "), back: 0 });
     else setEditor((s) => insert(s, text.replace(/\r\n?/g, "\n")));
@@ -808,6 +840,10 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       if (key.ctrl && ch === "c") copySelection(sel.parts);
       unselect();
       if (key.ctrl && ch === "c") return;
+    }
+    if (settings && !permit) {
+      const { state, wish } = settingsKey(settings, ch, key, modelIds(models));
+      return change(state, wish);
     }
     if (providers && !permit) {
       const { state, wish } = providersKey(providers, ch, key);
@@ -851,6 +887,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
         }
         setPanel(null);
         if (set.id === "providers") return onProviders.current();
+        if (set.id === "settings") return onSettings.current();
         setEditor(at("/model "));
       }
       return;
@@ -949,6 +986,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       files={mentionFiles()}
       panel={panel}
       providers={providers}
+      settings={settings}
       skills={typedSkills()}
       plugins={typedPlugins()}
       permit={permit}

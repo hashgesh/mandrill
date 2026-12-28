@@ -311,3 +311,36 @@ meter::-webkit-meter-optimum-value { background: var(--run); border-radius: 3px;
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition: none !important; }
 }
+
+/* ---- the settings, in a window of their own ---- */
+.prefs { display: grid; grid-template-columns: 210px 1fr; height: 100vh; }
+.prefs nav { background: var(--side); border-right: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+.prefs nav input { border: 1px solid var(--line); border-radius: 8px; background: var(--ground); padding: 5px 10px; margin-bottom: 8px; min-width: 0; }
+.prefs nav .row { border: 0; background: none; padding: 6px 10px; }
+.prefs nav .row:hover, .prefs nav .row[aria-current="true"] { background: var(--hover); }
+.prefs main { overflow-y: auto; padding: 20px 28px 40px; }
+.prefs main > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; min-height: 34px; flex-wrap: wrap; }
+.prefs h1 { font-size: 20px; }
+.scope { display: flex; border: 1px solid var(--line); border-radius: 9px; padding: 2px; }
+.scope button { border: 0; background: none; border-radius: 7px; padding: 4px 12px; font-size: 13px; color: var(--dim); }
+.scope button[aria-checked="true"] { background: var(--hover); color: var(--text); }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); gap: 8px 24px; align-items: start; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.setting[data-wide] { grid-template-columns: 1fr; }
+.setting label { font-weight: 600; }
+.setting p { font-size: 13px; color: var(--dim); margin-top: 2px; overflow-wrap: anywhere; }
+.setting p.problem { color: var(--fail); white-space: pre-wrap; }
+.setting p.over { color: var(--warn); }
+.setting .value { display: flex; gap: 6px; justify-content: flex-end; align-items: flex-start; }
+.setting .value :is(input:not([type="checkbox"]), textarea) { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--ground); padding: 5px 10px; }
+.setting .value textarea { font-family: var(--mono); font-size: 13px; resize: vertical; }
+.setting .value select { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 8px; background: var(--ground); padding: 5px 10px; }
+.setting .value input[type="checkbox"] { width: 18px; height: 18px; margin: 4px 0; accent-color: var(--mane); }
+.setting .value button { flex: none; }
+.prefs .try { display: flex; align-items: center; gap: 12px; padding: 16px 0; font-size: 13px; }
+.prefs .try [data-ok="true"] { color: var(--pass); }
+.prefs .try [data-ok="false"] { color: var(--fail); }
+.prefs .none { color: var(--dim); }
+.prefs .own { margin-top: 24px; }
+.prefs .own h2 { font-size: 15px; margin-bottom: 4px; }
+@media (max-width: 640px) { .setting { grid-template-columns: 1fr; } .prefs { grid-template-columns: 150px 1fr; } }
+.prefs .try button { flex: none; }

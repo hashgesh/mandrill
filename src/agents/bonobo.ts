@@ -22,7 +22,7 @@ const INTENT_HELP = {
   revise: "the message says what to change in the plan under review.",
   skill: "the message asks for what one of the skills below is for, such as a commit, a release or a tour of the code, and nothing else here fits better. Name the skill.",
   setup: "work that is no change to this project's files: installing or configuring a program, this computer or its settings, files elsewhere, anything that would be asked the same way without this project. It is done in the user's home folder. Prefer do when the project itself is to change.",
-  settings: "the message asks to set up or change Mandrill itself: its skills or plugins, the model, providers and their keys, which commands agents may run. Name the command that does it, from <settings_commands>.",
+  settings: "the message asks to set up or change Mandrill itself: its skills or plugins, the model, providers and their keys, certificates and working offline, which commands agents may run, any other setting. Name the command that does it, from <settings_commands>.",
   continue: "the message asks for a further change to the work just done, or says what is wrong with it.",
 } as const;
 
@@ -39,6 +39,7 @@ const SETTINGS_HELP = `/skills add <owner/repo, git address or folder>: adds the
 /permissions allow|ask|deny|remove <a command, or its start and " *">
 /permissions mode ask|auto|allow|off|config
 /permissions model <model>: which model looks at commands in auto mode
+/settings: the screen with every setting: certificate, proxy, working offline, checks, agents, models
 /config: the settings that count now, and the files they are in
 /update: the latest version of Mandrill
 For skills the user is meant unless they say it is for the project or the team; do not ask. If the command cannot be filled in from the message and the conversation, such as which skills to add, answer with that one question.`;

@@ -70,11 +70,12 @@ jobs:
       - run: npm ci
       - run: npm ci
         working-directory: desktop
-      # Links into worktrees are junctions there, and removing a worktree must leave alone what they lead to.
+      # Links into worktrees are junctions there, and removing a worktree must leave alone what they lead to. Paths and
+      # certificates differ there too.
       - if: runner.os == 'Windows'
         run: |
           git config --global core.autocrlf false
-          npx vitest run test/apart.test.ts
+          npx vitest run test/apart.test.ts test/direct.test.ts test/settings.test.ts
       # Each system gets only its own credentials. One that is not set reads as empty, and the installer stays unsigned.
       - if: runner.os == 'macOS'
         working-directory: desktop

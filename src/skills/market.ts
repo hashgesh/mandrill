@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { offlineChosen } from "../core/network.js";
 import { userConfigDir } from "../core/paths.js";
 import { folderAt, NAME, SkillError, withSource } from "./source.js";
 
@@ -124,6 +125,7 @@ export async function addMarket(source: string): Promise<Market> {
 }
 
 async function download(url: string): Promise<string> {
+  if (offlineChosen()) throw new SkillError(`Mandrill is set to work offline, so it does not get ${url}.`);
   let res: Response;
   try {
     res = await fetch(url, { signal: AbortSignal.timeout(30_000) });

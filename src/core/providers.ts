@@ -58,7 +58,7 @@ const BUILT_IN = new Map(
   ].map((p) => [p.name, p]),
 );
 
-const isLocal = (url: URL) => ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+export const isLocal = (url: URL) => ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 
 /** What is wrong with a config's providers, beyond what the schema checks. */
 export function providerProblems(config: Record<string, ProviderConfig>): string[] {

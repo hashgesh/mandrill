@@ -4,6 +4,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { EFFORT_LEVELS } from "../core/config.js";
+import { connection } from "../core/network.js";
 import { providerKey, type Provider } from "../core/providers.js";
 import { fileTools, type AgentTool } from "./files.js";
 import { STRUCTURED_OUTPUT_TOOL } from "./policy.js";
@@ -137,7 +138,7 @@ export function request(p: Provider, method: "GET" | "POST", route: string, body
     // Redirects are not followed, so the key never goes to another address.
     const req = (url.protocol === "https:" ? https : http).request(
       url,
-      { method, signal, headers: { accept: "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}), ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } },
+      { method, signal, ...connection(url), headers: { accept: "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}), ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));

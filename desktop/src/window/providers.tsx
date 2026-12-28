@@ -33,15 +33,14 @@ function Form({ of, onDone }: { of: ProviderView | null; onDone: (saved: string 
 }
 
 /** The providers beside Claude: which there are, whether they answer, their addresses and keys. */
-export function Providers({ onModels, onClose }: { onModels: (name: string) => void; onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+export function ProviderList({ onModels }: { onModels?: (name: string) => void }) {
   const [views, setViews] = useState<ProviderView[]>([]);
   const [form, setForm] = useState<{ of: ProviderView | null } | null>(null);
   const [tried, setTried] = useState<Record<string, { ok: boolean; said: string } | null>>({});
   const [problem, setProblem] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
   const read = () => void mandrill.providers().then(setViews);
-  useEffect(() => (dialog.current!.showModal(), read()), []);
+  useEffect(read, []);
   const tryIt = async (name: string) => {
     setTried((t) => ({ ...t, [name]: null }));
     const said = await mandrill.testProvider(name).catch((e: Error) => ({ ok: false, said: e.message }));
@@ -54,14 +53,8 @@ export function Providers({ onModels, onClose }: { onModels: (name: string) => v
     setTried(({ [name]: _gone, ...others }) => others);
     read();
   };
-  return (
-    <dialog ref={dialog} className="panel" onClose={onClose} onMouseDown={(e) => e.target === dialog.current && onClose()} aria-label="Model providers">
-      <header>
-        <h2>Model providers</h2>
-        <button className="quiet" onClick={onClose}>Close</button>
-      </header>
-      {form ? (
-        <Form of={form.of} onDone={(saved) => { setForm(null); read(); if (saved) void tryIt(saved); }} />
+  return form ? (
+    <Form of={form.of} onDone={(saved) => { setForm(null); read(); if (saved) void tryIt(saved); }} />
       ) : (
         <div className="rows providers">
           <p>Beside Claude, for all your projects.</p>
@@ -74,7 +67,7 @@ export function Providers({ onModels, onClose }: { onModels: (name: string) => v
                   <span><b>{v.name}</b><small>{v.baseUrl}</small><small data-key={v.key}>{KEY[v.key]}{said === null ? " · trying…" : said ? <em data-ok={said.ok}> · {said.said}</em> : null}</small></span>
                   <button onClick={() => setForm({ of: v })}>{v.key === "missing" ? "Add key" : "Change"}</button>
                   <button onClick={() => void tryIt(v.name)}>Try</button>
-                  <button onClick={() => onModels(v.name)}>Models</button>
+                  {onModels && <button onClick={() => onModels(v.name)}>Models</button>}
                   {(!v.builtIn || v.key === "saved") && <button onClick={() => void remove(v.name)}>{removing === v.name ? "Sure?" : "Remove"}</button>}
                 </li>
               );
@@ -82,7 +75,19 @@ export function Providers({ onModels, onClose }: { onModels: (name: string) => v
           </ul>
           <button className="primary" onClick={() => setForm({ of: null })}>Add a provider</button>
         </div>
-      )}
+  );
+}
+
+export function Providers({ onModels, onClose }: { onModels: (name: string) => void; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => dialog.current!.showModal(), []);
+  return (
+    <dialog ref={dialog} className="panel" onClose={onClose} onMouseDown={(e) => e.target === dialog.current && onClose()} aria-label="Model providers">
+      <header>
+        <h2>Model providers</h2>
+        <button className="quiet" onClick={onClose}>Close</button>
+      </header>
+      <ProviderList onModels={onModels} />
     </dialog>
   );
 }

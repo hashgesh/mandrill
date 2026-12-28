@@ -2,7 +2,7 @@
 // MANDRILL_APP names a packaged program to try instead of the one in app/.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -67,7 +67,7 @@ try {
     const node = (s) => ({ status: s, reason: null, runRecord: null, commit: null, costUsd: 0, startedAt: null, finishedAt: null });
     const nodes = ["store", "page"].map((id, i) => ({ id, kind: "work", goal: id, dependsOn: i ? ["store"] : [], writes: [], reads: [], gates: { commands: null, review: null } }));
     send("project", {
-      root: "/x", name: "shop", model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
+      root: "/x", name: "shop", standIn: { model: null, chosen: false }, model: "m", verbose: false, busy: null, phases: phase ? { store: phase } : {}, planPhase: null, crew: [], graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
       graph: { graph: { version: 1, id: "add-cart", goal: "Add a cart", summary: "", createdAt: "", model: "m", costUsd: 0, expansions: [], nodes }, state: { nodes: { store: node(status), page: node("pending") } }, steps: false, workers: {} },
     });
   }, [status, phase]);
@@ -125,6 +125,29 @@ try {
   await row.getByRole("button", { name: "Sure?" }).click();
   await row.waitFor({ state: "detached" });
   await page.keyboard.press("Escape");
+
+  // The settings are a window of their own.
+  const [settings] = await Promise.all([app.waitForEvent("window"), page.getByRole("button", { name: "Settings", exact: true }).click()]);
+  settings.setDefaultTimeout(15_000);
+  settings.on("pageerror", (e) => errors.push(e.message));
+  await settings.getByRole("button", { name: "Connection" }).click();
+  await settings.getByLabel("Internet").selectOption("offline");
+  await settings.getByLabel("Certificate file").fill("/no/such.pem");
+  await settings.getByLabel("Certificate file").press("Enter");
+  await settings.getByRole("alert").filter({ hasText: "no certificate file" }).waitFor();
+  await settings.getByRole("button", { name: "Try the connection" }).click();
+  await settings.getByRole("status").filter({ hasText: "work offline" }).waitFor();
+  if (process.env.MANDRILL_SETTINGS_SHOT) await settings.screenshot({ path: process.env.MANDRILL_SETTINGS_SHOT });
+  const own = JSON.parse(readFileSync(path.join(temp, "config", "mandrill", "config.json"), "utf8"));
+  assert.equal(own.network.mode, "offline");
+  await settings.getByLabel("Internet").selectOption("auto");
+  await settings.getByRole("radio", { name: "For shop" }).click();
+  await settings.getByRole("searchbox").fill("checks commands");
+  await settings.getByLabel("Checks", { exact: true }).fill("npm test\nnpm run lint");
+  await settings.getByRole("radio", { name: "For shop" }).focus();
+  await settings.getByRole("button", { name: "Reset" }).waitFor();
+  assert.deepEqual(JSON.parse(readFileSync(path.join(repo, ".mandrill", "config.json"), "utf8")), { work: { gates: ["npm test", "npm run lint"] } });
+  await settings.close();
 
   await input.fill("/skill ");
   await page.getByRole("option", { name: /no skills yet/ }).waitFor();

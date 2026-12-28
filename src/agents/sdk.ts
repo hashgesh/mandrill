@@ -6,6 +6,7 @@ import { createSdkMcpServer, query, type ModelInfo, type Options, type SDKResult
 export { tool } from "@anthropic-ai/claude-agent-sdk";
 import { record, type AgentName, type Usage } from "../obs/ledger.js";
 import { linkedAbortController } from "./abort.js";
+import { modelNow, offlineProblems } from "../core/network.js";
 import { externalModel } from "../core/providers.js";
 import { AgentError } from "./errors.js";
 import type { AgentTool } from "./files.js";
@@ -140,7 +141,10 @@ const CONNECTION_FAILED =
  * they are, so the new one, which remembers nothing, is told which they are and to go on from there.
  */
 export async function runQuery(...args: Parameters<typeof queryOnce>): Promise<SDKResultSuccess> {
-  const [agent, prompt, options, signal, as] = args;
+  const [agent, prompt, given, signal, as] = args;
+  const [problem] = offlineProblems([given.model]);
+  if (problem) throw new AgentError(problem);
+  const options = { ...given, model: modelNow(given.model) };
   const edited = new Set<string>();
   let lostUsd = 0;
   for (let n = 0; ; n++) {

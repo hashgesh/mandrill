@@ -25,7 +25,7 @@ export type PanelRow =
   | { kind: "head" | "text" | "warn"; text: string }
   | { kind: "fact"; label: string; value: string }
   /** A setting that enter changes. */
-  | { kind: "set"; id: "verbose" | "model" | "providers"; label: string; value: string }
+  | { kind: "set"; id: "verbose" | "model" | "providers" | "settings"; label: string; value: string }
   | { kind: "bar"; label: string; share: number; value: string };
 
 export interface PanelInput {
@@ -114,6 +114,7 @@ function configRows(p: PanelInput, config: MandrillConfig | null, problem: strin
     { kind: "set", id: "verbose", label: "Verbose", value: p.verbose ? "on" : "off" },
     { kind: "set", id: "model", label: "Model", value: p.model },
     { kind: "set", id: "providers", label: "Providers", value: "addresses and API keys" },
+    { kind: "set", id: "settings", label: "All settings", value: "certificates, working offline, checks, agents, models" },
     { kind: "gap" },
     { kind: "head", text: `${path.relative(p.paths.root, p.paths.config)}, over your own for every project in ${userConfigFile()} (edit the files to change these)` },
     ...(!config

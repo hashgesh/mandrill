@@ -27,10 +27,12 @@ export class Updates {
   }
 
   /** Looks now and then, saying nothing unless there is something. */
-  start(): void {
+  /** `offline`: the user works without the internet, so nothing is looked for. */
+  start(offline: () => boolean = () => false): void {
     if (!this.updater.isUpdaterActive()) return;
-    setTimeout(() => void this.look(), FIRST_MS).unref?.();
-    setInterval(() => void this.look(), EVERY_MS).unref?.();
+    const look = () => void (offline() || this.look());
+    setTimeout(look, FIRST_MS).unref?.();
+    setInterval(look, EVERY_MS).unref?.();
   }
 
   /** Resolves once a new version waits, with what to say when none does. Never rejects. */

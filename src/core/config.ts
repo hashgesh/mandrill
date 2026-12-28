@@ -5,6 +5,7 @@ import { z } from "zod";
 import { SEVERITIES } from "../review/findings.js";
 import { sessionsDir, userConfigFile } from "./paths.js";
 import { readPermissions, SHELL_MODES, type ShellMode } from "./permissions.js";
+import { configureNetwork, modelNow, NetworkSchema, networkProblems, offlineProblems, settleNetwork } from "./network.js";
 import { configureProviders, modelProblems, providerProblems, ProvidersSchema } from "./providers.js";
 
 export const DEFAULT_INDEX_EXCLUDE = [
@@ -27,6 +28,8 @@ export const ConfigSchema = z.object({
   model: z.string().default("claude-opus-5-5"),
   /** Model providers beside the built-in ones, and prices. */
   providers: ProvidersSchema.default({}),
+  /** Certificates, proxy, and work without the internet; the user's own config only. */
+  network: NetworkSchema.prefault({}),
   /** Bonobo, who reads what is typed in the TUI: answers questions, and says which command a request is for. */
   ask: z
     .object({
@@ -200,7 +203,7 @@ export type MandrillConfig = z.infer<typeof ConfigSchema>;
 
 /** Cross-field rules that the per-field schema cannot express. */
 function crossFieldProblems(c: MandrillConfig): string[] {
-  const problems = providerProblems(c.providers);
+  const problems = [...providerProblems(c.providers), ...networkProblems(c.network)];
   if (c.explore.maxTotalNodes < c.plan.maxNodes) {
     problems.push(
       `explore.maxTotalNodes (${c.explore.maxTotalNodes}) is below plan.maxNodes (${c.plan.maxNodes}); a full-size plan could then never be expanded.`,
@@ -241,6 +244,9 @@ function chosen(file: Json, defaults: Json): Json {
 /** The project's settings on the user's. The project may be someone else's, so it loosens nothing the user made strict. */
 function together(user: Json, project: Json): Json {
   const all = layered(user, chosen(project, ConfigSchema.parse({})));
+  // Who picks the certificates and the proxy can read what is sent.
+  if (user.network === undefined) delete all.network;
+  else all.network = user.network;
   // A provider of the user's keeps its address: its key goes there.
   if (isObject(all.providers) && isObject(user.providers)) all.providers = { ...all.providers, ...user.providers };
   const shell = (c: Json): Json => (isObject(c.work) && isObject(c.work.shell) ? c.work.shell : {});
@@ -264,9 +270,8 @@ function pickedModel(root: string): string | undefined {
 /** Makes a model the user's own default, for the projects that choose none. */
 export const saveUserModel = (model: string): void => updateUserConfig((c) => ({ ...c, model }));
 
-/** Changes the user's own config, which stays as it is when it cannot be read or the change would break it. */
-export function updateUserConfig(change: (config: Json) => Json): void {
-  const file = userConfigFile();
+/** Changes a config file, which stays as it is when it cannot be read or the change would break it. */
+export function updateConfigFile(file: string, change: (config: Json) => Json): void {
   const next = change(readConfig(file));
   const parsed = ConfigSchema.safeParse(next);
   if (!parsed.success) throw new ConfigError(z.prettifyError(parsed.error));
@@ -274,6 +279,18 @@ export function updateUserConfig(change: (config: Json) => Json): void {
   if (problems.length) throw new ConfigError(problems.join("\n"));
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(next, null, 2) + "\n");
+}
+
+/** Changes the user's own config, which stays as it is when it cannot be read or the change would break it. */
+export function updateUserConfig(change: (config: Json) => Json): void {
+  updateConfigFile(userConfigFile(), change);
+}
+
+/** What each file sets, and the two together without what this process or project picked. */
+export function configLayers(file: string): { user: Json; project: Json; together: MandrillConfig } {
+  const user = readConfig(userConfigFile());
+  const project = readConfig(file);
+  return { user, project, together: ConfigSchema.parse(together(user, project)) };
 }
 
 /** The config sections whose agents each command may call. */
@@ -290,9 +307,20 @@ const AGENTS_OF = {
 
 /** Throws when a model this command may use cannot be reached, before any agent has run and cost something. */
 export function checkModels(c: MandrillConfig, command: keyof typeof AGENTS_OF): void {
-  const used = AGENTS_OF[command].filter((s) => !((s === "crew" || s === "memory") && !c[s].enabled));
-  const problems = modelProblems(used.flatMap((s) => [c[s].model ?? c.model, ...(s === "crew" ? c.crew.models : []), ...(s === "work" && c.work.shell.mode === "auto" ? [c.work.shell.model ?? c.model] : [])]));
+  const used = modelsFor(c, command);
+  const problems = [...offlineProblems(used), ...modelProblems(used.map(modelNow))];
   if (problems.length) throw new ConfigError(problems.join("\n"));
+}
+
+/** checkModels, once it is known whether the internet is there; `say` hears when another model stands in. */
+export async function readyModels(c: MandrillConfig, command: keyof typeof AGENTS_OF, say: (line: string) => void): Promise<void> {
+  await settleNetwork(modelsFor(c, command), say);
+  checkModels(c, command);
+}
+
+function modelsFor(c: MandrillConfig, command: keyof typeof AGENTS_OF): string[] {
+  const used = AGENTS_OF[command].filter((s) => !((s === "crew" || s === "memory") && !c[s].enabled));
+  return used.flatMap((s) => [c[s].model ?? c.model, ...(s === "crew" ? c.crew.models : []), ...(s === "work" && c.work.shell.mode === "auto" ? [c.work.shell.model ?? c.model] : [])]);
 }
 
 /** One file's settings as written, checked by themselves so that an error names the file it is in. */
@@ -329,6 +357,7 @@ export function loadConfig(file: string): MandrillConfig {
   const config = ConfigSchema.parse(together(user, project));
   refuseProblems(`${file} together with ${userConfigFile()}`, config);
   configureProviders(config.providers);
+  configureNetwork(config.network);
   const root = path.dirname(path.dirname(file));
   // What the user said of commands in this project; the allowed ones are read anew for each command (permissions()).
   const own = readPermissions(root);

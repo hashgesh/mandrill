@@ -16,4 +16,10 @@
 - [x] Classifier ve allow / deny / ask mantığı, Claude Code'daki gibi
 - [x] Aynı projede aynı anda çalışınca karışmasın: kilit, ama engel değil, worktree'de çalışsınlar
 - [x] Classifier modeli seçilebilsin
+- [x] Reposu olmayan yerde çalışabilsin; genel kurulum ve konfigürasyon için de kullanılsın (TUI ve masaüstü)
+- [x] Proje bağımsız iş yaptırmak istediğimde Mandrill ile konuşayım
+- [x] Skill eklemek istediğimi söyleyince anlasın
+- [x] Marketplace ekleme Claude Code gibi olsun: lokalden de başka adresten de
+- [x] Konfigürasyon ayrı pencerede, tüm ayarlar seçilebilsin; sertifika gerekiyorsa path verilebilsin
+- [x] Online ve offline çalışabilsin
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

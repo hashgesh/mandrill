@@ -50,6 +50,42 @@ A project's value that equals Mandrill's default counts as not set, since `mandr
 What a project says never loosens your own `work.shell` mode and refusals, nor redirects a provider of yours.
 `/model` keeps its pick for the project it was made in, for the plain CLI as well, and makes it your default for projects that choose none.
 
+`/settings` shows every one of them, for you or for the project: a screen in the TUI, a window of its own in the desktop app
+(also ctrl+, or `Settings` in the corner). `mandrill config` does the same on the command line:
+
+```bash
+mandrill config                                # all of them, and who set what
+mandrill config work.gates "npm test" "npm run lint" --project
+mandrill config work.gates --unset --project
+```
+
+### Certificates, proxy and working offline
+
+Under `Connection` in the settings, or as `network` in your own config. A project's config cannot set these, since whoever picks
+the certificates and the proxy can read what is sent.
+
+- `caFile`: a PEM file of certificates to trust besides the usual ones, as a company's network may need.
+  `systemCertificates` also trusts what your computer's own store trusts (Node 22.19 or later). Both reach Claude Code, other providers, npm and
+  git; Git for Windows goes by Windows' own store instead, unless it is set to use OpenSSL.
+- `proxy`: e.g. `http://proxy.example.com:8080`. For providers other than Claude it needs Node 22.21 or later. One with a password
+  goes into `HTTPS_PROXY` in your environment, not into a file.
+- `offlineModel`: a model on your computer or network, such as `ollama/qwen3-coder`. When the internet does not answer, it does the
+  work of every agent, and Mandrill says so. Without one, work simply needs a connection.
+- `mode`: `offline` never tries the internet: no updates, no downloads, no models that are not at hand. `online` never goes over to
+  the offline model. Commands you allow agents to run still use the network if they can.
+
+`Try the connection` in that window (ctrl+t in the TUI) says whether the model in use can be reached this way.
+
+### Without a project
+
+Mandrill also works in a folder that is no git repository, to set up or configure things: open your home folder, or
+`Set something up, without a project` in the desktop app. There Capuchin does the work directly: no plans, checks, commits or
+review. Commands are put to you by the same rules, and each file it edits is copied first (it says where to), since git cannot bring it
+back. What commands change is not copied.
+
+In a project, plain words such as "install Docker" do the same in your home folder, apart from the project; `/setup <task>` and
+`mandrill do --home "<task>"` say it outright.
+
 ### Desktop app
 
 The same conversation in a window: plans as a live graph beside it, commands agents want to run as a question with
@@ -157,6 +193,17 @@ mandrill skill list                      # also: update, remove
 mandrill skill run conventional-commit "commit what I changed"
 ```
 
+- In a conversation, say it: "add the skills of hashgesh/skill-hive". Mandrill shows the command it understood and runs it when you say yes.
+- Marketplaces work as in Claude Code: a repository, the address of a `marketplace.json`, or a folder on your computer.
+
+  ```bash
+  mandrill skill marketplace add anthropics/skills   # or ./my-marketplace; add #branch to an address for another branch
+  mandrill skill marketplace                         # what each has; also: update, remove
+  mandrill skill install document-skills@anthropic-agent-skills
+  ```
+
+  In the TUI and the desktop app: `/skills marketplace add …` and `/skills install `, which lists them (`/plugin` works too).
+  Plugins given as npm packages are not supported.
 - They are kept for you in every project, or with `--project` in `.mandrill/skills/` for everyone who works on this one.
 - Capuchin and Macaque see which skills there are and read the one that fits their task. `/skill` has Capuchin carry one
   out, and plain words do too ("commit these changes"). Then every command that changes git is put to you, in any mode.
@@ -283,7 +330,7 @@ gateway) in the config:
 - The tool policy, writes contract and gates are the same for every provider. The model must support
   tool calls. Long conversations are not compacted, so it also needs a context window that holds one
   (for Ollama, raise its context length; the default is too small for this work).
-- Behind a proxy, set `NODE_USE_ENV_PROXY=1` (Node 22.21 or later) beside `HTTPS_PROXY`.
+- Behind a proxy or a company certificate, see [Certificates, proxy and working offline](#certificates-proxy-and-working-offline).
 
 These paths are tested against a simulated server, not yet against each real provider, and the
 benchmark has only been run with Claude.

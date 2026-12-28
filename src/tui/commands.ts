@@ -72,6 +72,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "open", args: "<n|id>", description: "show another plan (n from /plans)" },
   { name: "follow", description: "show the newest plan again" },
   { name: "model", args: "[model]", description: "choose the model the agents use" },
+  { name: "settings", description: "every setting: the connection, checks, agents, models; for you or for this project" },
   { name: "providers", description: "add model providers and their API keys, and see whether they answer" },
   { name: "skill", args: "[skill] [request]", description: "have Capuchin carry out a skill, such as a commit or a release" },
   { name: "skills", args: "[add|install|marketplace|…]", description: "the skills there are; add those of a repository, a folder or a marketplace's plugin" },
@@ -92,6 +93,7 @@ export type Action =
   | { kind: "resume"; target: string }
   | { kind: "model"; target: string | null }
   | { kind: "panel"; tab: Tab }
+  | { kind: "settings" }
   | { kind: "verbose"; on: boolean | null }
   | { kind: "skill"; name: string; request: string }
   | { kind: "providers" }
@@ -356,6 +358,8 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
       return arg ? { kind: "open", target: arg } : { kind: "error", message: "/open needs a plan number or id; see /plans." };
     case "model":
       return { kind: "model", target: arg || null };
+    case "settings":
+      return { kind: "settings" };
     case "providers":
       return { kind: "providers" };
     case "skill":
@@ -425,9 +429,9 @@ export function intentsFor(on: { /** The folder is no git repository. */ plain?:
 /** A command Bonobo named for a change to Mandrill itself, or null when it is not one of those. Nothing else it writes is carried out. */
 export function settingOf(command: string | null | undefined): { command: string; /** It changes nothing, so it needs no yes. */ looks: boolean; action: Action } | null {
   const line = (command ?? "").trim();
-  if (/[\r\n]/.test(line) || !/^\/(?:skills|plugin|model|providers|permissions|config|update)(?: |$)/.test(line)) return null;
+  if (/[\r\n]/.test(line) || !/^\/(?:skills|plugin|model|providers|permissions|settings|config|update)(?: |$)/.test(line)) return null;
   const action = parseInput(line, null);
-  return action && action.kind !== "error" ? { command: line, looks: /^\/(?:skills(?: marketplace)?|model|providers|permissions|config)$/.test(line), action } : null;
+  return action && action.kind !== "error" ? { command: line, looks: /^\/(?:skills(?: marketplace)?|model|providers|permissions|settings|config)$/.test(line), action } : null;
 }
 
 const TALK_CHARS = 6000;

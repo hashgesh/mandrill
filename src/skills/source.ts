@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { offlineChosen } from "../core/network.js";
 
 /** Where skills and marketplaces are got from: a folder here, or a repository read with git. */
 
@@ -18,6 +19,7 @@ function gitAddress(source: string): string | null {
 export const sourceName = (source: string): string => source.replace(/[\\/]+$/, "").replace(/\.git$/, "").split(/[\\/:]/).at(-1)!.toLowerCase();
 
 function clone(address: string, into: string, { ref, sha }: { ref?: string; sha?: string } = {}): string {
+  if (offlineChosen()) throw new SkillError(`Mandrill is set to work offline, so it does not get ${address}. A folder on this computer still works.`);
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
   const git = (args: string[]) => spawnSync("git", args, { encoding: "utf8", env, windowsHide: true, timeout: 300_000 });
   let res = git(["clone", "--quiet", "--depth", "1", ...(ref && !sha ? [`--branch=${ref}`] : []), "--", address, into]);

@@ -7,6 +7,8 @@ import { providerViews, removeProvider, saveProvider, type ProviderEdit, type Pr
 import { modelProblems } from "../core/providers.js";
 import { loadMarkets } from "../skills/market.js";
 import { addedSources, loadSkills, type Skill } from "../skills/store.js";
+import { saveSetting, settingViews, type Scope, type SettingView, type Value } from "../core/settings.js";
+import { offlineChosen, tryConnection } from "../core/network.js";
 import { findRepoRoot, workPaths, type MandrillPaths } from "../core/paths.js";
 import { updateNotice } from "../core/update.js";
 import { currentBranch } from "../graph/merge.js";
@@ -180,6 +182,7 @@ export interface ConversationOptions {
   help: string;
   onPanel: (tab: Tab) => void;
   onProviders: () => void;
+  onSettings: () => void;
   onQuit: () => void;
 }
 
@@ -188,6 +191,19 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const AT_WORK: Record<string, string> = { plan: "planning", review: "reviewing", index: "indexing", describe: "reading the project", do: "working", skill: "working" };
 /** The agent a command starts with, shown until its output names one. */
 const LEAD: Record<string, string> = { plan: "Silverback", review: "Howler", index: "Tarsier", describe: "Chimp", do: "Capuchin", ask: "Bonobo" };
+
+/** Asks a provider for its models, which costs nothing; says what came of it. */
+export async function testProvider(name: string, sources: ModelSource[]): Promise<{ ok: boolean; said: string }> {
+  const source = sources.find((s) => s.name === name);
+  if (!source) return { ok: false, said: "there is no such provider" };
+  if (source.missing) return { ok: false, said: source.missing };
+  try {
+    const n = (await source.list()).length;
+    return { ok: true, said: `answers, ${n} model${n === 1 ? "" : "s"}` };
+  } catch (err) {
+    return { ok: false, said: (err as Error).message.split("\n")[0]! };
+  }
+}
 
 export class Conversation {
   readonly dir: string;
@@ -237,7 +253,7 @@ export class Conversation {
   start(): void {
     this.tick();
     this.timer = setInterval(() => this.tick(), TICK_MS);
-    if (!this.o.ownInstaller) void updateNotice(this.o.packageName, this.o.version).then((latest) => this.set({ latest }));
+    if (!this.o.ownInstaller && !offlineChosen()) void updateNotice(this.o.packageName, this.o.version).then((latest) => this.set({ latest }));
   }
   stop(): void {
     if (this.timer) clearInterval(this.timer);
@@ -335,20 +351,37 @@ export class Conversation {
     if (this.state.models) void this.loadModels(this.modelsWithClaude);
     return "";
   }
+  /** Something went wrong on a screen beside the conversation. */
+  note = (text: string): void => this.bad(text);
+  settings = (): SettingView[] => settingViews(this.o.paths);
+  /** Sets one, or with null takes it back; says what is wrong with it, or what to know besides. */
+  saveSetting(scope: Scope, path: string, value: Value | null): { ok: boolean; said: string } {
+    let said = "";
+    const wrong = this.change(() => {
+      if (path === "model" && value !== null) this.keep({ model: undefined }); // else /model's pick here would hide it
+      said = saveSetting(this.o.paths, scope, path, value);
+    });
+    if (path === "model" && !wrong) this.set({ model: process.env[MODEL_ENV] || loadConfig(this.o.paths.config).model });
+    return wrong ? { ok: false, said: wrong } : { ok: true, said };
+  }
+  /** The user's settings were changed from elsewhere. */
+  refresh(): void {
+    this.change(() => {});
+    try {
+      this.set({ model: process.env[MODEL_ENV] || loadConfig(this.o.paths.config).model });
+    } catch {
+      // Told where the config is used.
+    }
+  }
+  tryConnection(): Promise<{ ok: boolean; said: string }> {
+    this.providers(); // the settings as they are now
+    return tryConnection(this.state.model);
+  }
   saveProvider = (edit: ProviderEdit): string => this.change(() => saveProvider(edit));
   removeProvider = (name: string): string => this.change(() => removeProvider(name));
-  /** Asks a provider for its models, which costs nothing; says what came of it. */
-  async testProvider(name: string): Promise<{ ok: boolean; said: string }> {
+  testProvider(name: string): Promise<{ ok: boolean; said: string }> {
     this.providers();
-    const source = (this.o.sources ?? modelSources)(this.o.paths.root).find((s) => s.name === name);
-    if (!source) return { ok: false, said: "there is no such provider" };
-    if (source.missing) return { ok: false, said: "it needs an API key" };
-    try {
-      const n = (await source.list()).length;
-      return { ok: true, said: `answers, ${n} model${n === 1 ? "" : "s"}` };
-    } catch (err) {
-      return { ok: false, said: (err as Error).message.split("\n")[0]! };
-    }
+    return testProvider(name, (this.o.sources ?? modelSources)(this.o.paths.root));
   }
   sessions = (): SessionInfo[] => listSessions(this.dir);
 
@@ -748,6 +781,7 @@ export class Conversation {
   private perform(action: Action, text?: string): void {
     if (action.kind === "panel") return this.o.onPanel(action.tab); // looked at and closed; nothing for the conversation
     if (action.kind === "providers") return this.o.onProviders();
+    if (action.kind === "settings") return this.o.onSettings();
     if (action.kind === "clear") return this.set({ session: newSessionId(), entries: [], planning: null }); // the old one stays on disk for /resume
     if (action.kind === "resume") {
       // Typed in the conversation being left, so it is not part of either.

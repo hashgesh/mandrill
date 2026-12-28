@@ -121,6 +121,11 @@ kapatıldı; canlı doğrulama gerektirenler "Açık işler" listesinde.
    oradan commit'lenir (`desktop/src/changes.ts`), biten plan düğmeyle birleştirilir, pencere arkadayken bildirim gelir
    (2026-12-27; sistem bildirimi gerçek bir masaüstünde denenmedi). Windows kurucusunu `desktop.yml` gerçek bir Windows'ta
    kurup güncelleyip kaldırarak dener (`desktop/installer-test.ps1`; 2026-12-28'de geçti, 0.4.0'ın üstüne kurulum dahil). *Sıradaki:* macOS kurulumunu denemek.
+0. **Depo dışı iş, ayar penceresi, çevrimdışı çalışma, marketplace (2026-12-28): yazıldı, gerçek modelle denenmedi.** Git deposu
+   olmayan klasörde `do`, soru ve skill çalışıyor (plan, kapı, inceleme yok; değişen dosyanın eskisi saklanıyor); proje içindeyken `/setup` ya da
+   düz yazıyla projeden bağımsız iş ev klasöründe yapılıyor. "Şu skill'i ekle" gibi istekleri Bonobo ayar komutuna çeviriyor, kullanıcı onaylıyor.
+   `/settings` ve masaüstünde ayrı pencere bütün ayarları gösteriyor; sertifika dosyası, proxy ve çevrimdışı model `network` altında.
+   Marketplace'ler Claude Code'daki gibi (`anthropics/skills` ile denendi). *Denenmedi:* gerçek kurumsal proxy, Windows ve macOS sertifika deposu.
 0. **Aynı projede aynı anda çalışma (2026-12-28): yazıldı, gerçek modelle denenmedi.** Checkout doluysa ikinci `do` bir
    worktree'de, kendi dalında çalışır (`src/graph/apart.ts`, kilitler `src/core/lock.ts`). Windows'ta paylaşılan klasörler artık junction ile
    bağlanıyor (sembolik bağ yetki ister) ve worktree silinmeden önce bağlar tek tek çıkarılıyor. `desktop.yml` bunu gerçek bir Windows'ta dener (geçti).

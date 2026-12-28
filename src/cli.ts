@@ -26,7 +26,7 @@ import { runSkill } from "./skills/run.js";
 import { addMarket, loadMarkets, removeMarket, type Market } from "./skills/market.js";
 import { SkillError } from "./skills/source.js";
 import { addedSources, addSkills, findSkill, installPlugin, loadSkills, removeSkills } from "./skills/store.js";
-import { checkModels, ConfigError, loadConfig } from "./core/config.js";
+import { ConfigError, loadConfig, readyModels } from "./core/config.js";
 import { CHECKOUT, holderOf, inTurn, MEMORY, sayHolder, takeLock } from "./core/lock.js";
 import { ignoreState, initProject } from "./core/init.js";
 import { memoryAccess } from "./memory/access.js";
@@ -49,6 +49,8 @@ import { runIndex } from "./index/indexer.js";
 import { configureLedger, enterCtx, fileSink, type Ctx } from "./obs/ledger.js";
 import { StatsInputError, statsCommand } from "./obs/command.js";
 import { IndexStoreError } from "./index/store.js";
+import { readTyped, saveSetting, settingViews, showValue } from "./core/settings.js";
+import { offlineChosen } from "./core/network.js";
 import { findRepoRoot, lockedRepo, mandrillPaths, workPaths, type MandrillPaths } from "./core/paths.js";
 import { DiffError, type DiffSource } from "./review/diff.js";
 import { SEVERITIES, type Severity } from "./review/findings.js";
@@ -176,7 +178,7 @@ program
   .action(async (flags: ReviewFlags) => {
     const paths = repoPaths("review");
     const config = loadConfig(paths.config);
-    checkModels(config, "review");
+    await readyModels(config, "review", (l) => console.error(l));
     const source = diffSourceFrom(flags);
 
     const ac = new AbortController();
@@ -215,7 +217,7 @@ program
   .action(async (flags: { dryRun?: boolean; force?: boolean; json?: boolean }) => {
     const paths = repoPaths("index");
     const config = loadConfig(paths.config);
-    if (!flags.dryRun) checkModels(config, "index");
+    if (!flags.dryRun) await readyModels(config, "index", (l) => console.error(l));
     // First Ctrl-C: start no new batches, let running ones finish. Second: cancel those too.
     const stop = new AbortController();
     const cancel = new AbortController();
@@ -274,7 +276,7 @@ program
     if (!text) throw new UsageError("Give a question or a request.");
     const paths = repoPaths("ask", { folder: true });
     const config = loadConfig(paths.config);
-    checkModels(config, "ask");
+    await readyModels(config, "ask", (l) => console.error(l));
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
     const memory = paths.plain ? null : memoryAccess(paths, config); // it is about commits
@@ -334,7 +336,7 @@ program
       if (flags.home) process.chdir(homedir()); // before anything of the project is read: this is not about it
       const paths = repoPaths("do", { folder: true });
       const config = loadConfig(paths.config);
-      checkModels(config, "do");
+      await readyModels(config, "do", (l) => console.error(l));
       const ac = new AbortController();
       process.once("SIGINT", () => ac.abort());
       const log = (line: string) => {
@@ -413,7 +415,7 @@ program
       else console.log(`Wrote plan ${graph.id}: ${path.relative(paths.root, path.join(graphDir(paths, graph.id), "plan.md"))}\nRun it with: mandrill run ${graph.id}`);
       return;
     }
-    checkModels(config, "plan");
+    await readyModels(config, "plan", (l) => console.error(l));
     const goal = words.join(" ");
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
@@ -486,7 +488,7 @@ program
   .action(async (planId: string | undefined, flags: { yes?: boolean; allowDirty?: boolean; concurrency?: number; json?: boolean }) => {
     const paths = repoPaths("run");
     const config = loadConfig(paths.config);
-    checkModels(config, "run");
+    await readyModels(config, "run", (l) => console.error(l));
     const id = planId ?? listGraphs(paths)[0];
     if (!id) throw new UsageError('No plans yet. Create one with mandrill plan "<goal>".');
     const graph = loadGraph(paths, id);
@@ -544,7 +546,7 @@ program
   .action(async (about: string[]) => {
     const paths = repoPaths("describe");
     const config = loadConfig(paths.config);
-    checkModels(config, "describe");
+    await readyModels(config, "describe", (l) => console.error(l));
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
     console.log(await describe(paths, config, describeProject, { about: about.join(" ").trim() || undefined, signal: ac.signal, onEvent: (e) => console.error(e) }));
@@ -648,7 +650,39 @@ program
   .description("Install the latest version from npm.")
   .option("--check", "only say whether there is a newer version")
   .action(async (flags: { check?: boolean }) => {
+    loadConfig(workPaths(process.cwd()).config); // the proxy and certificates npm needs
+    if (offlineChosen()) throw new UsageError("Mandrill is set to work offline (network.mode in /settings), so it does not ask npm.");
     console.log(await update({ name: packageName, current: version, packageDir: path.dirname(createRequire(import.meta.url).resolve("../package.json")), checkOnly: flags.check }));
+  });
+
+program
+  .command("config")
+  .description("Every setting: list them, show one, or set one. /settings in the TUI and the desktop app do the same.")
+  .argument("[setting]", "its path, e.g. work.gates")
+  .argument("[value...]", "what to set it to; for a list, each item as an argument of its own")
+  .option("--project", "for everyone who works on this project, rather than for you in every project")
+  .option("--unset", "take back what was set")
+  .option("--json", "print as JSON")
+  .action((setting: string | undefined, value: string[], flags: { project?: boolean; unset?: boolean; json?: boolean }) => {
+    const paths = workPaths(process.cwd());
+    const views = settingViews(paths);
+    const found = views.filter((v) => !setting || v.path === setting || v.path.startsWith(`${setting}.`));
+    if (!found.length) throw new UsageError(`There is no setting ${setting}. mandrill config lists them.`);
+    if (!value.length && !flags.unset) {
+      if (flags.json) return console.log(JSON.stringify(found, null, 2));
+      const from = { usual: "", user: "  (you)", project: "  (this project)", picked: "  (picked in this project)" };
+      for (const v of found) console.log(`${v.path.padEnd(30)} ${showValue(v.value) || "–"}${from[v.from]}${found.length === 1 && v.help ? `\n${v.help}` : ""}`);
+      return;
+    }
+    if (found[0]!.path !== setting) throw new UsageError(`${setting} holds several settings; name one of them.`);
+    let said: string;
+    try {
+      const { kind } = found[0]!;
+      said = saveSetting(paths, flags.project ? "project" : "user", setting, flags.unset ? null : readTyped(kind, value.join(kind === "list" ? "\n" : " ")));
+    } catch (err) {
+      throw new UsageError((err as Error).message);
+    }
+    console.log(said || (flags.unset ? `${setting} is as usual again.` : `${setting} is set.`));
   });
 
 program
@@ -725,7 +759,10 @@ skillCommand
   });
 
 const PROJECT_OPTION = ["--project", "in this project's .mandrill/skills, for everyone who works on it, rather than for you in every project"] as const;
-const skillPlace = (flags: { project?: boolean }) => (flags.project ? repoPaths() : null);
+const skillPlace = (flags: { project?: boolean }) => {
+  loadConfig(workPaths(process.cwd()).config); // the proxy and certificates git needs
+  return flags.project ? repoPaths() : null;
+};
 const tellAdded = ({ source, skills }: ReturnType<typeof addSkills>) => {
   console.log(`${source.name}: ${skills.length} skill(s) from ${source.from}${source.commit ? ` at ${source.commit.slice(0, 7)}` : ""}`);
   for (const s of skills) console.log(`  ${s.id}`);
@@ -752,6 +789,7 @@ skillCommand
   .argument("[what]", "list, add, update or remove", "list")
   .argument("[which]", "add: owner/repo, a git address (with #branch if need be), the address of a marketplace.json, or a folder; else its name")
   .action(async (what: string, which: string | undefined) => {
+    loadConfig(workPaths(process.cwd()).config);
     if (!["list", "add", "update", "remove"].includes(what)) throw new UsageError("skill marketplace takes list, add, update or remove.");
     if (!which && (what === "add" || what === "remove")) throw new UsageError(what === "add" ? "Say where it is: owner/repo, a git address or a folder." : "Say which marketplace.");
     const show = (m: Market) => {
@@ -816,7 +854,7 @@ skillCommand
   .action(async (name: string, request: string[], flags: { conversation?: string }) => {
     const paths = repoPaths("skill", { folder: true });
     const config = loadConfig(paths.config);
-    checkModels(config, "skill");
+    await readyModels(config, "skill", (l) => console.error(l));
     if (!paths.plain) takeCheckout(paths, "mandrill skill run"); // it is about this checkout: its changes, its branch
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());

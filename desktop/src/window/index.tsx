@@ -8,6 +8,7 @@ import { Composer, Permit } from "./composer.js";
 import { ago, took } from "./format.js";
 import { AtWork, PlanView } from "./graph.js";
 import { Providers } from "./providers.js";
+import { SettingsWindow } from "./settings.js";
 import { Mascot } from "./mascot.js";
 import { Transcript } from "./talk.js";
 
@@ -67,6 +68,7 @@ function Start({ problem, claude, open, failed }: { problem: string; claude: Cla
       <p>Say what you want, in a project or on this computer. In a project Mandrill plans it and checks the work.</p>
       <button className="primary" onClick={() => open()}>Open a folder</button>
       <button onClick={() => void mandrill.openHome().then((p) => p && failed(p), (e: Error) => failed(e.message))}>Set something up, without a project</button>
+      <button className="quiet" onClick={() => void mandrill.openSettings()}>Settings</button>
       {problem && <p className="problem">{problem}</p>}
       <GetClaude claude={claude} />
       {recent.length > 0 && (
@@ -132,7 +134,8 @@ function Sidebar({ project: p, open, now, done, update, onModel, onPanel, onPlan
       )}
       <footer>
         <button onClick={onModel} title="Choose the model the agents use">{p.model}</button>
-        <button onClick={onPanel} title="Setup, settings, usage">Status</button>
+        <button onClick={onPanel} title="Setup and usage">Status</button>
+        <button onClick={() => void mandrill.openSettings()} title={mandrill.platform === "darwin" ? "⌘," : "ctrl+,"}>Settings</button>
       </footer>
     </aside>
   );
@@ -310,7 +313,9 @@ function App() {
   };
   const atWork = project.busy ? [...new Set([...project.crew, ...activeAgents({ ...project.phases, "": project.planPhase ?? "" })])] : [];
   // Other providers' models, named <provider>/<id>, do without it.
-  const waiting = claude.state !== "ready" && !project.model.includes("/");
+  // Nor does work without the internet, with a model at hand.
+  const offline = project.standIn.model !== null && (project.standIn.chosen || claude.state === "failed");
+  const waiting = claude.state !== "ready" && !project.model.includes("/") && !offline;
   const showPlan = project.graphShown && project.graph !== null && !changes;
   const mention = async (files: File[]) => {
     const found = await mandrill.dropped(files);
@@ -366,4 +371,4 @@ function App() {
 }
 
 document.documentElement.dataset.platform = mandrill.platform;
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(location.hash === "#settings" ? <SettingsWindow /> : <App />);

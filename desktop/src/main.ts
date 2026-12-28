@@ -5,16 +5,20 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, session, shell, type MenuItemConstructorOptions } from "electron";
 import updater from "electron-updater";
-import { loadConfig } from "mandrill-cli/dist/core/config.js";
+import { modelSources } from "mandrill-cli/dist/agents/models.js";
+import { loadConfig, type MandrillConfig } from "mandrill-cli/dist/core/config.js";
 import { CHECKOUT, holderOf } from "mandrill-cli/dist/core/lock.js";
-import { findRepoRoot, workPaths } from "mandrill-cli/dist/core/paths.js";
+import { offlineChosen, standIn, tryConnection } from "mandrill-cli/dist/core/network.js";
+import { workPaths, type MandrillPaths } from "mandrill-cli/dist/core/paths.js";
+import { providerViews, removeProvider, saveProvider } from "mandrill-cli/dist/core/provider-edit.js";
+import { saveSetting, settingViews, type Scope, type Value } from "mandrill-cli/dist/core/settings.js";
 import { branchExists } from "mandrill-cli/dist/graph/git.js";
 import { loadState } from "mandrill-cli/dist/graph/store.js";
 import { currentBranch } from "mandrill-cli/dist/graph/merge.js";
 import { summarize } from "mandrill-cli/dist/graph/troop.js";
 import { agentFor } from "mandrill-cli/dist/graph/crew.js";
-import { menuItems, PICKS_PLUGIN, picksModel } from "mandrill-cli/dist/tui/commands.js";
-import { asking, Conversation, helpText } from "mandrill-cli/dist/tui/conversation.js";
+import { menuItems, PICKS_PLUGIN, picksModel, type ModelChoice } from "mandrill-cli/dist/tui/commands.js";
+import { asking, Conversation, helpText, testProvider } from "mandrill-cli/dist/tui/conversation.js";
 import { doSnapshot } from "mandrill-cli/dist/tui/graph.js";
 import { TABS, type Tab } from "mandrill-cli/dist/tui/panel.js";
 import type { SessionInfo } from "mandrill-cli/dist/tui/session.js";
@@ -23,7 +27,7 @@ import { changesIn, commit, countChanges } from "./changes.js";
 import { ClaudeProgram, type ClaudePackage } from "./claude.js";
 import { shellEnv } from "./env.js";
 import { noticeFor } from "./notice.js";
-import type { Entry, PermissionAnswer, Project, Said } from "./shared.js";
+import type { Entry, PermissionAnswer, Project, Said, SettingsOf } from "./shared.js";
 import { Updates } from "./update.js";
 
 /** The main process: a window for each folder, and the conversation it shows. */
@@ -50,6 +54,8 @@ class Desk {
   private off = () => {};
   private before: Project | null = null;
   private notice: Notification | null = null;
+  /** The window of its settings, while that is open. */
+  settings: BrowserWindow | null = null;
 
   constructor(readonly window: BrowserWindow) {}
 
@@ -67,6 +73,7 @@ class Desk {
       help: HELP,
       onPanel: (tab) => this.send("panel", tab),
       onProviders: () => this.send("providers", null),
+      onSettings: () => openSettings(this),
       onQuit: () => this.window.close(),
     });
     this.talk = talk;
@@ -152,6 +159,7 @@ class Desk {
       graphShown: s.graphShown,
       permit: s.permit,
       isRepo: s.isRepo,
+      standIn: standIn(),
       session: id,
       plans: s.plans,
       sessions: this.sessions,
@@ -195,6 +203,22 @@ function update(): void {
   updates.install();
 }
 
+/** The proxy is for this app's own downloads too; and none is made while the user works offline. */
+function offlineChanged(): void {
+  const { network } = ownConfig() ?? {};
+  const rules = network?.proxy ? { proxyRules: network.proxy, proxyBypassRules: "<local>" } : { mode: "system" as const };
+  void session.defaultSession.setProxy(rules);
+  void updater.autoUpdater.netSession.setProxy(rules);
+  if (!offlineChosen()) void claude.get();
+}
+function ownConfig(): MandrillConfig | null {
+  try {
+    return loadConfig(workPaths(homedir()).config);
+  } catch {
+    return null; // told where a folder is opened
+  }
+}
+
 /** Asked for from the menu, so it answers whatever it finds. */
 async function lookForUpdate(): Promise<void> {
   const said = await updates.look();
@@ -207,7 +231,7 @@ async function lookForUpdate(): Promise<void> {
 
 // ---- Claude Code's program ----------------------------------------------------------
 
-const claude = new ClaudeProgram(path.join(app.getPath("userData"), "claude"), claudePackage, (url, init) => net.fetch(url, init), (state) => {
+const claude = new ClaudeProgram(path.join(app.getPath("userData"), "claude"), claudePackage, (url, init) => (process.env.NODE_EXTRA_CA_CERTS ? fetch : net.fetch)(url, init), (state) => {
   tellPath();
   for (const desk of desks.values()) {
     desk.send("claude", state);
@@ -293,9 +317,58 @@ async function commitChanges(desk: Desk, value: unknown): Promise<string> {
   return commit(root, text(message), changed.flatMap((f) => (f.from === undefined ? [f.path] : [f.from, f.path])));
 }
 
+/** Without a folder open, the settings are the user's own. */
+const settingsPaths = (desk: Desk): MandrillPaths => desk.talk?.o.paths ?? { ...workPaths(homedir()), plain: true };
+const settingValue = (v: unknown): Value | null => (Array.isArray(v) ? texts(v) : v === null || ["string", "boolean"].includes(typeof v) || Number.isFinite(v) ? (v as Value | null) : text(v));
+function saveOwn(scope: Scope, name: string, value: Value | null): { ok: boolean; said: string } {
+  try {
+    return { ok: true, said: saveSetting({ ...workPaths(homedir()), plain: true }, scope, name, value) };
+  } catch (err) {
+    return { ok: false, said: (err as Error).message };
+  }
+}
+
+/** What went wrong, or "". */
+function tried(act: () => void): string {
+  try {
+    act();
+    return "";
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
+
 const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
   version: () => version,
   recent: () => recent(),
+  openSettings: (d) => openSettings(d),
+  settings: (d): SettingsOf => {
+    const paths = settingsPaths(d);
+    try {
+      return { views: settingViews(paths), project: paths.plain ? null : path.basename(paths.root), problem: "" };
+    } catch (err) {
+      return { views: [], project: null, problem: (err as Error).message };
+    }
+  },
+  saveSetting: (d, v) => {
+    const { scope, path: name, value } = (v ?? {}) as Record<string, unknown>;
+    if (scope !== "user" && scope !== "project") throw new Error("no such scope");
+    const said = d.talk ? d.talk.saveSetting(scope, text(name), settingValue(value)) : saveOwn(scope, text(name), settingValue(value));
+    if (said.ok) for (const other of desks.values()) if (other !== d) other.talk?.refresh();
+    if (said.ok) offlineChanged();
+    return said;
+  },
+  tryConnection: (d) => {
+    const { model } = loadConfig(settingsPaths(d).config);
+    return d.talk ? d.talk.tryConnection() : tryConnection(model);
+  },
+  modelNames: async (d) => {
+    loadConfig(settingsPaths(d).config);
+    const slow = new Promise<ModelChoice[]>((resolve) => setTimeout(() => resolve([]), 10_000).unref());
+    const all = modelSources(settingsPaths(d).root).filter((s) => !s.missing && (s.name !== "claude" || claude.state.state === "ready"));
+    return (await Promise.all(all.map((s) => Promise.race([s.list().catch(() => []), slow])))).flat().map((m) => m.value);
+  },
+  pickFile: async (d) => (await dialog.showOpenDialog(d.settings ?? d.window, { title: "Choose a certificate", properties: ["openFile", "showHiddenFiles"], filters: [{ name: "Certificates", extensions: ["pem", "crt", "cer", "ca-bundle"] }, { name: "All files", extensions: ["*"] }] })).filePaths[0] ?? null,
   openHome: (d) => openFolder(d, homedir()),
   open: (d, v) => openFolder(d, v === undefined ? undefined : text(v)),
   submit: (d, v) => d.talk?.submit(text(v)),
@@ -320,14 +393,15 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
   },
   history: (d) => d.talk?.history ?? [],
   panel: (d, v) => d.talk?.panel(tab(v)) ?? [],
-  providers: (d) => d.talk?.providers() ?? [],
+  providers: (d) => d.talk?.providers() ?? (ownConfig(), providerViews()),
   saveProvider: (d, v) => {
     const e = (v ?? {}) as Record<string, unknown>;
     if (e.api !== "chat" && e.api !== "responses") throw new Error("no such API");
-    return d.talk?.saveProvider({ name: text(e.name), baseUrl: text(e.baseUrl), api: e.api, needsKey: e.needsKey === true, key: text(e.key) }) ?? "no folder is open";
+    const edit = { name: text(e.name), baseUrl: text(e.baseUrl), api: e.api, needsKey: e.needsKey === true, key: text(e.key) } as const;
+    return d.talk ? d.talk.saveProvider(edit) : tried(() => saveProvider(edit));
   },
-  removeProvider: (d, v) => d.talk?.removeProvider(text(v)) ?? "no folder is open",
-  testProvider: (d, v) => d.talk?.testProvider(text(v)) ?? { ok: false, said: "no folder is open" },
+  removeProvider: (d, v) => (d.talk ? d.talk.removeProvider(text(v)) : tried(() => removeProvider(text(v)))),
+  testProvider: (d, v) => (d.talk ? d.talk.testProvider(text(v)) : (ownConfig(), testProvider(text(v), modelSources(homedir())))),
   update: () => update(),
   changed: (d) => (d.talk?.state.isRepo ? countChanges(d.talk.o.paths.root) : 0),
   changes: (d, v) => {
@@ -349,7 +423,7 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
 };
 
 ipcMain.handle("mandrill", (event, name: unknown, value: unknown) => {
-  const desk = desks.get(event.sender.id);
+  const desk = desks.get(event.sender.id) ?? [...desks.values()].find((d) => d.settings?.webContents === event.sender);
   const call = typeof name === "string" && Object.hasOwn(calls, name) ? calls[name] : undefined;
   // Only the page this app loaded, never a frame in it.
   if (!desk || !call || event.senderFrame !== event.sender.mainFrame) throw new Error("not allowed");
@@ -370,6 +444,31 @@ function lastSize(): { width: number; height: number; maximized: boolean } {
   return { width: 1240, height: 820, maximized: false };
 }
 
+const webPreferences = { preload: path.join(import.meta.dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false };
+const ground = () => (nativeTheme.shouldUseDarkColors ? "#17171c" : "#f7f7f9");
+const icon = () => (process.platform === "linux" ? path.join(import.meta.dirname, "window", "icon.png") : undefined);
+/** A window shows this app's page and nothing else; a link opens in the browser. */
+function keepIn({ webContents }: BrowserWindow): void {
+  webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  webContents.on("will-navigate", (e) => e.url !== pathToFileURL(PAGE).href && e.preventDefault());
+}
+
+/** The settings of a window's folder, in a window of their own beside it. */
+function openSettings(desk: Desk): void {
+  if (desk.settings) return desk.settings.focus();
+  const window = new BrowserWindow({ width: 880, height: 700, minWidth: 560, minHeight: 400, title: "Mandrill settings", icon: icon(), backgroundColor: ground(), webPreferences });
+  desk.settings = window;
+  keepIn(window);
+  window.setMenuBarVisibility(false);
+  window.on("page-title-updated", (e) => e.preventDefault());
+  window.on("focus", () => window.webContents.send("settings", null)); // a file may have been edited meanwhile
+  window.on("closed", () => (desk.settings = null));
+  void window.loadFile(PAGE, { hash: "settings" });
+}
+
 function newWindow(folder?: string): void {
   const { maximized, ...size } = lastSize();
   const window = new BrowserWindow({
@@ -377,10 +476,10 @@ function newWindow(folder?: string): void {
     minWidth: 640,
     minHeight: 480,
     title: "Mandrill",
-    icon: process.platform === "linux" ? path.join(import.meta.dirname, "window", "icon.png") : undefined,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#17171c" : "#f7f7f9",
+    icon: icon(),
+    backgroundColor: ground(),
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
-    webPreferences: { preload: path.join(import.meta.dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    webPreferences,
   });
   if (maximized) window.maximize();
   const { webContents } = window;
@@ -388,11 +487,7 @@ function newWindow(folder?: string): void {
   const desk = new Desk(window);
   desks.set(id, desk);
 
-  webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
-  webContents.on("will-navigate", (e) => e.url !== pathToFileURL(PAGE).href && e.preventDefault());
+  keepIn(window);
   webContents.on("did-finish-load", () => {
     desk.send("claude", claude.state);
     if (updates.found) desk.send("update", updates.found);
@@ -426,13 +521,17 @@ function newWindow(folder?: string): void {
   });
   window.on("focus", () => desk.seen());
   window.on("closed", () => {
+    desk.settings?.close();
     desk.close();
     desks.delete(id);
   });
   void window.loadFile(PAGE);
 }
 
-const focused = (): Desk | undefined => desks.get(BrowserWindow.getFocusedWindow()?.webContents.id ?? -1);
+const focused = (): Desk | undefined => {
+  const window = BrowserWindow.getFocusedWindow();
+  return [...desks.values()].find((d) => window && (d.window === window || d.settings === window));
+};
 
 function menu(): Menu {
   const mac = process.platform === "darwin";
@@ -444,6 +543,8 @@ function menu(): Menu {
         { label: "New Conversation", accelerator: "CmdOrCtrl+N", click: () => { const d = focused(); if (d?.talk && !d.talk.working) d.talk.submit("/clear"); } },
         { label: "Open Folder…", accelerator: "CmdOrCtrl+Shift+O", click: () => { const d = focused(); if (d) void openFolder(d).then((problem) => problem && dialog.showErrorBox("Mandrill could not open the folder", problem)); else newWindow(); } },
         { label: "New Window", accelerator: "CmdOrCtrl+Shift+N", click: () => newWindow() },
+        { type: "separator" },
+        { label: "Settings…", accelerator: "CmdOrCtrl+,", click: () => { const d = focused(); if (d) openSettings(d); } },
         { type: "separator" },
         mac ? { role: "close" } : { role: "quit" },
       ],
@@ -473,7 +574,7 @@ else {
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, allow) => allow(false));
     Menu.setApplicationMenu(menu());
     newWindow(folderIn(process.argv, process.cwd()));
-    void claude.get();
-    updates.start();
+    offlineChanged();
+    updates.start(offlineChosen);
   });
 }
