@@ -80,7 +80,10 @@ const One = memo(function One({ entry: e, verbose }: { entry: Entry; verbose: bo
     case "answer":
       return <div className="said answer"><Prose text={e.text} /><Copy text={() => e.text} /></div>;
     case "ask":
-      return <div className="said ask"><Prose text={e.text.replace(/^(Silverback asks \(\d+\/\d+\)): /, "**$1**\n\n")} /></div>;
+      // Questions with their answers are lines, not Markdown.
+      return /^\w+ asked:\n/.test(e.text)
+        ? <div className="said ask answers">{e.text.split("\n").map((l, i) => <p key={i} data-answer={l.startsWith("  → ") || undefined}>{l.trim()}</p>)}</div>
+        : <div className="said ask"><Prose text={e.text} /></div>;
     case "tool":
       return <Tool title={e.text} tool={e.tool ?? { detail: "" }} verbose={verbose} />;
     case "step":

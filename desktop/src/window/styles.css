@@ -122,6 +122,10 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 .said h2 { font-size: 16.5px; }
 .said a { color: var(--run); }
 .said code { background: var(--raised); border-radius: 4px; padding: 1px 5px; }
+.ask.answers p { user-select: text; overflow-wrap: anywhere; }
+.ask.answers p:first-child { font-size: 13px; color: var(--dim); }
+.ask.answers p[data-answer] { font-weight: 600; margin-bottom: 6px; }
+.ask.answers p:last-child { margin-bottom: 0; }
 .said.ask code { background: var(--hover); }
 .said pre { background: var(--raised); border-radius: 10px; padding: 12px 14px; overflow-x: auto; line-height: 1.5; }
 .said pre code { background: none; padding: 0; font-size: 12.5px; }
@@ -202,11 +206,11 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 .question .own input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; padding: 0; user-select: text; cursor: text; }
 .question .own input::placeholder { color: var(--dim); }
 .question .own button { padding: 1px 12px; }
-.bar { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 8px 4px -8px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.bar meter { width: 56px; height: 8px; vertical-align: middle; }
-.bar ins, .bar del { text-decoration: none; }
-.bar ins { color: var(--pass); }
-.bar del { color: var(--fail); }
+.statusbar { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 8px 4px -8px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.statusbar meter { width: 56px; height: 8px; vertical-align: middle; }
+.statusbar ins, .statusbar del { text-decoration: none; }
+.statusbar ins { color: var(--pass); }
+.statusbar del { color: var(--fail); }
 
 /* ---- the plan ---- */
 .plan { border-left: 1px solid var(--line); background: var(--side); display: flex; flex-direction: column; min-width: 0; min-height: 0; }

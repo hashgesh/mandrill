@@ -96,7 +96,7 @@ try {
   await page.getByText("Review your answers").waitFor();
   await page.keyboard.press("Enter");
   await page.getByText("→ Berlin, Lyon, Ankara 2").waitFor();
-  await page.locator(".bar", { hasText: "⎇ main" }).filter({ hasText: "Context 12k" }).filter({ hasText: "+1 -1" }).waitFor();
+  await page.locator(".statusbar", { hasText: "⎇ main" }).filter({ hasText: "Context 12k" }).filter({ hasText: "+1 -1" }).waitFor();
   if (process.env.MANDRILL_BAR_SHOT) await page.screenshot({ path: process.env.MANDRILL_BAR_SHOT });
   await page.getByText("Raised to 9.").waitFor();
   await page.getByRole("button", { name: "Stop" }).waitFor({ state: "detached" });

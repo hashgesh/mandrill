@@ -5,7 +5,7 @@ export function StatusBar({ bar }: { bar: Project["bar"] }) {
   if (!bar) return null;
   const { branch, context, used, cost, added, removed } = bar;
   return (
-    <div className="bar" role="group" aria-label="Status bar">
+    <div className="statusbar" role="group" aria-label="Status bar">
       {branch && <span title="Branch checked out">⎇ {branch}</span>}
       {context && (
         <span title={used === null ? "Tokens the model has before it" : "How full the model's context is; /compact makes room"}>
