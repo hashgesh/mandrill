@@ -117,7 +117,7 @@ jobs:
           gh release download v0.4.0 --repo "$env:GITHUB_REPOSITORY" --pattern "*.exe" --dir old
           ./installer-test.ps1 -Old (Get-ChildItem old/*.exe).FullName
       # The .yml files tell installed apps what is new; a .blockmap lets them fetch only what changed.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mandrill-${{ matrix.os }}
           path: |
