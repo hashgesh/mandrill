@@ -15,7 +15,8 @@ export interface TalkRequest {
   prompt: string;
   guard: WriteGuard;
   model: string;
-  effort: (typeof EFFORT_LEVELS)[number];
+  /** None: the model takes no such level. */
+  effort?: (typeof EFFORT_LEVELS)[number];
   largeFileBytes?: number;
   maxRangeLines?: number;
   /** Its in-process tools: the shell, the gates, memory, skills and the crew. */

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { section } from "../agents/capuchin.js";
+import { effortNote } from "../agents/openai.js";
 import { recallTool } from "../agents/recall.js";
 import { tool } from "../agents/sdk.js";
 import { skillList, skillTool } from "../agents/skill.js";
@@ -24,7 +25,7 @@ import type { CommandRunner } from "../work/gates.js";
 import { newRunId, snapshotDirty } from "../work/run.js";
 import type { Permissions } from "../work/shell.js";
 import type { ChatEvent, Meter, TurnAsked } from "./events.js";
-import { callShown, resultShown } from "./shown.js";
+import { callingShown, callShown, resultShown } from "./shown.js";
 import { loadChat, printOf, saveChat, type ChatState } from "./store.js";
 import { crewTools, type CrewDeps } from "./tools.js";
 
@@ -197,6 +198,9 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
   const apiBefore = meter.apiMs;
   const metered = () => d.tell({ kind: "meter", meter: { ...meter } });
 
+  const effort = effortOf(config);
+  const learned = state.effort?.model === model && state.effort.asked === effort ? state.effort : null;
+  let calling = "";
   const calls = new Map<string, { name: string; input: Record<string, unknown> }>();
   const go = (from: ChatState["past"]) =>
     d.talk({
@@ -205,7 +209,7 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
       prompt: compose(from === null),
       guard,
       model,
-      effort: effortOf(config),
+      effort: learned ? (learned.got ?? undefined) : effort,
       largeFileBytes: config.work.largeFileBytes,
       maxRangeLines: config.work.maxRangeLines,
       tools,
@@ -231,8 +235,19 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
           return `Mandrill ran the project's checks on the changes, and one failed. Fix the cause, or if it failed before your change too, say so.\n\n${failed}`;
         },
         onText: (text, start) => d.tell({ kind: "text", text, ...(start ? { start } : {}) }),
+        onThought: (text) => d.tell({ kind: "thought", text }),
+        onCalling: (name, args) => {
+          const text = callingShown(name, args, root);
+          if (text !== calling) d.tell({ kind: "doing", text: (calling = text) });
+        },
+        onEffort: (asked, got) => {
+          state.effort = { model, asked, got };
+          keep();
+          d.tell({ kind: "info", text: effortNote(model, asked, got) });
+        },
         onSaid: (text) => d.tell({ kind: "said", text }),
         onCall: (c) => {
+          calling = "";
           calls.set(c.id, c);
           for (const e of callShown(c.name, c.input, root)) d.tell(e);
         },

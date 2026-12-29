@@ -41,6 +41,8 @@ export type ChatEvent =
   /** Text as it is written; "said" brings each piece once whole. */
   | { kind: "text"; text: string; /** A new reply begins; what was written of the last one goes. */ start?: boolean }
   | { kind: "said"; text: string }
+  /** Its thinking in words, as it comes, for a model that shows it; empty when it only thinks. */
+  | { kind: "thought"; text: string }
   /** What it is at right now. */
   | { kind: "doing"; text: string }
   /** A quiet line, such as a file read. */

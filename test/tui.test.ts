@@ -12,7 +12,7 @@ import { parseStep, planFacts, stepLabel } from "../src/tui/conversation.js";
 import { menuItems as realMenu, picksModel } from "../src/tui/commands.js";
 import { argHint, atToken, ghostFor, menuItems as menuFor, parseInput, settingOf, suggest, talkOf, withAnswers, type MenuContext } from "../src/tui/commands.js";
 import { duration, planTime, usd, wrapRow, type PlanRow } from "../src/tui/data.js";
-import { at as textAt, edit, EMPTY, insert, verticalMove } from "../src/tui/editor.js";
+import { at as textAt, edit, EMPTY, inputView, insert, rowsOf, verticalMove } from "../src/tui/editor.js";
 import { headerRows } from "../src/tui/banner.js";
 import { doSnapshot, FAST_DO_ID, graphLines, graphText, type Segment } from "../src/tui/graph.js";
 import { answerOf, Permit, permitHeight } from "../src/tui/permit.js";
@@ -379,6 +379,28 @@ describe("editor", () => {
     expect(verticalMove({ ...s, cursor: 2 }, true)).toBeNull();
     expect(verticalMove(EMPTY, true)).toBeNull();
   });
+
+  it("goes on in the next row at the edge, losing nothing, by words where it can and by how wide letters are", () => {
+    const rows = (text: string, width: number) => rowsOf(text, width).map((r) => r.text);
+    expect(rows("add a cart to the shop\nplease", 10)).toEqual(["add a cart ", "to the ", "shop", "please"]);
+    expect(rows("x".repeat(25), 10)).toEqual(["x".repeat(10), "x".repeat(10), "x".repeat(5)]);
+    expect(rows("価格を上げて", 6)).toEqual(["価格を", "上げて"]);
+    for (const text of ["", "a  b   c    d e", "şöyle bir 👩‍👩‍👧 şey yapalım\n\nsonra  ", " ".repeat(12)])
+      for (const width of [3, 5, 9]) for (const r of rowsOf(text, width)) expect(text.slice(r.start, r.start + r.text.length)).toBe(r.text);
+  });
+
+  it("moves ↑↓ by rows on screen, and keeps the cursor's row in sight when there is no room for all", () => {
+    const s = textAt("add a cart to the shop"); // "add a cart " "to the " "shop"
+    const up = verticalMove(s, true, 10)!;
+    expect(up.cursor).toBe(15);
+    expect(verticalMove(up, true, 10)!.cursor).toBe(4);
+    expect(verticalMove(verticalMove(up, true, 10)!, true, 10)).toBeNull();
+    expect(verticalMove({ ...s, cursor: 10 }, false, 10)!.cursor).toBe(17); // not into the row after
+    expect(verticalMove(s, false, 10)).toBeNull();
+    const long = textAt(Array.from({ length: 30 }, (_, i) => `l${i}`).join("\n"));
+    expect(inputView(long, 60, 5)).toMatchObject({ from: 25, here: 4, col: 3, last: true });
+    expect(inputView({ ...long, cursor: 0 }, 60, 5)).toMatchObject({ from: 0, here: 0, col: 0, last: false });
+  });
 });
 
 describe("sessions and history", () => {
@@ -560,6 +582,27 @@ describe("View", () => {
     expect(running).toMatch(/● Bash\(npm test\)\s+⎿ {2}Running…/);
     expect(running).toMatch(/Mandrill +working/);
     expect(view({ ...busy("Read b.ts"), verbose: true })).toContain("Mandrill Read a.ts"); // every call
+  });
+
+  it("lets the input grow with what is typed, within the screen", () => {
+    const text = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
+    const out = view({ editor: textAt(text) });
+    for (const w of text.split(" ")) expect(out).toMatch(new RegExp(`${w}\\b`));
+    expect(out.split("\n")).toHaveLength(30);
+    expect(out.split("\n").every((l) => l.length <= 100)).toBe(true);
+    const all = view({ editor: textAt("line\n".repeat(80) + "end") });
+    expect(all.split("\n")).toHaveLength(30);
+    expect(all).toContain("end");
+    expect(all).toContain("ctrl+g graph"); // the hints are still there
+  });
+
+  it("shows the latest of Mandrill's thinking, all of it with verbose on, until it speaks", () => {
+    const thought = Array.from({ length: 9 }, (_, i) => `**step ${i}**`).join("\n");
+    const busy = { busy: { label: "thinking", since: 0 }, crew: ["Mandrill"], thought };
+    expect(view(busy)).toContain("step 8");
+    expect(view(busy)).not.toContain("step 4");
+    expect(view({ ...busy, verbose: true })).toContain("step 0");
+    expect(view({ ...busy, writing: "Hello" })).not.toContain("step 8");
   });
 
   it("shows the header, the conversation and the input; the graph only when switched to", () => {
@@ -821,14 +864,19 @@ describe("a command to allow", () => {
   });
 
   it("shows the command whole, or says that some of it does not fit", () => {
-    const shown = (q: typeof question, body: number) => {
-      const height = permitHeight(q, 60, body);
-      return { height, text: renderToString(createElement(Permit, { permit: { ...permit, question: q }, width: 60, height }), { columns: 60 }) };
+    const shown = (q: typeof question, body: number, note = "") => {
+      const p = { ...permit, question: q, note, picked: note ? 2 : 0 };
+      const height = permitHeight(p, 60, body);
+      return { height, text: renderToString(createElement(Permit, { permit: p, width: 60, height }), { columns: 60 }) };
     };
     const small = shown(question, 30);
     expect(small.text).toContain("npm run lint -- --fix");
     expect(small.text).toContain("don't ask again for npm run lint *");
     expect(small.text).toContain("esc says no");
+    const noted = shown(question, 30, "use the other script, the one that does not touch the files that are generated");
+    expect(noted.height).toBe(small.height + 2);
+    expect(noted.text.replace(/\s+/g, " ")).toContain("use the other script, the one that does not touch the files that are generated");
+    expect(noted.text).toContain("esc says no");
     const long = shown({ ...question, command: Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n") }, 20);
     expect(long.height).toBe(20);
     expect(long.text).toMatch(/3\d more row\(s\) that do not fit/);

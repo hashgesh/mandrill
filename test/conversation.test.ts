@@ -76,6 +76,23 @@ describe("Conversation", () => {
     expect(later.history).toEqual(["what is this?"]);
   });
 
+  it("says what Mandrill is at: waiting for the model, its thinking, the answer", async () => {
+    const talk = talkTo(chat(`const at = (e) => (tell(e), sleep(80));
+      await at({ kind: "text", text: "", start: true }); await at({ kind: "thought", text: "The price" }); await at({ kind: "text", text: "It" }); tell({ kind: "said", text: "It is" }); await sleep(80);`));
+    const seen: string[] = [];
+    talk.subscribe(() => {
+      const { busy, thought, writing } = talk.state;
+      const now = busy && [busy.label, thought, writing].join("|");
+      if (now && now !== seen.at(-1)) seen.push(now);
+    });
+    talk.submit("x");
+    await until(talk, (s) => !s.busy);
+    const times = ["waiting for the model||", "thinking|The price|", "answering||It"].map((s) => seen.indexOf(s));
+    expect(times[0]).toBe(0);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    expect(times).not.toContain(-1);
+  });
+
   it("tells Mandrill what happened since its last turn, and whether it may change anything", async () => {
     const talk = talkTo(chat(`tell({ kind: "said", text: JSON.stringify(turn) });`));
     talk.submit("one");

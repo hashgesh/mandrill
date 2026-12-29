@@ -396,6 +396,10 @@ meter::-webkit-meter-optimum-value { background: var(--run); border-radius: 3px;
 .tool pre span[data-mark="+"] { color: var(--pass); }
 .tool pre span[data-mark="-"] { color: var(--fail); }
 .tool button { border: 0; background: none; color: var(--dim); font-size: 12px; padding: 4px 0; }
+/* The end of it stays in sight as it grows. */
+.thought { margin-top: 14px; max-height: 4.5em; line-height: 1.5; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; font-size: 13px; font-style: italic; color: var(--dim); }
+.thought[data-all] { max-height: none; }
+.thought p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .todo { list-style: none; margin: 0 0 8px; padding: 0 6px; font-size: 13px; color: var(--dim); max-height: 132px; overflow-y: auto; }
 .todo li::before { content: "☐ "; }
 .todo li[data-status="done"]::before { content: "☒ "; }

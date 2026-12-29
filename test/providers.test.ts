@@ -143,7 +143,7 @@ describe("a worker on a chat-completions provider", () => {
     expect(sink.entries[0]).not.toHaveProperty("unpriced");
 
     const [first, second] = seen;
-    expect(first).toMatchObject({ url: "/v1/chat/completions", auth: "Bearer sk-test-key", body: { model: "m", reasoning_effort: "high" } });
+    expect(first).toMatchObject({ url: "/v1/chat/completions", auth: "Bearer sk-test-key", body: { model: "m", reasoning_effort: "xhigh" } });
     expect(first!.body.messages[0].content).toMatch(/^SYS\n\n[^]*StructuredOutput/);
     expect(first!.body.messages[1]).toEqual({ role: "user", content: "TASK" });
     expect(first!.body.tools.map((t: Json) => t.function.name)).toEqual(["Read", "Glob", "Grep", "Edit", "Write", "StructuredOutput"]);
@@ -241,9 +241,15 @@ describe("a worker on a chat-completions provider", () => {
   });
 
   it("asks without the reasoning effort when the model does not take one", async () => {
-    script = [{ status: 400, json: { error: { message: '"m" does not support thinking' } } }, says(call("Glob", { pattern: "*" })), finish];
+    script = [...[1, 2].map(() => ({ status: 400, json: { error: { message: '"m" does not support thinking' } } })), says(call("Glob", { pattern: "*" })), finish];
     await work(tempRepo());
-    expect(seen.map((s) => s.body.reasoning_effort)).toEqual(["high", undefined, undefined]);
+    expect(seen.map((s) => s.body.reasoning_effort)).toEqual(["xhigh", "high", undefined, undefined]);
+  });
+
+  it("asks with the effort that was set, and with the next lower one only when that is refused", async () => {
+    script = [{ status: 400, json: { error: { message: "Unsupported value: 'max' is not supported with this model" } } }, finish];
+    await work(tempRepo(), { effort: "max" });
+    expect(seen.map((s) => s.body.reasoning_effort)).toEqual(["max", "xhigh"]);
   });
 
   it("stops when cancelled", async () => {
@@ -264,16 +270,17 @@ describe("a reviewer on a responses provider", () => {
     const dir = tempRepo();
     const reasoning = { type: "reasoning", id: "rs", encrypted_content: "enc", summary: [] };
     script = [
+      { status: 400, json: { error: { message: "Unsupported value: reasoning.effort 'max'" } } },
       { status: 400, json: { error: { message: "Unsupported value: reasoning.effort 'xhigh'" } } },
       out(reasoning, fn("Grep", { pattern: "answer\\s=", path: "app.ts", output_mode: "content" }, "a"), fn("Write", { file_path: "app.ts", content: "" }, "b")),
       out(fn("StructuredOutput", { summary: "s", findings: [finding] }, "c")),
     ];
     const r = await review(dir);
     expect(r.output.findings).toEqual([finding]);
-    expect(seen.map((s) => s.body.reasoning?.effort)).toEqual(["xhigh", "high", "high"]);
+    expect(seen.map((s) => s.body.reasoning?.effort)).toEqual(["max", "xhigh", "high", "high"]);
     expect(seen[0]).toMatchObject({ url: "/v1/responses", auth: undefined, body: { model: "r", store: false, include: ["reasoning.encrypted_content"] } });
     expect(seen[0]!.body.tools.map((t: Json) => [t.name, t.strict])).toEqual(["Read", "Glob", "Grep", "StructuredOutput"].map((name) => [name, false]));
-    expect(seen[2]!.body.input.slice(1)).toEqual([
+    expect(seen[3]!.body.input.slice(1)).toEqual([
       reasoning,
       expect.objectContaining({ call_id: "a" }),
       expect.objectContaining({ call_id: "b" }),

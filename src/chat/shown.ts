@@ -34,6 +34,20 @@ export function callShown(name: string, input: Record<string, unknown>, cwd: str
   return [{ kind: "doing", text: line }, ...(["Edit", "Write", "bash"].includes(own(name)) ? [] : [{ kind: "line", text: `Mandrill › ${line}` } as const])];
 }
 
+/** While it is still being written, which takes a while for a long one: what is coming. `args`: as much of it as is there. */
+export function callingShown(name: string, args: string, cwd: string): string {
+  const tool = own(name);
+  const file = /"file_path"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(args)?.[1];
+  const on = file ? path.relative(cwd, path.resolve(cwd, JSON.parse(file) as string)) : "a file";
+  if (tool === "Write") return `writing ${on}`;
+  if (tool === "Edit") return `writing the change to ${on}`;
+  if (tool === "bash") return "writing a command";
+  if (tool === "ask_user") return "writing a question for you";
+  if (tool === "plan" || tool === "delegate") return "writing the task for the crew";
+  if (tool === "todo") return "listing its steps";
+  return "choosing what to look at";
+}
+
 /** When it is done: what changed, or what came out. */
 export function resultShown(name: string, input: Record<string, unknown>, result: { text: string; isError: boolean }, cwd: string): ToolShown | null {
   const tool = own(name);

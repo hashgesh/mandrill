@@ -14,7 +14,7 @@ import { SettingsWindow } from "./settings.js";
 import { Mascot } from "./mascot.js";
 import { wear } from "./themes.js";
 import { StatusBar } from "./status.js";
-import { Todo, Transcript, Writing } from "./talk.js";
+import { Thought, Todo, Transcript, Writing } from "./talk.js";
 
 declare global {
   interface Window {
@@ -362,6 +362,7 @@ function App() {
               <Transcript entries={entries} verbose={project.verbose} atWork={project.busy && !project.writing.trim() && !running ? at.names.map((n) => n.name).join("\n") : ""} />
               {running && <Transcript entries={[running]} verbose={project.verbose} />}
               {project.writing.trim() && <Writing text={project.writing} />}
+              {project.busy && !running && !project.writing.trim() && project.thought.trim() && <Thought text={project.thought} verbose={project.verbose} />}
               {project.queued.map((q, i) => <div key={i} className="said user waits" title={project.steers ? "Mandrill takes this up after its next step" : "This waits until the work is done"}>{q}</div>)}
             </div>
           ) : (

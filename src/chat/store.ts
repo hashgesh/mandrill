@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { Talk } from "../agents/sdk.js";
+import type { Effort } from "../core/config.js";
 import { sessionsDir } from "../core/paths.js";
 import type { Meter } from "./events.js";
 
@@ -32,6 +33,8 @@ export interface ChatState {
   past: NonNullable<Talk["past"]> | null;
   turns: Turn[];
   meter?: Meter;
+  /** What a model turned out to take when it was asked with an effort it does not know, so that each turn need not find out. */
+  effort?: { model: string; asked: Effort; got: Effort | null };
 }
 
 const TURNS_KEPT = 20;

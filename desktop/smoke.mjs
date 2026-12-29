@@ -29,9 +29,13 @@ const replies = [];
 let release = () => {};
 const provider = http.createServer((req, res) => {
   req.resume().on("end", async () => {
-    const { text, calls, hold } = replies.shift() ?? { text: "(nothing more to say)" };
+    const { text, calls, hold, thought } = replies.shift() ?? { text: "(nothing more to say)" };
     res.writeHead(200, { "content-type": "text/event-stream" });
     const send = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
+    if (thought) {
+      send({ reasoning_content: thought });
+      await new Promise((r) => (release = r));
+    }
     if (text) send({ content: text });
     if (hold) await new Promise((r) => (release = r));
     (calls ?? []).forEach(([name, input], index) => send({ tool_calls: [{ index, id: `c${index}`, type: "function", function: { name, arguments: JSON.stringify(input) } }] }));
@@ -248,6 +252,16 @@ try {
   release();
   await reads.filter({ hasText: /Searched for \*\.ts, read price\.ts$/ }).waitFor();
   await page.locator(".answer", { hasText: "Two files." }).waitFor();
+
+  // What it thinks is seen until it speaks.
+  replies.push({ thought: "**Weighing** the two prices", text: "Take the lower one." });
+  await say("Which one?");
+  await page.locator(".thought", { hasText: "Weighing the two prices" }).waitFor();
+  await page.locator(".work", { hasText: "thinking" }).waitFor();
+  if (process.env.MANDRILL_THOUGHT_SHOT) await page.screenshot({ path: process.env.MANDRILL_THOUGHT_SHOT });
+  release();
+  await page.locator(".answer", { hasText: "Take the lower one." }).waitFor();
+  assert.equal(await page.locator(".thought").count(), 0);
 
   await page.getByRole("button", { name: "New conversation" }).click();
   await page.getByText("What should happen in shop?").waitFor();

@@ -149,6 +149,9 @@ export const helpText = (keys: string[], without: string[] = []): string =>
     ...keys,
   ].join("\n");
 
+/** What Mandrill is at until the model answers. */
+const WAITS = "waiting for the model";
+
 export interface ConversationState {
   model: string;
   /** Every tool call and command, rather than a line for each agent. */
@@ -177,6 +180,8 @@ export interface ConversationState {
   planning: Planning;
   /** What Mandrill is writing right now. */
   writing: string;
+  /** What it is thinking, as far as the model shows it; goes when it speaks or acts. */
+  thought: string;
   /** Its list of steps for the work under way. */
   todo: TodoItem[];
   /** plan: it looks and proposes, but changes nothing. */
@@ -316,6 +321,7 @@ export class Conversation {
       entries: last ? [...loadSession(this.dir, last.id), ...(o.session ? [] : [{ kind: "info", text: `Continuing the conversation from ${new Date(last.updatedAt).toLocaleString()}.` } as const])] : [],
       planning: null,
       writing: "",
+      thought: "",
       todo: [],
       mode: "build",
       queued: [],
@@ -462,7 +468,7 @@ export class Conversation {
     this.state = { ...this.state, ...change };
     if (this.told) return;
     // An answer comes in many small pieces a second: they are shown some at a time.
-    if (Object.keys(change).join() === "writing") return void (this.gathering ??= setTimeout(() => this.tell(), WRITING_MS));
+    if (Object.keys(change).every((k) => k === "writing" || k === "thought")) return void (this.gathering ??= setTimeout(() => this.tell(), WRITING_MS));
     this.told = true;
     queueMicrotask(() => this.tell());
   }
@@ -774,7 +780,7 @@ export class Conversation {
       if (this.state.writing.trim()) this.add({ kind: "answer", text: this.state.writing, own: true }); // cut short
       const done = this.state.todo.every((t) => t.status === "done");
       // Back to the conversation, where the result is.
-      this.set({ permit: null, question: null, busy: null, crew: [], working: null, writing: "", ...(done ? { todo: [] } : {}), ...(run || p.turn ? { graphShown: false } : {}), ...(p.turn ? { fastDo: null } : {}) });
+      this.set({ permit: null, question: null, busy: null, crew: [], working: null, writing: "", thought: "", ...(done ? { todo: [] } : {}), ...(run || p.turn ? { graphShown: false } : {}), ...(p.turn ? { fastDo: null } : {}) });
       const took = duration(Date.now() - started);
       if (p.turn && (signal || code === 130)) this.add({ kind: "info", text: "Stopped. What was done so far stays; say how to go on.", own: true });
       else if (code !== 0) signal || code === 130 || this.stopped ? this.info(`Stopped after ${took}.`) : this.bad(`exited with ${code} after ${took}`);
@@ -983,7 +989,7 @@ export class Conversation {
       ...(compact ? { compact } : {}),
     };
     this.set({ planning: null, todo: [] });
-    this.runProcess({ label: null, busy: compact ? "summing up the conversation" : "thinking", command: this.o.cli.command, args: this.turnArgs(), own: true, echoStdout: false, lead: ["Mandrill"], turn, ahead: this.takeAhead() });
+    this.runProcess({ label: null, busy: compact ? "summing up the conversation" : WAITS, command: this.o.cli.command, args: this.turnArgs(), own: true, echoStdout: false, lead: ["Mandrill"], turn, ahead: this.takeAhead() });
   }
   /** What Mandrill says and does in its turn. */
   private hear(e: ChatEvent, turn: TurnAsked | undefined): void {
@@ -994,10 +1000,16 @@ export class Conversation {
       case "ready":
         return void (turn && this.child?.send?.({ type: "start", turn } satisfies ToChat, () => {}));
       case "text":
-        return this.set({ writing: (e.start ? "" : this.state.writing) + e.text });
+        // Until the model answers there is nothing to tell but that.
+        if (e.start) label(WAITS);
+        else if (busy?.label !== "answering") label("answering");
+        return this.set({ writing: (e.start ? "" : this.state.writing) + e.text, thought: "" });
+      case "thought":
+        if (busy && busy.label !== "thinking") label("thinking");
+        return void (e.text && this.set({ thought: this.state.thought + e.text }));
       case "said":
-        this.set({ writing: "" });
-        label("thinking");
+        this.set({ writing: "", thought: "" });
+        label(WAITS);
         return this.add({ kind: "answer", text: e.text, own });
       case "doing":
         return void label(e.text);
@@ -1006,7 +1018,7 @@ export class Conversation {
         return this.add({ kind: "out", text: e.text, own });
       case "tool": {
         const { title, ...tool } = e.tool;
-        label("thinking");
+        label(WAITS);
         return this.add({ kind: "tool", text: title, tool, own });
       }
       case "todo":
@@ -1026,7 +1038,7 @@ export class Conversation {
       }
       case "crewDone":
         this.crewing = false;
-        return this.set({ busy: { label: "thinking", since: Date.now() }, crew: ["Mandrill"], fastDo: null, graphShown: false, working: null });
+        return this.set({ busy: { label: WAITS, since: Date.now() }, crew: ["Mandrill"], fastDo: null, graphShown: false, working: null });
       case "working":
         return this.heardOf(e.working);
       case "plan":

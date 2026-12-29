@@ -34,4 +34,7 @@
 - [x] Claude Code gibi sessionlar arası sol oka basınca geçiş ekranı
 - [x] Theme ayarlama ekranı (/theme)
 - [x] Performans çok iyi hale gelsin, insanın kullanma isteği kaçmasın
+- [x] Yazı yazılan yer sürekli ilerlemesin, Claude Code gibi alt satıra geçsin
+- [x] "Mandrill thinking" derken ne yaptığı anlaşılsın
+- [x] Effort xhigh seçiliyken modele high gitmesin
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

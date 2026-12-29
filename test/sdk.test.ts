@@ -238,6 +238,24 @@ describe("runTalk", () => {
     expect(ledger.entries).toHaveLength(1);
   });
 
+  it("passes on what Claude thinks and which call it is writing", async () => {
+    const event = (e: object) => ({ type: "stream_event", parent_tool_use_id: null, event: e });
+    messages = [
+      init,
+      event({ type: "content_block_start", content_block: { type: "thinking" } }),
+      event({ type: "content_block_delta", delta: { type: "thinking_delta", thinking: "Hm" } }),
+      event({ type: "content_block_start", content_block: { type: "tool_use", name: "Write" } }),
+      ...['{"file_', 'path":"a"}'].map((partial_json) => event({ type: "content_block_delta", delta: { type: "input_json_delta", partial_json } })),
+      reply,
+      result(),
+    ];
+    const t = { ...talk(), onThought: vi.fn(), onCalling: vi.fn() };
+    await runTalk("mandrill", "hi", { model: "m" }, t);
+    expect(lastOptions.thinking).toEqual({ type: "adaptive", display: "summarized" });
+    expect(t.onThought.mock.calls).toEqual([[""], ["Hm"]]);
+    expect(t.onCalling.mock.calls).toEqual([["Write", ""], ["Write", '{"file_'], ["Write", '{"file_path":"a"}']]);
+  });
+
   it("goes back to an earlier place once the last turn was taken back", async () => {
     messages = [init, reply, result()];
     await runTalk("mandrill", "hi", { model: "m" }, talk({ past: { session: "s0", at: "u1", cut: true } }));

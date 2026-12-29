@@ -11,14 +11,14 @@ import { atWork, stopsOf, workingOn, type Working } from "./agents.js";
 import { argHint, type Asked, atToken, ghostFor, menuItems, PICKS_PLUGIN, picksModel, type MenuItem, type ModelGroup, type PluginChoice } from "./commands.js";
 import { askingIn, Conversation, helpText, type Busy, type ConversationState, type Entry, type Planning } from "./conversation.js";
 import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
-import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
+import { at, edit, EMPTY, inputView, inputWidth, insert, verticalMove, type EditorState } from "./editor.js";
 import { Gradient, Header, headerRows, tilde, Welcome } from "./banner.js";
 import { doSnapshot, FAST_DO_ID, graphLines, SPINNER, type DoStep, type Segment } from "./graph.js";
 import { Held, type Others } from "./held.js";
 import { openThemes, Themes, themesKey, themesPaste, shownTheme, type ThemesState } from "./themes.js";
 import { allThemes, currentTheme, removeTheme, saveTheme, themesDir } from "../core/theme-store.js";
 import type { SessionInfo } from "./session.js";
-import { openSessions, Sessions, sessionsKey, sessionsPaste, type SessionsState } from "./sessions.js";
+import { openSessions, SESSION_INPUT_ROWS, Sessions, sessionsKey, sessionsPaste, type SessionsState } from "./sessions.js";
 import { condense, quietLabel, quietWorking, runningTool } from "./condense.js";
 import { layRows, panelSize, TABS, type Tab } from "./panel.js";
 import { Panel, type PanelState } from "./panelview.js";
@@ -78,6 +78,7 @@ export interface ViewProps {
   planning: Planning;
   /** What Mandrill is writing, its list of steps, what waits to be taken up, and its question. */
   writing?: string;
+  thought?: string;
   todo?: TodoItem[];
   queued?: string[];
   asked?: { asked: Asked; state: Answering } | null;
@@ -413,8 +414,8 @@ function placeholder(planning: Planning): string {
   }
 }
 
-/** The prompt, Claude Code style: a rounded box, a block cursor, lines after the first indented. */
-function InputBox({ editor, ghost, color, hintText, search, history, width }: { editor: EditorState; ghost: string; color: string; hintText: string; search: Search | null; history: string[]; width: number }) {
+/** The prompt, Claude Code style: a rounded box that grows with its text, a block cursor, rows after the first indented. */
+function InputBox({ editor, ghost, color, hintText, search, history, width, most = Infinity }: { editor: EditorState; ghost: string; color: string; hintText: string; search: Search | null; history: string[]; width: number; /** Rows it may take. */ most?: number }) {
   if (search) {
     const found = searchHistory(history, search.query)[search.back];
     return (
@@ -428,25 +429,18 @@ function InputBox({ editor, ghost, color, hintText, search, history, width }: { 
       </Box>
     );
   }
-  const { text, cursor } = editor;
+  const { text } = editor;
   const shell = text.startsWith("!");
   const hint = argHint(text);
-  const shown = shell ? text.slice(1) : text;
-  const c = shell ? Math.max(0, cursor - 1) : cursor;
-  const rows = shown.split("\n");
-  let offset = 0;
+  const { rows, from, here: at, col, last } = inputView(editor, width, most);
   return (
     <Box borderStyle="round" borderColor={shell ? SHELL_COLOR : color} paddingX={1} width={width} flexDirection="column">
-      {rows.map((row, i) => {
-        const start = offset;
-        offset += row.length + 1;
-        const here = c >= start && c <= start + row.length;
-        const col = c - start;
+      {rows.map(({ text: row }, i) => {
+        const here = i === at;
         return (
-          // A long line keeps its end, where the cursor is; the empty prompt's hint keeps its start.
-          <Text key={i} wrap={text ? "truncate-start" : "truncate-end"}>
+          <Text key={i} wrap="truncate-end">
             <Text color={shell ? SHELL_COLOR : color} bold>
-              {i === 0 ? (shell ? "! " : "❯ ") : "  "}
+              {from + i === 0 ? (shell ? "! " : "❯ ") : "  "}
             </Text>
             {here ? (
               <Text>
@@ -463,11 +457,11 @@ function InputBox({ editor, ghost, color, hintText, search, history, width }: { 
                   <Text inverse>{row[col] ?? " "}</Text>
                 )}
                 {row.slice(col + 1)}
-                {i === rows.length - 1 && hint && <Text color={MUTED}>{hint}</Text>}
+                {last && i === rows.length - 1 && hint && <Text color={MUTED}>{hint}</Text>}
                 {!text && <Text color={MUTED}>{hintText}</Text>}
               </Text>
             ) : (
-              row
+              row || " "
             )}
           </Text>
         );
@@ -586,6 +580,11 @@ function Activity({ busy, at, now, frame, width }: { busy: Busy | null; at: Retu
   );
 }
 
+/** What is seen of the thinking with verbose off. */
+const THOUGHT_ROWS = 4;
+const thoughtRows = (text: string, width: number): string[] =>
+  text.replaceAll("**", "").trim().split("\n").filter((l) => l.trim()).flatMap((l) => wrapRow(l, Math.max(20, width)));
+
 export function View(p: ViewProps) {
   // Questions wait behind a panel the user has opened, and behind a command to allow.
   const asked = p.asked && !p.permit && !p.panel && !p.providers && !p.settings && !p.themes ? p.asked : null;
@@ -594,11 +593,12 @@ export function View(p: ViewProps) {
     : menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, effort: p.effort, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins });
   const ghost = menu.length || p.search || p.editor.cursor !== p.editor.text.length ? "" : ghostFor(p.editor.text, p.history);
   const sugg = Math.min(MAX_SUGGESTIONS, menu.length) + (menu.length > MAX_SUGGESTIONS ? 1 : 0); // and how many there are
-  const inputRows = (p.search ? 1 : p.editor.text.split("\n").length) + 2;
   const top = headerRows(p.isRepo);
   const body = p.height - top;
+  const most = Math.max(3, Math.floor(body / 2) - 3);
+  const inputRows = (p.search ? 1 : inputView(p.editor, p.width, most).rows.length) + 2;
   const size = panelSize(body - 1);
-  const permitRows = p.permit ? permitHeight(p.permit.question, p.width, body - 1) : 0;
+  const permitRows = p.permit ? permitHeight(p.permit, p.width, body - 1) : 0;
   const questions = asked ? questionRows(asked.asked, asked.state, p.width, Math.max(5, body - 2)) : [];
   const status = p.status?.lines ?? [];
   const steps = p.permit || asked ? [] : todoRows(p.todo ?? []);
@@ -612,6 +612,8 @@ export function View(p: ViewProps) {
   const said = useMemo(() => transcriptLines(p.entries, p.width, p.verbose, names.split("\n")), [p.entries, p.width, p.verbose, names, themeVersion]);
   const all = [...said];
   if (live) all.push(...(said.length ? [<Text key="live-gap"> </Text>] : []), ...transcriptLines([live], p.width, p.verbose, [], p.entries.length));
+  // Its thinking, the latest of it: gone once it says or does something.
+  if (!live && p.busy && p.thought?.trim()) all.push(...(said.length ? [<Text key="thought-gap"> </Text>] : []), ...thoughtRows(p.thought, p.width - 4).slice(p.verbose ? 0 : -THOUGHT_ROWS).map((l, i) => <Text key={`thought-${i}`} color={MUTED} italic wrap="truncate-end">{`${i ? "  " : "✻ "}${l}`}</Text>));
   (p.queued ?? []).forEach((q, i) => all.push(<Text key={`queued-${i}`} color={MUTED} wrap="truncate-end">{` ❯ ${q.split("\n")[0]}`}</Text>));
   const scroll = Math.min(p.scroll, Math.max(0, all.length - rows));
   // When scrolled up, the last row says how much is below.
@@ -661,7 +663,7 @@ export function View(p: ViewProps) {
           </Box>
         ) : (
           <>
-            <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={p.busy ? (p.steers ? "type to steer it; esc stops it" : "type what comes next, it waits; esc stops this") : placeholder(p.planning)} search={p.search} history={p.history} width={p.width} />
+            <InputBox editor={p.editor} ghost={ghost} color={executing ? RUN_COLOR : ACCENT} hintText={p.busy ? (p.steers ? "type to steer it; esc stops it" : "type what comes next, it waits; esc stops this") : placeholder(p.planning)} search={p.search} history={p.history} width={p.width} most={most} />
             {sugg > 0 && <Suggestions items={menu} selected={p.menuIdx} />}
             {status.length > 0 && (
               <Box flexDirection="column" paddingX={2 + p.status!.padding} width={p.width} height={status.length} overflow="hidden">
@@ -812,7 +814,7 @@ function List({ held, paths, version }: { held: Held; paths: MandrillPaths; vers
       <Sessions
         state={s}
         rows={rows}
-        input={(editor, hint) => <InputBox editor={editor} ghost="" color={ACCENT} hintText={hint} search={null} history={[]} width={columns} />}
+        input={(editor, hint) => <InputBox editor={editor} ghost="" color={ACCENT} hintText={hint} search={null} history={[]} width={columns} most={SESSION_INPUT_ROWS} />}
         quitting={quitArmed ? `Press ctrl+c again to exit${busy ? `; ${busy} at work will stop` : ""}` : null}
         now={now}
         frame={frame}
@@ -1211,7 +1213,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       return;
     }
     if (key.upArrow || key.downArrow) {
-      const moved = verticalMove(editor, key.upArrow);
+      const moved = verticalMove(editor, key.upArrow, inputWidth(columns));
       if (moved) setEditor(moved);
       else recall(key.upArrow ? -1 : 1);
       return;
@@ -1248,6 +1250,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       editor={editor}
       planning={planning}
       writing={s.writing}
+      thought={s.thought}
       todo={s.todo}
       queued={s.queued}
       asked={asked}

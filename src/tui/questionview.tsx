@@ -2,6 +2,7 @@ import { Text } from "ink";
 import type { ReactNode } from "react";
 import type { Asked } from "./commands.js";
 import { wrapRow } from "./data.js";
+import { rowsOf as wrapTyped } from "./editor.js";
 import { answered, answersOf, NOT_ANSWERED, rowsOf, tabbed, type Answering } from "./question.js";
 import { ACCENT, MUTED, STATUS_COLOR } from "./theme.js";
 
@@ -65,14 +66,17 @@ export function questionRows(a: Asked, s: Answering, width: number, room: number
     } else if (r.kind === "type") {
       const text = s.typed[s.tab]!;
       const box = q!.multi ? `[${text.trim() ? "✔" : " "}] ` : "";
-      const key = out.length;
-      out.push(
-        <Text key={key} color={color} wrap={text ? "truncate-start" : "truncate-end"}>
-          {mark}{box}
-          <Text color={text ? undefined : MUTED}>{text || (on ? "" : own)}</Text>
-          {on && <Text inverse> </Text>}
-          {on && !text && <Text color={MUTED}>{` ${own}`}</Text>}
-        </Text>,
+      const typed = wrapTyped(text, wide - box.length).map((r) => r.text);
+      typed.forEach((l, j) =>
+        line(
+          <>
+            {j ? " ".repeat(mark.length + box.length) : mark + box}
+            <Text color={text ? undefined : MUTED}>{l || (on ? "" : own)}</Text>
+            {on && j === typed.length - 1 && <Text inverse> </Text>}
+            {on && !text && <Text color={MUTED}>{` ${own}`}</Text>}
+          </>,
+          color,
+        ),
       );
     } else line(`${mark}${r.kind === "next" ? (tabbed(a) ? "Next" : "Submit") : r.kind === "aside" ? a.aside!.label : r.kind === "send" ? "Submit answers" : "Cancel"}`, color, r.kind === "next");
     if (on) to = out.length;

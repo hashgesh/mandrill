@@ -12,7 +12,8 @@ import { modelNow, offlineProblems } from "../core/network.js";
 import { externalModel } from "../core/providers.js";
 import { AgentError } from "./errors.js";
 import type { AgentTool } from "./files.js";
-import { externalQuery, type SaidBefore } from "./openai.js";
+import type { Effort } from "../core/config.js";
+import { externalQuery, type Hears, type SaidBefore } from "./openai.js";
 
 /**
  * The one place Mandrill calls a model: Claude through the Agent SDK, other
@@ -255,7 +256,7 @@ async function queryOnce(
 }
 
 /** A conversation gone on with, as opposed to a single-use agent: its own past, and a user who may speak at any time. */
-export interface Talk {
+export interface Talk extends Hears {
   /** What to go on from: Claude Code's session, or what was said, for another provider's model. */
   past?: { session: string; /** The last thing the agent said there. */ at?: string; /** Forgets what came after `at`. */ cut?: true } | { messages: SaidBefore };
   /** Makes the past shorter instead of answering; `prompt` is not used. */
@@ -264,8 +265,7 @@ export interface Talk {
   heard: () => string[];
   /** The agent is done with its turn: what it is told next, or null when the turn is over. */
   next: () => Promise<string | null>;
-  /** Text as it is written, and each piece of it once whole. */
-  onText: (part: string, start?: boolean) => void;
+  /** Each piece of text once whole; as it is written it comes through `onText`. */
   onSaid: (text: string) => void;
   onCall: (call: { id: string; name: string; input: Record<string, unknown> }) => void;
   onResult: (result: { id: string; text: string; isError: boolean }) => void;
@@ -273,6 +273,8 @@ export interface Talk {
   onPast: (past: NonNullable<Talk["past"]>) => void;
   onCompacted: () => void;
   onUsed?: (used: Used) => void;
+  /** The model does not take the effort asked for, but this one; null = none. */
+  onEffort?: (asked: Effort, got: Effort | null) => void;
 }
 /** What a reply took, what the model can hold, and how much of a plan's allowance is used, as each becomes known. */
 export interface Used {
@@ -296,6 +298,7 @@ function sessionOptions(options: Options, past: Talk["past"], hear: () => Promis
     ...(past && "session" in past ? { resume: past.session, ...(past.cut && past.at ? { resumeSessionAt: past.at } : {}) } : {}),
     hooks: { ...options.hooks, PostToolUse: heard("PostToolUse"), PostToolUseFailure: heard("PostToolUseFailure") },
     includePartialMessages: true,
+    thinking: { type: "adaptive", display: "summarized" }, // so that it can be shown
     strictMcpConfig: true,
   };
 }
@@ -393,6 +396,7 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
 
   const { past } = talk;
   let session = "";
+  let calling = { name: "", args: "" };
   let stop = () => controller.abort();
   const onAbort = () => stop();
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -407,7 +411,7 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
         provider: ext.provider,
         model: ext.id,
         tools: inProcessTools(options),
-        talk: { before: past && "messages" in past ? past.messages : [], compact: talk.compact, hear, next: talk.next, onText: talk.onText, onMessages: (messages) => talk.onPast({ messages }) },
+        talk: { before: past && "messages" in past ? past.messages : [], compact: talk.compact, hear, next: talk.next, onText: talk.onText, onThought: talk.onThought, onCalling: talk.onCalling, onEffort: talk.onEffort, onMessages: (messages) => talk.onPast({ messages }) },
       });
     } else {
       const own = sessionOptions(options, past, hear);
@@ -428,8 +432,17 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
         if (m.subtype === "init") talk.onPast({ session, ...(past && "at" in past ? { at: past.at } : {}) });
         else if (m.subtype === "compact_boundary") talk.onCompacted();
       } else if (m.type === "stream_event") {
-        if (m.event.type === "message_start" && !m.parent_tool_use_id) talk.onText("", true);
-        if (m.event.type === "content_block_delta" && m.event.delta.type === "text_delta" && !m.parent_tool_use_id) talk.onText(m.event.delta.text);
+        const e = m.event;
+        if (m.parent_tool_use_id) continue;
+        if (e.type === "message_start") talk.onText("", true);
+        else if (e.type === "content_block_start") {
+          if (e.content_block.type === "thinking") talk.onThought?.("");
+          if (e.content_block.type === "tool_use") talk.onCalling?.((calling = { name: e.content_block.name, args: "" }).name, "");
+        } else if (e.type === "content_block_delta") {
+          if (e.delta.type === "text_delta") talk.onText(e.delta.text);
+          else if (e.delta.type === "thinking_delta") talk.onThought?.(e.delta.thinking);
+          else if (e.delta.type === "input_json_delta") talk.onCalling?.(calling.name, (calling.args += e.delta.partial_json));
+        }
       } else if (m.type === "assistant") {
         if (!ext && !m.parent_tool_use_id) talk.onPast({ session, at: m.uuid });
         const u = m.parent_tool_use_id || m.error ? null : m.message?.usage;

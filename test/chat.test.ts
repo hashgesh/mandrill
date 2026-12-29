@@ -151,6 +151,37 @@ describe("a reply as it is written", () => {
   });
 });
 
+describe("what it is at while nothing is written", () => {
+  it("tells the thinking a server shows, and what is being written", async () => {
+    const t = setup();
+    script = [{ events: [delta({ reasoning_content: "The price " }), delta({ reasoning: "is in app.ts." }), ...calls(["Write", { file_path: "src/new.ts", content: "x" }]).events!] }, says("ok")];
+    await t.turn("go");
+    expect(t.of("thought").map((e) => e.text)).toEqual(["The price ", "is in app.ts."]);
+    expect(t.of("doing").map((e) => e.text)).toEqual(["writing a file", "writing src/new.ts", "Write src/new.ts"]);
+  });
+
+  it("asks the Responses API for a summary of the thinking, and does without where there is none", async () => {
+    const t = setup({ effort: "medium" }, "resp/m");
+    const done = { type: "response.completed", response: { output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] } };
+    script = [
+      { status: 400, json: { error: { message: "Your organization must be verified to generate reasoning summaries." } } },
+      { events: [{ type: "response.output_item.added", item: { type: "reasoning" } }, { type: "response.reasoning_summary_text.delta", delta: "**Looking**" }, done] },
+    ];
+    await t.turn("go");
+    expect(seen.map((s) => s.reasoning)).toEqual([{ effort: "medium", summary: "auto" }, { effort: "medium" }]);
+    expect(t.of("thought").map((e) => e.text)).toEqual(["", "**Looking**"]);
+  });
+
+  it("says once when the model does not take the effort that was set, and asks right from then on", async () => {
+    const t = setup({ effort: "xhigh" });
+    script = [{ status: 400, json: { error: { message: "bad value" } } }, says("one"), says("two")];
+    await t.turn("a");
+    await t.turn("b");
+    expect(seen.map((s) => s.reasoning_effort)).toEqual(["xhigh", "high", "high"]);
+    expect(t.of("info").map((e) => e.text)).toEqual(["fake/m does not take xhigh effort, so it is asked with high."]);
+  });
+});
+
 describe("a turn of the conversation", () => {
   it("remembers the ones before, and tells what happened between them", async () => {
     const t = setup();
@@ -165,7 +196,7 @@ describe("a turn of the conversation", () => {
   it("hears the user after a tool call, or when it is done", async () => {
     const t = setup();
     script = [calls(["Read", { file_path: "app.ts" }]), says("ok"), says("that too")];
-    await t.turn("go", { onTell: (e) => void ((e.kind === "doing" || (e.kind === "said" && e.text === "ok")) && t.typed.push(`now ${e.kind}`)) });
+    await t.turn("go", { onTell: (e) => void (((e.kind === "doing" && e.text.startsWith("Read")) || (e.kind === "said" && e.text === "ok")) && t.typed.push(`now ${e.kind}`)) });
     expect(sent(1).at(-1)).toMatch(/^user: .*[^]*now doing/);
     expect(sent(2).at(-1)).toMatch(/^user: .*[^]*now said/);
     expect(t.of("heard").map((e) => e.count)).toEqual([1, 1]);

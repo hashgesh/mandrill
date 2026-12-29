@@ -201,6 +201,7 @@ class Desk {
       asking: askingIn({ question: s.question, planning }) ?? null,
       bar: s.bar,
       writing: s.writing,
+      thought: s.thought,
       todo: s.todo,
       queued: s.queued,
       mode: s.mode,

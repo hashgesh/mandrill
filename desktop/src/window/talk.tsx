@@ -92,6 +92,9 @@ export function pieces(text: string): string[] {
 /** What Mandrill is saying right now. */
 export const Writing = ({ text }: { text: string }) => <div className="said answer" aria-live="polite">{pieces(text).map((p, i) => <Prose key={i} text={p} />)}</div>;
 
+/** What it is thinking: with verbose off the latest of it, in the same place. */
+export const Thought = ({ text, verbose }: { text: string; verbose: boolean }) => <div className="thought" data-all={verbose || undefined}><p>{text.replaceAll("**", "").trim()}</p></div>;
+
 /** Its steps for the work under way. */
 export const Todo = ({ items }: { items: { text: string; status: "open" | "now" | "done" }[] }) => (
   <ul className="todo">{items.map((t, i) => <li key={i} data-status={t.status}>{t.text}</li>)}</ul>

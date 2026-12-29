@@ -72,9 +72,12 @@ reads, changes files in your folder and runs commands, much as Claude Code and O
   several may be picked; `esc` stops. Silverback's questions before a plan and every yes or no look the same.
 - With verbose off (`ctrl+o` switches) what an agent reads, searches and runs is one row that changes in place, as in Claude Code:
   "Reading 3 files…" with the file under it, then "Read 3 files".
+- While nothing is written yet, the line above the input says what Mandrill is at: waiting for the model, thinking, writing a file. What it thinks
+  shows in grey, for models that show it; with verbose on all of it.
 - `chat.model` in the settings is its own.
 - `/effort` sets how much all agents think: `low`, `medium`, `high`, `xhigh`, `max`, or `auto`, which is `high`, or what Mandrill chooses for an
   agent it writes for a plan. More is slower and costs more. Notes, summaries of files and `mandrill ask` always stay at `low`.
+  When a model does not take the level that is set, the next lower one is asked, and Mandrill says so.
 
 ### Status line
 

@@ -1,6 +1,6 @@
 import { Box, Text } from "ink";
 import type { ReactNode } from "react";
-import { at, edit, EMPTY, insert, type EditKey, type EditorState } from "./editor.js";
+import { at, edit, EMPTY, inputView, insert, type EditKey, type EditorState } from "./editor.js";
 import { SPINNER } from "./graph.js";
 import type { Group, SessionRow } from "./held.js";
 import { ACCENT, MUTED, RUN_COLOR, STATUS_COLOR, WARN } from "./theme.js";
@@ -135,6 +135,9 @@ function Mark({ row, frame }: { row: SessionRow; frame: number }) {
   return <Text color={row.state === "failed" ? STATUS_COLOR.failed : row.fresh ? STATUS_COLOR.passed : MUTED}>{row.fresh ? "✻" : "∙"}</Text>;
 }
 
+/** Rows its input may take. */
+export const SESSION_INPUT_ROWS = 6;
+
 /** `input` draws the prompt. */
 export function Sessions({ state: s, rows: all, input, quitting, now, frame, width, height }: { state: SessionsState; rows: SessionRow[]; input: (editor: EditorState, hint: string) => ReactNode; quitting?: string | null; now: number; frame: number; width: number; height: number }) {
   const { rows, more } = shownRows(s, all);
@@ -170,7 +173,7 @@ export function Sessions({ state: s, rows: all, input, quitting, now, frame, wid
   if (!lines.length) lines.push(<Text key="none" color={MUTED}>{all.length ? "None like that." : "No conversations yet. Type what you want, and it starts here."}</Text>);
 
   const whole = s.peek && picked ? picked.full.split("\n").flatMap((l) => l.match(new RegExp(`.{1,${Math.max(10, width - 8)}}`, "gu")) ?? [""]) : [];
-  const typed = s.editor.text.split("\n").length + 2;
+  const typed = inputView(s.editor, width, SESSION_INPUT_ROWS).rows.length + 2;
   const below = s.keys ? KEYS.length + 1 : whole.length ? Math.min(whole.length, Math.max(3, Math.floor(height / 3))) + 3 : 0;
   const room = Math.max(1, height - 3 - typed - 1 - below);
   // The heading over the first row stays in sight with it.

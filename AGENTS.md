@@ -52,6 +52,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   `themeVersion` into whatever keeps drawn rows.
 - `src/tui/held.ts` — the conversations open at once in the TUI (`←`): one is on screen, the others work on behind it, each a `Conversation` of its own; `sessions.tsx` is their list,
   keys and all. What a user sets for a session (name, pin, off the list) is in `marks.json` beside it (`session.ts`).
+- `src/tui/editor.ts` — what is typed, and its rows on screen (`rowsOf`): whatever draws typed text in the TUI, or says how high it is, takes them from there.
 - `src/tui/condense.ts` — the conversation with verbose off, for both screens: one row per agent that changes in place.
 - `src/skills/` — SKILL.md files the user added (`store.ts`), the marketplaces they come from (`market.ts`), how both are fetched (`source.ts`) and carrying one out (`run.ts`); none ship with the package. `src/agents/skill.ts` is how agents read them.
 - `src/tui/` — `conversation.ts` holds a conversation without a screen (it runs the CLI itself, never a pipeline of its own); the Ink app draws it (`graph.ts` draws plans, `theme.ts` holds the colours); `src/obs/` — JSONL ledger and `stats`; `src/core/` — config
@@ -92,6 +93,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - The screens are drawn many times a second, so what they do each time stays small: no waiting for git (`branchNow`, not `currentBranch`), files read
   again only when their `fileStamp` changed (`src/tui/data.ts`), entries laid out once (`laid` in `app.tsx`; an entry is never changed in place), and
   the desktop window gets only the parts of `Project` that changed. The TUI loads React's production build (`openTui`); what it starts must not inherit that `NODE_ENV`.
+- The effort the user set is what is sent. Only when a model refuses it is the next lower one asked (`effortsFrom` in `openai.ts`), and the user is told.
 - `files.ts` tools keep the SDK tools' names and inputs, since the policy judges by them.
 - Every model call goes through `runQuery` (`src/agents/sdk.ts`): it links cancellation,
   normalizes failures, and is the only ledger recorder. Orchestrators take injectable

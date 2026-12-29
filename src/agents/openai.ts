@@ -36,20 +36,33 @@ interface Tokens {
   cacheRead: number;
 }
 
+/** Told while a reply is on its way. */
+export interface Hears {
+  /** Text as it is written; `start`: a reply was asked for, also again after a broken connection. */
+  onText: (part: string, start?: boolean) => void;
+  /** The model's thinking in words, as far as it shows it; "" = it thinks. */
+  onThought?: (part: string) => void;
+  /** It writes a call of this tool; `args`: as much of them as is there. */
+  onCalling?: (tool: string, args: string) => void;
+}
+
+/** What to ask a model for that is to think this much, in turn: which levels it takes is known only by asking. */
+const effortsFrom = (effort: Effort): string[] => (effort === "max" ? ["max", "xhigh", "high"] : effort === "xhigh" ? ["xhigh", "high"] : [effort]);
+
 /** One conversation in one wire format. */
 interface Wire {
   path: string;
-  body(effort: string | null): Json;
+  /** `streamed`: with what asks for the model's thinking in words too, where that is asked for. */
+  body(effort: string | null, streamed?: boolean): Json;
   /** Adds the model's reply to the conversation; throws when the response holds none. */
   read(res: Json): Reply;
   answer(call: ToolCall, text: string): void;
   say(text: string): void;
   tokens(res: Json): Tokens;
-  efforts(effort: Effort): string[];
   /** Answers a refused request by asking for less; false = nothing to change. */
   relax(error: string): boolean;
   /** What asks for the reply as it is written, and what puts its events together into the whole one; null while it is not over. */
-  streams: { body: Json; gather: (onText: (t: string) => void) => { take: (event: Json) => void; whole: () => Json | null } };
+  streams: { body: Json; gather: (on: Hears) => { take: (event: Json) => void; whole: () => Json | null } };
   /** What was said, as it is sent. */
   said: Json[];
   /** Shortens the oldest tool results until `keep` characters of them are left; whether that changed anything. */
@@ -107,7 +120,6 @@ function chatWire(model: string, system: string, before: Json[], prompt: string,
       const cacheRead = n(u?.prompt_tokens_details?.cached_tokens) || n(u?.prompt_cache_hit_tokens);
       return { input: Math.max(n(u?.prompt_tokens) - cacheRead, 0), output: n(u?.completion_tokens), cacheRead };
     },
-    efforts: (e) => (e === "low" || e === "medium" ? [e] : ["high"]),
     relax(error) {
       if (!counted || !/stream_options/i.test(error)) return false;
       counted = false;
@@ -128,16 +140,18 @@ function responsesWire(model: string, system: string, before: Json[], prompt: st
   const input: Json[] = [...before, { role: "user", content: prompt }];
   // Nothing is stored at the provider, so the model's reasoning comes back encrypted, to be sent again.
   let encrypted = true;
+  /** Some models, and some accounts, get no summary of the thinking. */
+  let summed = true;
   return {
     path: "/responses",
-    body: (effort) => ({
+    body: (effort, streamed) => ({
       model,
       instructions: system,
       input,
       tools: tools.map((t) => ({ type: "function", name: t.name, description: t.description, parameters: t.schema, strict: false })),
       store: false,
       ...(encrypted ? { include: ["reasoning.encrypted_content"] } : {}),
-      ...(effort ? { reasoning: { effort } } : {}),
+      ...(effort ? { reasoning: { effort, ...(streamed && summed ? { summary: "auto" } : {}) } } : {}),
     }),
     read(res) {
       if (!Array.isArray(res.output)) throw new Error("the response holds no output");
@@ -155,19 +169,25 @@ function responsesWire(model: string, system: string, before: Json[], prompt: st
       const cacheRead = n(u?.input_tokens_details?.cached_tokens);
       return { input: Math.max(n(u?.input_tokens) - cacheRead, 0), output: n(u?.output_tokens), cacheRead };
     },
-    efforts: (e) => (e === "xhigh" || e === "max" ? ["xhigh", "high"] : [e]),
     relax(error) {
+      if (summed && /summar/i.test(error)) return !(summed = false);
       if (!encrypted || !/encrypted/i.test(error)) return false;
       encrypted = false;
       return true;
     },
     streams: {
       body: { stream: true },
-      gather: (onText) => {
+      gather: ({ onText, onThought, onCalling }) => {
+        let calling = { name: "", args: "" };
         let whole: Json | null = null;
         return {
           take: (e) => {
             if (e.type === "response.output_text.delta") onText(String(e.delta ?? ""));
+            else if (e.type === "response.reasoning_summary_text.delta") onThought?.(String(e.delta ?? ""));
+            else if (e.type === "response.reasoning_summary_text.done") onThought?.("\n\n");
+            else if (e.type === "response.output_item.added" && e.item?.type === "reasoning") onThought?.("");
+            else if (e.type === "response.output_item.added" && e.item?.type === "function_call") onCalling?.((calling = { name: String(e.item.name), args: "" }).name, "");
+            else if (e.type === "response.function_call_arguments.delta") onCalling?.(calling.name, (calling.args += String(e.delta ?? "")));
             else if (e.type === "response.completed" || e.type === "response.incomplete") whole = e.response as Json;
             else if (e.type === "response.failed") whole = { error: e.response?.error ?? { message: "the response failed" } };
             else if (e.type === "error") whole = { error: e.error ?? { message: e.message, code: e.code } };
@@ -182,7 +202,7 @@ function responsesWire(model: string, system: string, before: Json[], prompt: st
 }
 
 /** Puts a streamed chat completion together as the one it would have been unstreamed. */
-function gatherChat(onText: (t: string) => void) {
+function gatherChat({ onText, onThought, onCalling }: Hears) {
   const message: Json = { role: "assistant", content: "" };
   const calls: Json[] = [];
   let usage: Json | undefined;
@@ -194,11 +214,14 @@ function gatherChat(onText: (t: string) => void) {
       if (e.usage) usage = e.usage as Json;
       const choice = e.choices?.[0] as Json | undefined;
       if (choice?.finish_reason) over = true;
-      const { content, tool_calls, reasoning_content, reasoning_details } = (choice?.delta ?? {}) as Json;
+      const { content, tool_calls, reasoning, reasoning_content, reasoning_details } = (choice?.delta ?? {}) as Json;
       if (typeof content === "string" && content) {
         message.content += content;
         onText(content);
       }
+      // Each server has its own name for it; some send it under two.
+      const thought = [reasoning_content, reasoning].find((t) => typeof t === "string" && t);
+      if (thought) onThought?.(thought as string);
       if (typeof reasoning_content === "string") message.reasoning_content = (message.reasoning_content ?? "") + reasoning_content;
       if (Array.isArray(reasoning_details)) message.reasoning_details = [...(message.reasoning_details ?? []), ...reasoning_details];
       for (const part of (tool_calls ?? []) as Json[]) {
@@ -209,6 +232,7 @@ function gatherChat(onText: (t: string) => void) {
         for (const [k, v] of Object.entries(rest)) if (v) call[k] = v;
         if (f?.name) call.function.name = f.name;
         if (f?.arguments) call.function.arguments += f.arguments;
+        onCalling?.(call.function.name, call.function.arguments);
       }
     },
     whole: (): Json | null => {
@@ -310,15 +334,14 @@ export interface ExternalQuery {
   /** Mandrill's in-process tools (recall, run_gates), under their MCP names. */
   tools: AgentTool[];
   /** A conversation rather than a single-use agent (runTalk, sdk.ts): plain text is its answer, and there is no report. */
-  talk?: {
+  talk?: Hears & {
+    onEffort?: (asked: Effort, got: Effort | null) => void;
     before: SaidBefore;
     compact?: boolean;
     /** What the user typed since it was last asked, as it is put to the model. */
     hear: () => Promise<string | null>;
     /** What it is told once it is done, or null. */
     next: () => Promise<string | null>;
-    /** The reply as it is written; `start` when one begins, also again after a broken connection. */
-    onText: (part: string, start?: boolean) => void;
     onMessages: (said: SaidBefore) => void;
   };
 }
@@ -354,7 +377,7 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
   ].join("\n\n");
   const wire = (provider.api === "responses" ? responsesWire : chatWire)(model, system, (talk?.before ?? []) as Json[], talk?.compact ? COMPACT : prompt, tools);
   if (talk && !talk.compact) talk.onMessages(wire.said); // kept also when the user stops the first reply
-  const efforts: (string | null)[] = [...(options.effort ? wire.efforts(options.effort as Effort) : []), null];
+  const efforts: (string | null)[] = [...(options.effort ? effortsFrom(options.effort as Effort) : []), null];
 
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
   const price = provider.prices[model];
@@ -362,6 +385,17 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
   let turns = 0;
   const result = (subtype: string, more: Json = {}) =>
     ({ type: "result", subtype, is_error: subtype !== "success", total_cost_usd: costUsd, num_turns: turns, duration_ms: Date.now() - started, usage, result: "", ...more }) as unknown as SDKMessage;
+
+  let toldEffort = false;
+  /** The model was asked with less than the user set: said, not done quietly. */
+  const tookEffort = (asked: Effort, got: string | null) => {
+    if (toldEffort) return;
+    toldEffort = true;
+    if (talk) return talk.onEffort?.(asked, got as Effort | null);
+    const line = `mandrill: ${effortNote(`${provider.name}/${model}`, asked, got)}`;
+    if (!effortWarned.has(line)) process.emitWarning(line);
+    effortWarned.add(line);
+  };
 
   /** One response, asked for again when the provider was busy or the connection broke; the conversation is kept. */
   const respond = async (): Promise<Json> => {
@@ -371,17 +405,20 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
       try {
         const stream = talk && !talk.compact ? wire.streams : undefined;
         if (stream) talk!.onText("", true);
-        const res = await request(provider, "POST", wire.path, { ...wire.body(efforts[0]!), ...stream?.body }, signal, stream?.gather((t) => talk!.onText(t)));
+        const res = await request(provider, "POST", wire.path, { ...wire.body(efforts[0]!, !!stream), ...stream?.body }, signal, stream?.gather(talk!));
         // Some report a failure inside a 200.
         const inner = res.json?.error ?? res.json?.choices?.[0]?.error;
-        if (res.status === 200 && res.json && !inner) return res.json;
+        if (res.status === 200 && res.json && !inner) {
+          if (options.effort && efforts[0] !== options.effort) tookEffort(options.effort as Effort, efforts[0]!);
+          return res.json;
+        }
         const status = res.status === 200 ? Number(inner?.code) || 500 : res.status;
         failure = errorText(provider, { status, json: inner ? { error: inner } : res.json, text: res.text });
         if (status === 400 || status === 422) {
           if (wire.relax(failure)) continue;
           if (talk && TOO_LONG.test(failure) && wire.prune(KEEP_FEW)) continue;
-          // Which efforts a model takes, or whether it takes any, is known only by asking.
-          if (efforts.length > 1 && /reasoning|effort|think/i.test(failure)) {
+          // Few models take the highest levels, and not all say plainly that this is what they refuse.
+          if (efforts.length > 1 && (/^(?:xhigh|max)$/.test(efforts[0]!) || /reasoning|effort|think/i.test(failure))) {
             efforts.shift();
             continue;
           }
@@ -509,6 +546,9 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
     throw err instanceof Fatal ? new Error(`${provider.name}: ${err.message}`) : err;
   }
 }
+
+export const effortNote = (model: string, asked: string, got: string | null): string => `${model} does not take ${asked} effort, so it is asked ${got ? `with ${got}` : "without a level"}.`;
+const effortWarned = new Set<string>();
 
 /** Providers that turned this process's key down: every further call would fail the same way. */
 const refusedBy = new Set<string>();
