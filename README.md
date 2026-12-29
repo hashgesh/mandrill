@@ -59,6 +59,9 @@ reads, changes files in your folder and runs commands, much as Claude Code and O
 - `shift+tab`, or `tab` on an empty line, is plan mode: it looks and proposes, and changes nothing.
 - It reads `CLAUDE.md` (with its `@imports`) and `AGENTS.md`, and your own `~/.claude/CLAUDE.md`. `/compact` sums the conversation up when it
   has grown long, `!command` runs one of yours and lets Mandrill see its output, `/clear` starts anew, `/resume` goes back to an earlier one.
+- Several conversations at once: in the terminal, `←` on an empty prompt lists those of this folder, the ones that need you first. `enter` opens one,
+  `space` looks at it and lets you answer from there, and what you type starts a new one beside the others. `ctrl+x` stops one, `?` shows
+  all keys. They go on working behind the one you look at, and stop when you quit. Only one changes your checkout at a time; the others are pointed to a worktree.
 - It has a crew and calls on it when the work is worth it, or when you say so: a plan from Silverback, a single checked change from Capuchin,
   a review from Howler. Running a plan, merging a branch and changing Mandrill's settings always wait for your yes.
 - When something is open it asks, as Claude Code does: numbered answers with what each means, a row for an answer of your own, several

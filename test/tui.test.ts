@@ -339,9 +339,9 @@ describe("menuItems", () => {
 
   it("lists earlier sessions after /resume, leaving out the current one", () => {
     const sessions = [
-      { id: "s2", title: "add rate limiting", entries: 12, updatedAt: Date.parse("2026-11-19T11:30:00.000Z") },
-      { id: "s1", title: "fix the csv parser", entries: 4, updatedAt: Date.parse("2026-11-17T12:00:00.000Z") },
-      { id: "s0", title: "this one", entries: 1, updatedAt: Date.parse("2026-11-19T12:00:00.000Z") },
+      { id: "s2", title: "add rate limiting", entries: 12, updatedAt: Date.parse("2026-11-19T11:30:00.000Z"), last: "", failed: false },
+      { id: "s1", title: "fix the csv parser", entries: 4, updatedAt: Date.parse("2026-11-17T12:00:00.000Z"), last: "", failed: false },
+      { id: "s0", title: "this one", entries: 1, updatedAt: Date.parse("2026-11-19T12:00:00.000Z"), last: "", failed: false },
     ];
     expect(menuItems("/resume ", plans, null, { sessions, session: "s0" }).map((m) => [m.label, m.detail, m.submit])).toEqual([
       ["30m ago     12 msgs", "add rate limiting", "/resume s2"],
@@ -401,7 +401,8 @@ describe("sessions and history", () => {
     appendHistory(dir, "/plans");
     appendHistory(dir, "add tests");
     expect(loadHistory(dir)).toEqual(["/plans", "add tests"]);
-    expect(listSessions(dir).map((x) => x.id)).not.toContain("history");
+    writeFileSync(path.join(dir, "commands.jsonl"), '{"command":"ls"}\n'); // what Vervet looked at
+    expect(listSessions(dir).map((x) => x.id).sort()).toEqual(["a", "b"]);
   });
 });
 

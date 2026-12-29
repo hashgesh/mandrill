@@ -203,6 +203,10 @@ export interface ConversationOptions {
   initialPlan?: string;
   /** Continue the most recent session. */
   continueLast?: boolean;
+  /** Or this one. */
+  session?: string;
+  /** The screen holds several conversations: puts another one on it, null a new one. Without it this one turns into the other. */
+  onOpen?: (session: string | null) => void;
   /** Installed another way than from npm: no notice of a new version there, and no /update. */
   ownInstaller?: boolean;
   /** The screen has a status bar of its own; the status line, and with it the user's command, belongs to the terminal. */
@@ -255,6 +259,8 @@ const effortHere = (paths: MandrillPaths): MandrillConfig["effort"] => {
 export class Conversation {
   readonly dir: string;
   readonly startedAt = Date.now();
+  /** Tells it from the others held at once; its session can change. */
+  readonly key = newSessionId();
   readonly history: string[];
   state: ConversationState;
   private child: ChildProcess | null = null;
@@ -282,7 +288,7 @@ export class Conversation {
     this.dir = sessionsDir(o.paths.root);
     this.history = loadHistory(this.dir);
     const settings = loadSettings(this.dir);
-    const last = o.continueLast ? listSessions(this.dir)[0] : undefined;
+    const last = o.session ? listSessions(this.dir).find((s) => s.id === o.session) : o.continueLast ? listSessions(this.dir)[0] : undefined;
     this.state = {
       model: process.env[MODEL_ENV] || settings.model || o.model,
       verbose: settings.verbose ?? false,
@@ -297,7 +303,7 @@ export class Conversation {
       pinned: o.initialPlan ?? null,
       plans: [],
       session: last?.id ?? newSessionId(),
-      entries: last ? [...loadSession(this.dir, last.id), { kind: "info", text: `Continuing the conversation from ${new Date(last.updatedAt).toLocaleString()}.` }] : [],
+      entries: last ? [...loadSession(this.dir, last.id), ...(o.session ? [] : [{ kind: "info", text: `Continuing the conversation from ${new Date(last.updatedAt).toLocaleString()}.` } as const])] : [],
       planning: null,
       writing: "",
       todo: [],
@@ -317,7 +323,7 @@ export class Conversation {
     this.live = true;
     this.tick();
     this.counted();
-    this.timer = setInterval(() => this.tick(), TICK_MS);
+    this.timer = setInterval(() => (this.shown || this.child) && this.tick(), TICK_MS);
     if (!this.o.ownInstaller && !offlineChosen()) void updateNotice(this.o.packageName, this.o.version).then((latest) => this.set({ latest }));
   }
   stop(): void {
@@ -327,6 +333,16 @@ export class Conversation {
     clearTimeout(this.due);
     this.drawing?.abort();
     this.interrupt();
+  }
+
+  /** Whether it is on screen; one that is not reads and draws only what its work needs. */
+  private shown = true;
+  show(on: boolean): void {
+    if (this.shown === on) return;
+    this.shown = on;
+    if (!on || !this.live) return;
+    this.tick();
+    this.redraw();
   }
 
   // The status line: drawn again when something happened, and at most every STATUS_WAIT_MS.
@@ -355,7 +371,7 @@ export class Conversation {
     this.redraw();
   }
   private redraw(wait = STATUS_WAIT_MS): void {
-    if (!this.live) return;
+    if (!this.live || !this.shown) return;
     clearTimeout(this.due);
     this.due = setTimeout(() => void this.drawStatus(), wait);
     this.due.unref?.();
@@ -1073,6 +1089,11 @@ export class Conversation {
     if (action.kind === "panel") return this.o.onPanel(action.tab); // looked at and closed; nothing for the conversation
     if (action.kind === "providers") return this.o.onProviders();
     if (action.kind === "settings") return this.o.onSettings();
+    if (this.o.onOpen && action.kind === "resume") {
+      const found = this.sessions().find((s) => s.id.startsWith(action.target));
+      return found ? this.o.onOpen(found.id) : this.bad(`No conversation ${action.target}; type /resume and a space to see them.`);
+    }
+    if (this.o.onOpen && this.child && action.kind === "clear") return this.o.onOpen(null); // this one goes on with its work
     if (this.child && (action.kind === "clear" || action.kind === "resume" || action.kind === "undo")) return this.info("Something is still at work; esc stops it.");
     if (action.kind === "statusline") {
       if (text !== undefined) this.add({ kind: "user", text });

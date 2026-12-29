@@ -14,7 +14,9 @@ import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
 import { Gradient, Header, headerRows, Welcome } from "./banner.js";
 import { doSnapshot, FAST_DO_ID, graphLines, SPINNER, type DoStep, type Segment } from "./graph.js";
+import { Held, type Others } from "./held.js";
 import type { SessionInfo } from "./session.js";
+import { openSessions, Sessions, sessionsKey, sessionsPaste, type SessionsState } from "./sessions.js";
 import { condense, quietLabel, quietWorking, runningTool } from "./condense.js";
 import { layRows, panelSize, TABS, type Tab } from "./panel.js";
 import { Panel, type PanelState } from "./panelview.js";
@@ -101,6 +103,8 @@ export interface ViewProps {
   /** The highlighted row of the menu under the input. */
   menuIdx: number;
   isRepo: boolean;
+  /** How it stands with the other conversations. */
+  others?: Others;
   busy: Busy | null;
   /** Shown after one ctrl+c: a second one quits. */
   quitArmed: boolean;
@@ -499,13 +503,20 @@ const STAGE_HINT = {
 };
 
 /** The line under the input: where things stand and the keys that matter now. */
-function Hints(p: { planning: Planning; mode: "build" | "plan"; shell: boolean; quitArmed: boolean; notice?: string | null; graph: "shown" | "hidden" | null; verbose: boolean; width: number }) {
+/** What the list of conversations has to say, on the right of the hints. */
+function othersHint(o: Others): { text: string; color: string } {
+  if (o.waiting) return { text: `← ${o.waiting} need${o.waiting === 1 ? "s" : ""} you`, color: "yellow" };
+  if (o.done) return { text: `← ${o.done} done`, color: STATUS_COLOR.passed };
+  return { text: o.working ? `← ${o.working} working` : "← conversations", color: MUTED };
+}
+
+function Hints(p: { others?: Others; planning: Planning; mode: "build" | "plan"; shell: boolean; quitArmed: boolean; notice?: string | null; graph: "shown" | "hidden" | null; verbose: boolean; width: number }) {
   return (
     <Box justifyContent="space-between" width={p.width} paddingX={2} height={1}>
       <Box flexShrink={1} overflow="hidden">
         <Text color={MUTED} wrap="truncate-end">
           {p.quitArmed ? (
-            <Text color="yellow">Press ctrl+c again to exit</Text>
+            <Text color="yellow">Press ctrl+c again to exit{p.others && p.others.working + p.others.waiting > 0 ? "; the other conversations at work will stop" : ""}</Text>
           ) : p.notice ? (
             <Text color={STATUS_COLOR.passed}>{p.notice}</Text>
           ) : p.shell ? (
@@ -522,6 +533,11 @@ function Hints(p: { planning: Planning; mode: "build" | "plan"; shell: boolean; 
       {p.graph && (
         <Box flexShrink={0} paddingLeft={2}>
           <Text color={MUTED}>ctrl+g {p.graph === "shown" ? "conversation" : "graph"}</Text>
+        </Box>
+      )}
+      {p.others && (
+        <Box flexShrink={0} paddingLeft={2}>
+          <Text color={othersHint(p.others).color}>{othersHint(p.others).text}</Text>
         </Box>
       )}
     </Box>
@@ -646,7 +662,7 @@ export function View(p: ViewProps) {
                 {status.map((l, i) => <Text key={i} color={p.status!.own ? MUTED : undefined} wrap="truncate-end">{l || " "}</Text>)}
               </Box>
             )}
-            <Hints planning={p.planning} mode={p.mode ?? "build"} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} notice={p.notice} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={p.width} />
+            <Hints others={p.others} planning={p.planning} mode={p.mode ?? "build"} shell={p.editor.text.startsWith("!")} quitArmed={p.quitArmed} notice={p.notice} graph={graphSnap ? (graphOn ? "shown" : "hidden") : null} verbose={p.verbose} width={p.width} />
           </>
         )}
       </Box>
@@ -671,34 +687,135 @@ const HELP = helpText([
   "/run, /open, /resume, /model, /effort and /skill list what to pick from; type to narrow the list.",
   "Editing: ←→ move · alt+b/f by word · ctrl+a/e line start/end · ctrl+w/u/k delete · \\ then enter or alt+enter for a new line",
   "Keys: ↑↓ history · ctrl+g graph or conversation · ctrl+o more or less detail · ctrl+r search history · PgUp/PgDn or the wheel scroll · select with the mouse to copy · shift+tab or tab plan mode · esc interrupt · ctrl+c clear, twice to quit",
+  "← on an empty prompt lists your conversations: open one, or start another beside it. Those at work go on, until you quit.",
   "Start with mandrill -c to continue the last conversation.",
 ]);
 
-function Live({ paths, packageName, version, model: configModel, initialPlan, continueLast }: LiveProps) {
+/** What a conversation can ask of the screen while it is the one on it. */
+interface OnScreen {
+  talk: Conversation | null;
+  panel: (tab: Tab) => void;
+  providers: () => void;
+  settings: () => void;
+  draft: (text: string) => void;
+}
+
+/** The conversation on screen, or the list of them all. */
+function Live({ paths, packageName, version, model, initialPlan, continueLast }: LiveProps) {
+  const { exit } = useApp();
+  const none = () => {};
+  const onScreen = useRef<OnScreen>({ talk: null, panel: none, providers: none, settings: none, draft: none });
+  const [held] = useState(() => {
+    let first = true;
+    const all: Held = new Held((session) => {
+      const here = () => onScreen.current.talk === talk;
+      const talk: Conversation = new Conversation({
+        paths,
+        packageName,
+        version,
+        model,
+        // The CLI itself, as this process was started (node + its flags + cli.js).
+        cli: { command: process.execPath, args: [...process.execArgv, process.argv[1]!] },
+        ...(first ? { initialPlan, continueLast } : {}),
+        session,
+        help: HELP,
+        onOpen: (id) => all.open(id),
+        onPanel: (tab) => here() && onScreen.current.panel(tab),
+        onProviders: () => here() && onScreen.current.providers(),
+        onSettings: () => here() && onScreen.current.settings(),
+        onQuit: () => {
+          const wait = all.mayQuit();
+          if (wait) talk.note(wait);
+          else exit();
+        },
+        onDraft: (text) => (here() ? onScreen.current.draft(text) : all.keepDraft(talk, text)),
+      });
+      first = false;
+      return talk;
+    });
+    return all;
+  });
+  const talk = useSyncExternalStore(held.subscribe, () => (held.listed ? null : held.talk));
+  useEffect(() => {
+    held.start();
+    return () => held.stop();
+  }, [held]);
+  return talk ? <Talk key={talk.key} talk={talk} held={held} onScreen={onScreen.current} paths={paths} version={version} /> : <List held={held} paths={paths} version={version} />;
+}
+
+/** ← on an empty prompt: every conversation here. */
+function List({ held, paths, version }: { held: Held; paths: MandrillPaths; version: string }) {
+  const { exit } = useApp();
+  const { columns, rows: height } = useWindowSize();
+  const change = useSyncExternalStore(held.subscribe, () => held.version);
+  const [s, setS] = useState<SessionsState>(() => openSessions(held.talk.state.session));
+  const [now, setNow] = useState(Date.now());
+  const [quitArmed, setQuitArmed] = useState(false);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), TICK_MS);
+    return () => clearInterval(timer);
+  }, []);
+  // Read again when one of them changed, or each second: another window may have.
+  const rows = useMemo(() => held.rows(), [held, change, now]);
+  const { frame } = useAnimation({ interval: 100, isActive: rows.some((r) => r.state === "working") });
+  usePaste((text) => setS((s) => sessionsPaste(s, text)));
+  useInput((ch, key) => {
+    if (key.ctrl && ch === "c" && !s.editor.text && !s.peek && !s.keys && !s.naming) {
+      if (quitArmed) return exit();
+      setQuitArmed(true);
+      return void setTimeout(() => setQuitArmed(false), CTRL_C_WINDOW_MS);
+    }
+    const { state, wish } = sessionsKey(s, rows, ch, key);
+    setS(state);
+    switch (wish?.kind) {
+      case "open":
+        return held.open(wish.id);
+      case "back":
+        return held.back();
+      case "end":
+        return held.end(wish.id);
+      case "pin":
+        return held.mark(wish.id, { pinned: rows.find((r) => r.id === wish.id)?.pinned ? undefined : true });
+      case "name":
+        return held.mark(wish.id, { name: wish.text || undefined });
+      case "begin": {
+        if (/^\/(?:quit|exit)$/.test(wish.text.trim())) return exit();
+        const done = held.begin(wish.text);
+        return setS("problem" in done ? { ...state, problem: done.problem } : { ...state, editor: EMPTY, picked: done.id });
+      }
+      case "say": {
+        const problem = held.say(wish.id, wish.text);
+        return setS(problem ? { ...state, problem } : { ...state, editor: EMPTY });
+      }
+    }
+  });
+  const { model, isRepo, latest } = held.talk.state;
+  const busy = rows.filter((r) => r.state === "working" || r.state === "asks").length;
+  const top = headerRows(isRepo);
+  return (
+    <Box flexDirection="column" width={columns} height={height}>
+      <Header version={version} latest={latest} root={paths.root} model={model} isRepo={isRepo} width={columns} />
+      <Sessions
+        state={s}
+        rows={rows}
+        input={(editor, hint) => <InputBox editor={editor} ghost="" color={ACCENT} hintText={hint} search={null} history={[]} width={columns} />}
+        quitting={quitArmed ? `Press ctrl+c again to exit${busy ? `; ${busy} at work will stop` : ""}` : null}
+        now={now}
+        frame={frame}
+        width={columns}
+        height={height - top}
+      />
+    </Box>
+  );
+}
+
+function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; held: Held; onScreen: OnScreen; paths: MandrillPaths; version: string }) {
   const { exit } = useApp();
   const { columns, rows } = useWindowSize();
   const onPanel = useRef((_: Tab) => {});
   const onProviders = useRef(() => {});
   const onSettings = useRef(() => {});
-  const [talk] = useState(
-    () =>
-      new Conversation({
-        paths,
-        packageName,
-        version,
-        model: configModel,
-        // The CLI itself, as this process was started (node + its flags + cli.js).
-        cli: { command: process.execPath, args: [...process.execArgv, process.argv[1]!] },
-        initialPlan,
-        continueLast,
-        help: HELP,
-        onPanel: (tab) => onPanel.current(tab),
-        onProviders: () => onProviders.current(),
-        onSettings: () => onSettings.current(),
-        onQuit: () => exit(),
-        onDraft: (text) => setEditor(at(text)),
-      }),
-  );
+  const others = useSyncExternalStore(held.subscribe, () => held.others);
   const s = useSyncExternalStore(talk.subscribe, () => talk.state);
   const { model, verbose, models, busy, snap, planning } = s;
   const typedPlugins = () => (PICKS_PLUGIN.test(editor.text) ? talk.plugins() : []);
@@ -709,7 +826,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
   useEffect(() => talk.resize(columns - 4, rows), [talk, columns, rows]);
   const { frame } = useAnimation({ interval: 100, isActive: moving });
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [editor, setEditor] = useState<EditorState>(EMPTY);
+  const [editor, setEditor] = useState<EditorState>(() => at(held.draftOf(talk)));
   const [search, setSearch] = useState<Search | null>(null);
   const [scroll, setScroll] = useState(0);
   const [panel, setPanel] = useState<PanelState | null>(null);
@@ -739,13 +856,19 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
     if (mouseWorks()) process.stdout.write(MOUSE_ON);
     const off = () => process.stdout.write(MOUSE_OFF);
     process.once("exit", off); // also if the process dies, so the terminal is not left reporting the mouse
-    talk.start();
+    Object.assign(onScreen, {
+      talk,
+      panel: (tab: Tab) => onPanel.current(tab),
+      providers: () => onProviders.current(),
+      settings: () => onSettings.current(),
+      draft: (text: string) => setEditor(at(text)),
+    } satisfies OnScreen);
     return () => {
       off();
       process.off("exit", off);
-      talk.stop();
+      onScreen.talk = null;
     };
-  }, [talk]);
+  }, [talk, onScreen]);
   // The clock only shows in running times.
   useEffect(() => {
     if (!moving) return;
@@ -943,6 +1066,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       // Keys meant for the input when the question appeared must not answer it.
       if (Date.now() - permit.since < PERMIT_GUARD_MS) return;
       const no = choices(permit.question).length - 1;
+      if (key.leftArrow && !permit.note) return held.look();
       if (key.escape) return settlePermit({ ...permit, picked: no, note: "" });
       if (key.return) return settlePermit(permit);
       if (key.upArrow || key.downArrow) return setPermit({ ...permit, picked: Math.min(no, Math.max(0, permit.picked + (key.upArrow ? -1 : 1))) });
@@ -961,6 +1085,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       if (key.ctrl && ch === "c" && !talk.working) return exit();
       // As with a command: keys meant for the input must not answer.
       if (Date.now() - since < PERMIT_GUARD_MS) return;
+      if (key.leftArrow && asked.asked.questions.length === 1 && !asked.state.typed.some(Boolean)) return held.look(); // no tabs to go through
       return onAnswer(key.escape || (key.ctrl && ch === "c") ? { cancel: true } : press(asked.asked, asked.state, ch, key));
     }
     if (panel) {
@@ -1048,6 +1173,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       else recall(key.upArrow ? -1 : 1);
       return;
     }
+    if (key.leftArrow && !editor.text && !key.ctrl && !key.meta) return held.look();
     const edited = edit(editor, ch, key);
     if (edited) return setEditor(edited);
     if (key.ctrl || key.meta || !ch) return;
@@ -1097,6 +1223,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       scroll={scroll}
       menuIdx={menuIdx}
       isRepo={s.isRepo}
+      others={others}
       busy={busy}
       quitArmed={quitArmed}
       notice={notice}

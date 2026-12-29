@@ -31,4 +31,5 @@
 - [x] Effort tek yerde olsun, `/effort` komutuyla Claude Code'daki gibi ayarlansın
 - [x] Verbose kapalıyken Claude Code'daki gibi aynı yerde kalıp durumlar güncellensin
 - [x] Classifier'a rota: neleri soracağı, neye izin verip neyi reddedeceği belli olsun, yorum payı da kalsın
+- [x] Claude Code gibi sessionlar arası sol oka basınca geçiş ekranı
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)
