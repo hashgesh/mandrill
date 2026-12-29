@@ -211,6 +211,27 @@ describe("Conversation", () => {
     expect(s.entries.at(-1)).toMatchObject({ kind: "took", text: expect.stringMatching(/^[A-Z][a-z]+ for 1m ?0?[56]s$/) });
   });
 
+  it("drops its own steps when the user has it plan the work instead", async () => {
+    const talk = talkTo(chat(`
+      tell({ kind: "todo", items: [{ text: "a", status: "now" }, { text: "b", status: "open" }] });
+      await new Promise((r) => process.on("message", (m) => m.type === "say" && r()));
+      tell({ kind: "heard", count: 1 }); tell({ kind: "crew", args: ["plan", "--json", "--", "g"] }); await sleep(60_000);`));
+    talk.submit("go");
+    await until(talk, (s) => s.todo.length === 2);
+    talk.submit("plan it instead");
+    expect((await until(talk, (s) => s.busy?.label === "planning")).todo).toEqual([]);
+    talk.stop();
+  });
+
+  it("drops the steps of a turn that is over once other work begins", async () => {
+    const talk = talkTo(`if (args[0] === "plan") { console.log("{}"); process.exit(0); }` + chat(`tell({ kind: "todo", items: [{ text: "a", status: "now" }] });`));
+    talk.submit("go");
+    expect((await until(talk, (s) => !s.busy)).todo).toHaveLength(1);
+    talk.submit("/plan add a cart");
+    expect(talk.state.todo).toEqual([]);
+    await until(talk, (s) => !s.busy);
+  });
+
   it("gives back what waits, to be written anew", async () => {
     const drafts: string[] = [];
     const talk = talkTo(chat(working), { onDraft: (t) => drafts.push(t) });

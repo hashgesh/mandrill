@@ -552,9 +552,13 @@ function Hints(p: { others?: Others; planning: Planning; mode: "build" | "plan";
   );
 }
 
-/** Mandrill's steps, at most a few: from the last one done on. */
-function todoRows(todo: TodoItem[]): ReactNode[] {
+/** Mandrill's steps, at most a few: from the last one done on. Beside a plan, which has steps of its own, only the one it is at. */
+function todoRows(todo: TodoItem[], beside: boolean): ReactNode[] {
   const now = todo.findIndex((t) => t.status !== "done");
+  if (beside) {
+    const at = todo.find((t) => t.status === "now") ?? todo[now];
+    return at ? [<Text key="now" color={MUTED} wrap="truncate-end">{`  ☐ ${at.text}  (step ${todo.indexOf(at) + 1} of ${todo.length})`}</Text>] : [];
+  }
   const from = Math.max(0, Math.min((now < 0 ? todo.length : now) - 1, todo.length - TODO_ROWS));
   const rest = todo.length - from - TODO_ROWS;
   return todo.slice(from, from + TODO_ROWS).map((t, i) => (
@@ -653,11 +657,14 @@ export function View(p: ViewProps) {
   const asideHeight = aside ? asideRows(aside, p.width, size.height).room + 5 : 0;
   const questions = asked ? questionRows(asked.asked, asked.state, p.width, Math.max(5, body - 2)) : [];
   const status = p.status?.lines ?? [];
-  const steps = p.permit || asked ? [] : todoRows(p.todo ?? []);
+  // While a fast-do change is at work the graph is its steps; otherwise the plan shown.
+  const graphSnap = p.fastDo?.steps.length && p.busy ? doSnapshot(p.fastDo.task, p.fastDo.steps) : p.snap;
+  const graphOn = p.graphShown && graphSnap !== null && !(p.fastDo && p.busy && !p.fastDo.steps.length);
+  const steps = p.permit || asked ? [] : todoRows(p.todo ?? [], graphOn);
   const fixed = 1 + steps.length + (p.permit ? permitRows : p.panel || p.providers || p.settings || p.themes ? size.height : aside ? asideHeight : asked ? questions.length : inputRows + status.length + 1 + sugg); // activity, then the panel, or input box, status line and menu
   const room = Math.max(0, body - fixed);
   // Who is at work stands apart from what comes out above it, as in Claude Code; not where every row counts.
-  const gap = p.busy && room >= 6 ? 1 : 0;
+  const gap = (p.busy || steps.length) && room >= 6 ? 1 : 0;
   const rows = room - gap;
   // What is being written reads as what was said; what waits stands under it, greyed.
   const running = p.busy && p.steers && !p.writing?.trim() ? runningTool(p.busy.label, !!p.permit) : null;
@@ -676,9 +683,6 @@ export function View(p: ViewProps) {
   // When scrolled up, the last row says how much is below.
   const shown = scroll > 0 ? all.slice(all.length - scroll - rows + 1, all.length - scroll) : rows ? all.slice(-rows) : [];
   const executing = p.busy?.label === "run";
-  // While a fast-do change is at work the graph is its steps; otherwise the plan shown.
-  const graphSnap = p.fastDo?.steps.length && p.busy ? doSnapshot(p.fastDo.task, p.fastDo.steps) : p.snap;
-  const graphOn = p.graphShown && graphSnap !== null && !(p.fastDo && p.busy && !p.fastDo.steps.length);
   const last = p.snap && `Last plan: ${p.snap.graph.id} (${p.snap.state ? `${summarize(p.snap.state).passed}/${p.snap.graph.nodes.length} passed` : "not run yet"}). ctrl+g shows its graph.`;
   return (
     <Box flexDirection="column" width={p.width} height={p.height}>

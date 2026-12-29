@@ -43,4 +43,5 @@
 - [x] Status line'da speed çalışsın
 - [x] İş bitince "Baked for …" yazsın, geri dönünce recap gelsin
 - [x] "Mandrill working" yerine ne yaptığını kısaca anlatan söz
+- [x] Todo listesi plana geçince iç içe girmesin
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

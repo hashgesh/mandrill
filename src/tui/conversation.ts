@@ -1032,6 +1032,7 @@ export class Conversation {
 
   private runCli(args: string[], then?: (code: number | null, stdout: string) => void, echoStdout = true): void {
     const [name] = args as [string];
+    if (AT_WORK[name] && this.state.todo.length && !this.child) this.set({ todo: [] }); // the steps of a turn that is over
     this.runProcess({
       label: stepLabel(args),
       busy: args.includes("--questions") ? "seeing what to ask" : args.includes("--save") ? "writing the plan" : (AT_WORK[name] ?? name),
@@ -1214,6 +1215,7 @@ export class Conversation {
           busy: { label: AT_WORK[name] ?? "working", since: Date.now() },
           crew: LEAD[name] ? [LEAD[name]] : [],
           working: null,
+          ...(name === "plan" || name === "run" ? { todo: [] } : {}), // the plan takes the place of the steps it had for itself
           ...(name === "run" ? { graphShown: true } : {}),
           ...(name === "do" ? { fastDo: { task: e.args.at(-1)!, steps: [] }, graphShown: true } : {}),
         });

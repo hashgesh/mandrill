@@ -94,10 +94,11 @@ export function crewTools(d: CrewDeps) {
   );
   const todo = tool(
     "todo",
-    "Shows the user your list of steps for this work; each call gives the whole list. Keep exactly one step \"now\" while you work.",
+    "Shows the user your list of steps for this work; each call gives the whole list. Keep exactly one step \"now\" while you work, and give a new list when the work changes course. A plan takes its place: do not list the parts of a plan.",
     { items: z.array(z.object({ text: z.string(), status: z.enum(["open", "now", "done"]) })) },
     async ({ items }) => {
-      d.tell({ kind: "todo", items });
+      // Each is one row on the screen, whatever the model wrote.
+      d.tell({ kind: "todo", items: items.map((i) => ({ ...i, text: plain(i.text).replace(/\s+/g, " ").trim() })).filter((i) => i.text) });
       return said("Shown.");
     },
   );

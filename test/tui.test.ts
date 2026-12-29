@@ -579,6 +579,17 @@ describe("View", () => {
     expect(words(asTheyAre)).toEqual(asTheyAre);
   });
 
+  it("keeps Mandrill's steps apart from a plan: only the one it is at, on one row", () => {
+    const todo = [{ text: "Read it", status: "done" as const }, { text: "Plan the change", status: "now" as const }, { text: "Run it", status: "open" as const }];
+    const talk = view({ todo });
+    expect(talk).toMatch(/\n\n {2}☒ Read it\n {2}☐ Plan the change\n {2}☐ Run it\n/);
+    for (const height of [16, 22, 30]) {
+      const beside = view({ todo, graphShown: true, height, busy: { label: "planning", since: 0 } });
+      expect(beside.split("\n")).toHaveLength(height);
+      expect(beside.match(/[☐☒].*/g)).toEqual([expect.stringMatching(/^☐ Plan the change {2}\(step 2 of 3\) *$/)]);
+    }
+  });
+
   it("closes a turn with how long it took, and says where things stand", () => {
     const text = view({ recapping: true, entries: [{ kind: "answer", text: "Done." }, { kind: "took", text: "Baked for 1m 6s" }, { kind: "recap", text: "We raise the price; the tests are next. ".repeat(4) }] });
     expect(text).toMatch(/ {2}Done\.\n\n {2}✻ Baked for 1m 6s\n\n {2}※ recap: We raise[^\n]+\n {4}\S[^]*※ recap…/);

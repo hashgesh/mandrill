@@ -220,6 +220,13 @@ describe("a turn of the conversation", () => {
     expect(t.of("meter").at(-1)!.meter.apiMs).toBeGreaterThan(0);
   });
 
+  it("shows each of its steps as one row, however the model wrote it", async () => {
+    const t = setup();
+    script = [calls(["mcp__mandrill__todo", { items: [{ text: "Read it\n- a\n- b", status: "done" }, { text: "Plan\tthe \x1b[2Jchange ", status: "now" }, { text: " \n", status: "open" }] }]), says("ok")];
+    await t.turn("go");
+    expect(t.of("todo")[0]!.items).toEqual([{ text: "Read it - a - b", status: "done" }, { text: "Plan the \ufffd[2Jchange", status: "now" }]);
+  });
+
   it("hears the user after a tool call, or when it is done", async () => {
     const t = setup();
     script = [calls(["Read", { file_path: "app.ts" }]), says("ok"), says("that too")];
