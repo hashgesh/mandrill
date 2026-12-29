@@ -28,6 +28,7 @@ import type { PermissionAnswer, PermissionQuestion } from "../work/shell.js";
 import { plain } from "../work/plain.js";
 import type { Working } from "./agents.js";
 import { COMMANDS, parseInput, settingOf, type Action, talkOf, withAnswers, type Asked, type AskedQuestion, type ModelGroup, type PluginChoice } from "./commands.js";
+import { afterwards } from "./condense.js";
 import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, type PlanRow, type Snapshot } from "./data.js";
 import type { DoStep } from "./graph.js";
 import { panelRows, type PanelRow, type Tab } from "./panel.js";
@@ -160,7 +161,15 @@ const ASIDES_KEPT = 20;
 const ASIDES_TOLD = 5;
 
 /** What Mandrill is at until the model answers. */
-const WAITS = "waiting for the model";
+const WAITS = "thinking it over";
+/** Words for how long a turn took, when it was long enough to say. */
+const DONE = ["Baked", "Brewed", "Cooked", "Simmered", "Roasted"];
+const DONE_MS = 5000;
+/** A user who was away this long after a turn is told where things stand, from the third message on. */
+const RECAP_AFTER_MS = 3 * 60_000;
+const RECAP_TURNS = 3;
+const RECAP_CHARS = 400;
+const RECAP = "I was away and come back to this conversation. Tell me in one or two short sentences, 300 characters at most and as plain text: what we are working on, where it stands, and the next step if one is open. Say only that, and in the language I write in.";
 
 export interface ConversationState {
   model: string;
@@ -200,6 +209,8 @@ export interface ConversationState {
   queued: string[];
   /** What waits can be sent at once: only Mandrill itself is at work, which stops for it. */
   hurries: boolean;
+  /** A recap is being written. */
+  recapping: boolean;
   /** The side questions of this conversation (/btw), which are no part of it, and which one is shown. */
   asides: Aside[];
   aside: number | null;
@@ -255,7 +266,7 @@ const WRITING_MS = 40;
 
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
-const AT_WORK: Record<string, string> = { plan: "planning", review: "reviewing", index: "indexing", describe: "reading the project", do: "working", skill: "working", run: "run" };
+const AT_WORK: Record<string, string> = { plan: "planning", review: "reviewing", index: "indexing", describe: "reading the project", do: "making the change", skill: "carrying out the skill", run: "run" };
 /** The agent a command starts with, shown until its output names one. */
 const LEAD: Record<string, string> = { plan: "Silverback", review: "Howler", index: "Tarsier", describe: "Chimp", do: "Capuchin" };
 
@@ -342,6 +353,7 @@ export class Conversation {
       mode: "build",
       queued: [],
       hurries: false,
+      recapping: false,
       asides: [],
       aside: null,
       question: null,
@@ -370,6 +382,8 @@ export class Conversation {
     this.drawing?.abort();
     this.dropAhead();
     this.beside?.kill("SIGINT");
+    this.recapper?.kill("SIGINT");
+    clearTimeout(this.awayFor);
     this.interrupt();
   }
 
@@ -718,7 +732,7 @@ export class Conversation {
   private beside: ChildProcess | null = null;
   /** Asks beside the conversation, whatever is at work in it: a process of its own, which reads the past and leaves it alone. */
   private askAside(question: string): void {
-    const { asides, busy, thought, todo, entries } = this.state;
+    const { asides } = this.state;
     if (!question) return asides.length ? this.showAside(asides.length - 1) : this.info("/btw and a question asks something beside the work.");
     this.beside?.kill("SIGINT");
     const mine: Aside = { question, answer: "", state: "asking" };
@@ -732,33 +746,87 @@ export class Conversation {
     };
     const kept = [...asides.slice(1 - ASIDES_KEPT), mine];
     this.set({ asides: kept, aside: kept.length - 1 });
+    this.beside = this.askBeside(question, asides.filter((a) => a.answer).slice(-ASIDES_TOLD).map(({ question, answer }) => ({ question, answer })), (answer) => put({ answer }), (wrong) => {
+      if (now.state === "asking") put(wrong ? { state: "failed", answer: [now.answer, wrong].filter(Boolean).join("\n\n") } : { state: "done" });
+    });
+  }
+  /** Asks the model beside the conversation. `over` gets what went wrong, or "". */
+  private askBeside(text: string, aside: NonNullable<TurnAsked["aside"]>, written: (answer: string) => void, over: (wrong: string) => void): ChildProcess {
+    const { busy, thought, todo, entries } = this.state;
     const steps = todo.map((t) => `[${t.status}] ${t.text}`).join("\n");
     const turn: TurnAsked = {
-      text: question,
+      text,
       talk: talkOf(entries, { chars: 30_000, each: 6000 }),
       since: "",
       ...(busy ? { situation: [`You are at work: ${busy.label}.`, thought && `Your thinking so far: ${thought}`, steps && `Your steps:\n${steps}`].filter(Boolean).join("\n") } : {}),
-      aside: asides.filter((a) => a.answer).slice(-ASIDES_TOLD).map(({ question, answer }) => ({ question, answer })),
+      aside,
     };
-    const proc = (this.beside = this.spawn({ command: this.o.cli.command, args: this.turnArgs(), own: true }));
+    const proc = this.spawn({ command: this.o.cli.command, args: this.turnArgs(), own: true });
     let whole = "";
+    let answer = "";
     let failed = "";
+    let ended = false;
     proc.stdout!.resume();
     proc.stderr!.setEncoding("utf8").on("data", (c: string) => (failed = (failed + c).slice(-2000)));
     proc.on("message", (m: ChatMessage) => {
       if (m?.type !== "chat") return;
       const e = m.event;
       if (e.kind === "ready") proc.send({ type: "start", turn } satisfies ToChat, () => {});
-      else if (e.kind === "text") put({ answer: (e.start ? whole : now.answer) + e.text });
-      else if (e.kind === "said") put({ answer: `${(whole += `${whole && "\n\n"}${e.text}`)}` });
+      else if (e.kind === "text") written((answer = (e.start ? whole : answer) + e.text));
+      else if (e.kind === "said") written((answer = whole += `${whole && "\n\n"}${e.text}`));
     });
-    const over = (wrong: string) => {
+    const end = (wrong: string) => {
+      if (ended) return;
+      ended = true;
       if (this.beside === proc) this.beside = null;
-      if (now.state === "asking") put(wrong ? { state: "failed", answer: [now.answer, wrong].filter(Boolean).join("\n\n") } : { state: "done" });
+      if (this.recapper === proc) this.recapper = null;
+      over(wrong);
       this.counted();
     };
-    proc.on("error", (err) => over(err.message));
-    proc.on("close", (code, signal) => over(signal || code === 130 ? "(stopped)" : code || !now.answer ? failed.trim().split("\n").at(-1) || "It gave no answer." : ""));
+    proc.on("error", (err) => end(err.message));
+    proc.on("close", (code, signal) => end(signal || code === 130 ? "(stopped)" : code || !answer.trim() ? failed.trim().split("\n").at(-1) || "It gave no answer." : ""));
+    return proc;
+  }
+
+  private recapper: ChildProcess | null = null;
+  private awayFor: NodeJS.Timeout | undefined;
+  private isAway = false;
+  /** When Mandrill's last turn ended; null: none has here, or something was asked since. */
+  private restsSince: number | null = null;
+  /** The user looks elsewhere, or is back. Where the screen knows neither, there is only /recap. */
+  away(on: boolean): void {
+    this.isAway = on;
+    this.waitAway();
+  }
+  private waitAway(): void {
+    clearTimeout(this.awayFor);
+    if (!this.isAway || this.restsSince === null) return;
+    this.awayFor = setTimeout(() => {
+      const { entries, question, busy } = this.state;
+      const at = entries.findLastIndex((e) => e.kind === "recap");
+      if (busy || question || at > entries.findLastIndex((e) => e.kind === "user") || entries.filter((e) => e.kind === "user" && !e.shell).length < RECAP_TURNS) return;
+      try {
+        if (!loadConfig(this.o.paths.config).chat.recap) return;
+      } catch {
+        return;
+      }
+      this.recap(true);
+    }, Math.max(0, this.restsSince + RECAP_AFTER_MS - Date.now()));
+    this.awayFor.unref?.();
+  }
+  /** Says where the conversation stands. `quiet`: nobody asked for it, so a failure is not told. */
+  private recap(quiet = false): void {
+    if (this.recapper) return;
+    if (!this.state.entries.some((e) => e.kind === "answer")) return quiet ? undefined : this.info("Nothing to sum up yet.");
+    let said = "";
+    this.set({ recapping: true });
+    const proc = (this.recapper = this.askBeside(RECAP, [], (answer) => (said = answer), (wrong) => {
+      this.set({ recapping: false });
+      if (wrong) return quiet || wrong === "(stopped)" ? undefined : this.bad(`No recap: ${wrong}`);
+      const text = said.replace(/\s+/g, " ").trim();
+      this.add({ kind: "recap", text: text.length > RECAP_CHARS ? `${text.slice(0, RECAP_CHARS - 1)}…` : text });
+    }));
+    proc.unref();
   }
 
   setMode(mode: "build" | "plan"): void {
@@ -836,6 +904,10 @@ export class Conversation {
     const echo = p.echoStdout ?? true;
     const run = p.busy === "run";
     const started = Date.now();
+    this.restsSince = null;
+    clearTimeout(this.awayFor);
+    this.recapper?.kill("SIGINT"); // the user is back already
+    this.pondering = WAITS;
     if (p.label) this.add({ kind: "step", text: p.label, ...(p.shown ? { command: p.shown } : {}) });
     this.set({ busy: { label: p.busy, since: started }, crew: p.lead ?? [], working: null, steers: !!p.turn, hurries: !!p.turn && !p.turn.compact, ...(run ? { graphShown: true } : {}) }); // a plan at work shows its graph
     const proc = (p.ahead?.proc ?? this.spawn(p)) as ChildProcessWithoutNullStreams;
@@ -883,9 +955,14 @@ export class Conversation {
       if (p.turn && !next && (signal || code === 130)) this.add({ kind: "info", text: "Stopped. What was done so far stays; say how to go on.", own: true });
       else if (code !== 0 && !next) signal || code === 130 || this.stopped ? this.info(`Stopped after ${took}.`) : this.bad(`exited with ${code} after ${took}`);
       else if (code === 0 && p.label) this.add({ kind: "ok", text: `done in ${took}` });
+      else if (code === 0 && p.turn && !p.turn.compact && Date.now() - started >= DONE_MS) this.add({ kind: "took", text: `${DONE[this.state.entries.length % DONE.length]} for ${took}`, own: true });
       this.counted();
       p.then?.(code, stdout);
       this.nextQueued();
+      if (!this.child && p.turn) {
+        this.restsSince = Date.now();
+        this.waitAway();
+      }
     });
     proc.on("error", (err) => this.bad(err.message));
   }
@@ -1090,6 +1167,9 @@ export class Conversation {
     this.runProcess({ label: null, busy: compact ? "summing up the conversation" : WAITS, command: this.o.cli.command, args: this.turnArgs(), own: true, echoStdout: false, lead: ["Mandrill"], turn, ahead: this.takeAhead() });
   }
   /** What Mandrill says and does in its turn. */
+  /** What the model is likely at until it says or does something: what it did last tells. */
+  private pondering = WAITS;
+  private did = "";
   private hear(e: ChatEvent, turn: TurnAsked | undefined): void {
     const { busy } = this.state;
     const own = true;
@@ -1099,7 +1179,7 @@ export class Conversation {
         return void (turn && this.child?.send?.({ type: "start", turn } satisfies ToChat, () => {}));
       case "text":
         // Until the model answers there is nothing to tell but that.
-        if (e.start) label(WAITS);
+        if (e.start) label(this.pondering);
         else if (busy?.label !== "answering") label("answering");
         return this.set({ writing: (e.start ? "" : this.state.writing) + e.text, thought: "" });
       case "thought":
@@ -1107,16 +1187,19 @@ export class Conversation {
         return void (e.text && this.set({ thought: this.state.thought + e.text }));
       case "said":
         this.set({ writing: "", thought: "" });
-        label(WAITS);
+        label(this.pondering);
         return this.add({ kind: "answer", text: e.text, own });
       case "doing":
+        this.did = e.text;
+        this.pondering = afterwards(e.text) ?? this.pondering;
         return void label(e.text);
       case "line":
         this.step(e.text);
         return this.add({ kind: "out", text: e.text, own });
       case "tool": {
         const { title, ...tool } = e.tool;
-        label(WAITS);
+        this.pondering = afterwards(this.did, tool.bad) ?? this.pondering;
+        label(this.pondering);
         return this.add({ kind: "tool", text: title, tool, own });
       }
       case "todo":
@@ -1137,7 +1220,7 @@ export class Conversation {
       }
       case "crewDone":
         this.crewing = false;
-        return this.set({ hurries: !this.hurried, busy: { label: WAITS, since: Date.now() }, crew: ["Mandrill"], fastDo: null, graphShown: false, working: null });
+        return this.set({ hurries: !this.hurried, busy: { label: (this.pondering = "going over what the crew did"), since: Date.now() }, crew: ["Mandrill"], fastDo: null, graphShown: false, working: null });
       case "working":
         return this.heardOf(e.working);
       case "plan":
@@ -1261,6 +1344,7 @@ export class Conversation {
 
   /** `text`: as it was typed; without it the command comes from Mandrill, and the user's words are in the conversation already. */
   private perform(action: Action, text?: string): void {
+    if (action.kind === "recap") return this.recap();
     if (action.kind === "btw") return this.askAside(action.question); // no part of the conversation
     if (action.kind === "panel") return this.o.onPanel(action.tab); // looked at and closed; nothing for the conversation
     if (action.kind === "providers") return this.o.onProviders();
@@ -1288,6 +1372,7 @@ export class Conversation {
     }
     if (action.kind === "undo") return this.undo();
     if (action.kind === "mode") return this.setMode(action.to ?? (this.state.mode === "plan" ? "build" : "plan"));
+    if (action.kind === "clear" || action.kind === "resume") this.recapper?.kill("SIGINT");
     if (action.kind === "clear") return this.set({ session: newSessionId(), asides: [], aside: null, entries: [], planning: null, todo: [] }), this.counted(); // the old one stays on disk for /resume
     if (action.kind === "resume") {
       // Typed in the conversation being left, so it is not part of either.

@@ -89,6 +89,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "statusline", args: "[ccstatusline|claude|<command>|…]", description: "the line under the input: Mandrill's own, or what a command prints, as in Claude Code" },
   { name: "theme", args: "[theme|add <file>]", description: "the colours: pick a theme, or make your own" },
   { name: "btw", args: "[question]", description: "ask something beside the work: it goes on, and the conversation does not grow; alone, shows the last answer" },
+  { name: "recap", description: "where this conversation stands, in a line or two" },
   { name: "undo", description: "take back your last message: the files Mandrill edited for it, and the conversation since" },
   { name: "compact", description: "sum up the conversation so far, to make room" },
   { name: "mode", args: "[plan|build]", description: "plan: look and propose, change nothing; build: do the work (shift+tab)" },
@@ -118,6 +119,7 @@ export type Action =
   | { kind: "providers" }
   /** null: say what it is. */
   | { kind: "statusline"; command: string | null }
+  | { kind: "recap" }
   | { kind: "btw"; question: string }
   | { kind: "mode"; to: "build" | "plan" | null }
   | { kind: "follow" | "plans" | "clear" | "help" | "quit" | "undo" | "compact" }
@@ -446,6 +448,8 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
     }
     case "btw":
       return { kind: "btw", question: line.slice(name.length + 1).trim() };
+    case "recap":
+      return { kind: "recap" };
     case "settings":
       return { kind: "settings" };
     case "providers":
@@ -524,7 +528,7 @@ export function talkOf(entries: SessionEntry[], { chars = TALK_CHARS, each = ENT
   const lines: string[] = [];
   let room = chars;
   for (const e of [...entries].reverse()) {
-    if (e.kind === "ok" || e.kind === "step" || e.kind === "tool") continue; // what was run shows in what it said
+    if (e.kind === "ok" || e.kind === "took" || e.kind === "recap" || e.kind === "step" || e.kind === "tool") continue; // what was run shows in what it said
     const text = e.text.split("\n").filter((l) => !/ › /.test(l)).join("\n").trim();
     if (!text) continue;
     const line = `${e.kind === "user" ? (e.shell ? "User ran" : "User") : e.kind === "out" ? "Output" : "Mandrill"}: ${text.length > each ? `${text.slice(0, each)}…` : text}`;

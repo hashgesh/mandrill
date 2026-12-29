@@ -17,7 +17,7 @@ const JOB: Record<AgentName, string> = {
   orangutan: "reviewing the plan",
   baboon: "reviewing the plan",
   gibbon: "exploring",
-  capuchin: "working",
+  capuchin: "making the change",
   macaque: "repairing",
   vervet: "checking a command",
   team: "leading the team",

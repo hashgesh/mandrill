@@ -123,6 +123,8 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   It must do nothing but wait: no model call, no lock, no write. What the screens start beside their work is `unref`ed, so that quitting never waits for it.
 - A side question (`/btw`, `TurnAsked.aside`) is a process of its own beside the turn: it reads the conversation's past, may use no tool (a hook refuses all),
   and writes nothing into the past, the session or the files. What waits in `queued` is sent at once with `sendNow`, which interrupts the turn, but never the crew.
+- A recap (`Conversation.recap`) is asked the same way. By itself it is only asked after a turn of this process, while the user is `away`, and once
+  until they say something: it costs a call. What the activity line says with verbose off comes from `quietLabel` and `afterwards` (`src/tui/condense.ts`).
 - `keepCall` (`src/chat/store.ts`) writes what each reply took as Claude Code's transcripts do, tokens and times only: status line commands measure speed there.
 - `runTalk` (`src/agents/sdk.ts`) is the one call that is a conversation rather than single-use; what the user types meanwhile goes in after a tool call.
 - Bonobo (`mandrill ask`) only picks among the intents it is offered; it starts nothing.

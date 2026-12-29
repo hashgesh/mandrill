@@ -16,7 +16,7 @@ import { at as textAt, edit, EMPTY, inputView, insert, rowsOf, verticalMove } fr
 import { headerRows } from "../src/tui/banner.js";
 import { doSnapshot, FAST_DO_ID, graphLines, graphText, type Segment } from "../src/tui/graph.js";
 import { answerOf, Permit, permitHeight } from "../src/tui/permit.js";
-import { condense } from "../src/tui/condense.js";
+import { condense, quietLabel } from "../src/tui/condense.js";
 import { CARD, gradient, LINE } from "../src/tui/theme.js";
 import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loadSettings, saveSettings, sessionsDir } from "../src/tui/session.js";
 
@@ -571,6 +571,19 @@ describe("View", () => {
   });
   const draw = (p: ViewProps) => renderToString(createElement(View, p), { columns: p.width });
   const view = (over: Partial<ViewProps>) => draw(props(over));
+  it("says in a few words what is being done, with the file or command left to the conversation", () => {
+    const words = (all: string[]) => all.map(quietLabel);
+    expect(words(["Read src/a.ts", "reading test/a.test.ts", "Read README.md", "Grep price", "looking for **/*.ts", "recall cart"])).toEqual(["reading the code", "reading the tests", "reading the docs", "searching the code", "searching the code", "remembering"]);
+    expect(words(["Edit src/a.ts", "writing a.spec.ts", "Bash npm run typecheck", "running npm ci", "Bash git diff", "Bash ./x"])).toEqual(["changing the code", "writing tests", "checking the code", "installing packages", "looking at git", "running a command"]);
+    const asTheyAre = ["running the checks", "writing a command", "writing the change to a.ts", "reading a skill", "thinking it over", "reviewing the change"];
+    expect(words(asTheyAre)).toEqual(asTheyAre);
+  });
+
+  it("closes a turn with how long it took, and says where things stand", () => {
+    const text = view({ recapping: true, entries: [{ kind: "answer", text: "Done." }, { kind: "took", text: "Baked for 1m 6s" }, { kind: "recap", text: "We raise the price; the tests are next. ".repeat(4) }] });
+    expect(text).toMatch(/ {2}Done\.\n\n {2}✻ Baked for 1m 6s\n\n {2}※ recap: We raise[^\n]+\n {4}\S[^]*※ recap…/);
+  });
+
   it("says how what waits is sent at once, and shows a side question over the input", () => {
     const busy = { label: "x", since: 0 };
     expect(view({ busy, queued: ["and this"], hurries: true })).toMatch(/❯ and this\n +Queued · ctrl\+\S+(?: ctrl\+s)? to send now · ↑ to edit/);
@@ -594,7 +607,7 @@ describe("View", () => {
     const running = view(busy("Bash npm test"));
     expect(running).toContain("● Read 2 files");
     expect(running).toMatch(/● Bash\(npm test\)\s+⎿ {2}Running…/);
-    expect(running).toMatch(/Mandrill +working/);
+    expect(running).toMatch(/Mandrill +running the tests/);
     expect(view({ ...busy("Read b.ts"), verbose: true })).toContain("Mandrill Read a.ts"); // every call
   });
 
@@ -780,7 +793,7 @@ describe("View", () => {
   it("shows executing while a plan runs, and the planning stage while planning", () => {
     expect(draw(props({ busy: { label: "run", since: Date.parse(at(50)) } }))).toContain("executing the plan · 10s");
     const running = draw(props({ width: 180, busy: { label: "run", since: Date.parse(at(50)) }, working: [{ name: "Capuchin", node: "docs", job: "working", tool: "editing a.ts" }] }));
-    expect(running).toContain("⠋ Capuchin  working · 10s"); // the file stands in the conversation
+    expect(running).toContain("⠋ Capuchin  changing the code · 10s"); // the file stands in the conversation
     expect(draw(props({ width: 180, verbose: true, busy: { label: "run", since: Date.parse(at(50)) }, working: [{ name: "Capuchin", job: "working", tool: "editing a.ts" }] }))).toContain("⠋ Capuchin  editing a.ts · 10s");
     expect(running).not.toContain("Orangutan"); // only the ones at work
     const planning = draw(props({ width: 180, busy: { label: "planning", since: Date.parse(at(50)) }, crew: ["Orangutan", "Baboon"] }));

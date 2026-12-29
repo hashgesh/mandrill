@@ -93,7 +93,38 @@ export function runningTool(label: string, waiting: boolean): SessionEntry | nul
   return command === undefined ? null : { kind: "tool", text: `Bash(${command})`, tool: { detail: waiting ? "Waiting for your answer…" : "Running…", now: true }, own: true };
 }
 
-/** What stands above the input beside that: not the file or command too, which the conversation shows already. */
-export const quietLabel = (label: string): string => (/^(?:Read|Grep|Glob|recall|Bash|Edit|Write)\b/.test(label) ? "working" : label);
+const LOOKS = /^(?:Grep|Glob|searching for|looking for)\b/;
+const RUNS = /^(?:Bash|running) (?!the checks$)(.*)$/;
+const TOUCHES = /^(?:Edit|Write|editing|writing) (?!(?:the|a) )(.*)$/;
+const kindOf = (file: string) => (/(?:^|[/\\._-])(?:tests?|specs?|__tests__)(?:[/\\._-]|$)/i.test(file) ? "tests" : /\.(?:md|mdx|rst|txt)$/i.test(file) ? "docs" : "code");
+/** The first that fits says what a command is for. */
+const COMMANDS: [RegExp, string][] = [
+  [/\b(?:vitest|jest|pytest|mocha|playwright|tests?)\b/, "running the tests"],
+  [/\b(?:tsc|typecheck|eslint|lint|mypy|ruff|clippy|check)\b/, "checking the code"],
+  [/\b(?:install|ci|add)\b/, "installing packages"],
+  [/\b(?:build|make|compile)\b/, "building it"],
+  [/^git\b/, "looking at git"],
+  [/^(?:curl|wget)\b/, "fetching"],
+  [/^(?:ls|cat|head|tail|find|grep|rg|tree|wc|sed -n|pwd|dir|type)\b/, "looking around"],
+];
+
+/** What an agent is at, in two or three words, with verbose off: the file or command itself stands in the conversation. */
+export function quietLabel(label: string): string {
+  const command = RUNS.exec(label)?.[1];
+  if (command !== undefined) return COMMANDS.find(([is]) => is.test(command))?.[1] ?? "running a command";
+  if (/^(?:recall\b|looking in the project memory)/.test(label)) return "remembering";
+  if (LOOKS.test(label)) return "searching the code";
+  const read = /^(?:Read|reading) (?!(?:the|a) )(.*)$/.exec(label)?.[1];
+  if (read !== undefined) return `reading the ${kindOf(read)}`;
+  const touched = TOUCHES.exec(label)?.[1];
+  return touched === undefined ? label : { tests: "writing tests", docs: "writing the docs", code: "changing the code" }[kindOf(touched)];
+}
+/** What it thinks about once that is done; null when there is nothing to tell from it. */
+export function afterwards(label: string, bad = false): string | null {
+  if (bad) return "looking at what failed";
+  if (RUNS.test(label)) return "going over the result";
+  if (TOUCHES.test(label)) return "going over the change";
+  return LOOKS.test(label) || /^(?:Read|recall)\b/.test(label) ? "making sense of it" : null;
+}
 export const quietWorking = (working: Working[] | null): Working[] | null =>
-  working && working.map((w) => (/^(?:reading|searching for|looking |editing|writing|running (?!the checks$))/.test(w.name ? (w.tool ?? "") : "") ? { ...w, tool: undefined } : w));
+  working && working.map((w) => (w.name && w.tool ? { ...w, tool: quietLabel(w.tool) } : w));

@@ -87,7 +87,7 @@ describe("Conversation", () => {
     });
     talk.submit("x");
     await until(talk, (s) => !s.busy);
-    const times = ["waiting for the model||", "thinking|The price|", "answering||It"].map((s) => seen.indexOf(s));
+    const times = ["thinking it over||", "thinking|The price|", "answering||It"].map((s) => seen.indexOf(s));
     expect(times[0]).toBe(0);
     expect(times).toEqual([...times].sort((a, b) => a - b));
     expect(times).not.toContain(-1);
@@ -160,6 +160,55 @@ describe("Conversation", () => {
     talk.sendNow();
     const s = await until(talk, (s) => !s.busy && said(s, "answer").length > 0);
     expect(s.entries.map((e) => e.text)).toEqual(["start", "now this", "then now this"]);
+  });
+
+  it("says where things stand to a user who was away, once, and only after a real conversation", async () => {
+    const answers = chat(`tell({ kind: "said", text: turn.aside ? "We raise\\n the price; " + "x".repeat(900) : "ok" });`);
+    const talk = talkTo(answers);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const later = vi.spyOn(globalThis, "setTimeout");
+    /** Lets the wait for a user who is away pass; whether there was one. */
+    const pass = () => {
+      const wait = later.mock.calls.findLast(([, ms]) => ms! > 170_000 && ms! <= 180_000);
+      later.mockClear();
+      (wait?.[0] as undefined | (() => void))?.();
+      return !!wait;
+    };
+    try {
+      talk.submit("/recap");
+      expect(talk.state.entries.at(-1)!.text).toBe("Nothing to sum up yet.");
+      talk.away(true);
+      expect(pass()).toBe(false); // nothing was done here yet
+      for (const [i, t] of ["one", "two", "three"].entries()) {
+        talk.submit(t);
+        await until(talk, (s) => !s.busy);
+        expect(pass()).toBe(true);
+        expect(talk.state.recapping).toBe(i === 2);
+      }
+      const s = await until(talk, (s) => !s.recapping);
+      const recap = s.entries.at(-1)!;
+      expect(recap).toMatchObject({ kind: "recap", text: expect.stringMatching(/^We raise the price; x+…$/) });
+      expect(recap.text).toHaveLength(400);
+      talk.away(false);
+      talk.away(true);
+      pass();
+      expect(talk.state.recapping).toBe(false); // it was said
+    } finally {
+      vi.useRealTimers();
+      later.mockRestore();
+    }
+  });
+
+  it("says how long a turn took when it took a while, and what the model thinks about meanwhile", async () => {
+    const talk = talkTo(chat(`tell({ kind: "doing", text: "Bash npm test" }); await sleep(100); tell({ kind: "tool", tool: { title: "Bash(npm test)", detail: "", bad: true } }); await sleep(100); tell({ kind: "doing", text: "Edit a.ts" }); await sleep(100); tell({ kind: "text", text: "", start: true }); await sleep(100);`));
+    const seen = new Set<string>();
+    talk.subscribe(() => talk.state.busy && seen.add(talk.state.busy.label));
+    const now = Date.now();
+    talk.submit("go");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 66_000);
+    const s = await until(talk, (s) => !s.busy).finally(() => clock.mockRestore());
+    expect([...seen]).toEqual(["thinking it over", "Bash npm test", "looking at what failed", "Edit a.ts", "going over the change"]);
+    expect(s.entries.at(-1)).toMatchObject({ kind: "took", text: expect.stringMatching(/^[A-Z][a-z]+ for 1m ?0?[56]s$/) });
   });
 
   it("gives back what waits, to be written anew", async () => {

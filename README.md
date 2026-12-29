@@ -55,6 +55,8 @@ reads, changes files in your folder and runs commands, much as Claude Code and O
   and it remembers.
 - `/btw <question>` asks something beside the work, also while it goes on. The answer comes from what was said and seen so far, without tools,
   and neither it nor the question enters the conversation. `/btw` alone shows the last answer again.
+- A turn of five seconds or more ends with how long it took (`Baked for 1m 6s`). When you come back after three minutes away, a recap of a line or two says where
+  things stand, from your third message on, and once until you say something again. `chat.recap` turns that off; `/recap` asks for one at any time. The terminal has to say when its window is looked at, as most do.
 - It asks before a command it does not know, by the rules under "Commands agents run", and about every git command that changes
   something. It does not ask before editing a file: `/undo` takes back your last message, the files edited for it and
   what was said since, and puts the message back into the input. What commands or the crew changed stays.

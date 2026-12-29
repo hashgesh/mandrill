@@ -28,7 +28,7 @@ it("tells who begins, what each does at the moment, and who is done, by node", a
   };
   const all = seen();
   await withCtx({ nodeId: "docs" }, () => runQuery("capuchin", "p", { model: "m", cwd: "/w" }, undefined, "colobus-css"));
-  const me = { name: "colobus-css", node: "docs", job: "working" };
+  const me = { name: "colobus-css", node: "docs", job: "making the change" };
   expect(all).toEqual([[me], [{ ...me, tool: "reading src/a.ts" }], [{ ...me, tool: "running npm test" }], [me], []]);
 });
 

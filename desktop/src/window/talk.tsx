@@ -115,6 +115,10 @@ const One = memo(function One({ entry: e, verbose }: { entry: Entry; verbose: bo
       return <Tool title={e.text} tool={e.tool ?? { detail: "" }} verbose={verbose} />;
     case "step":
       return <div className="step"><span>{e.text}</span>{verbose && e.command && <code>{e.command}</code>}</div>;
+    case "took":
+      return <div className="end took">✻ {e.text}</div>;
+    case "recap":
+      return <div className="info recap"><b>Recap</b> {e.text}</div>;
     case "ok":
       return <div className="end">{e.text}</div>;
     case "bad":

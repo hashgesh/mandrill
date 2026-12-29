@@ -365,6 +365,7 @@ function App() {
               {project.writing.trim() && <Writing text={project.writing} />}
               {project.busy && !running && !project.writing.trim() && project.thought.trim() && <Thought text={project.thought} verbose={project.verbose} />}
               {project.queued.map((q, i) => <div key={i} className="said user waits" title={project.steers ? "Mandrill takes this up after its next step" : "This waits until the work is done"}>{q}</div>)}
+              {project.recapping && <div className="info recap"><b>Recap</b> …</div>}
               {project.queued.length > 0 && project.busy && (
                 <div className="queued">
                   <span>{project.hurries ? "Queued" : "Queued until this is done"}</span>

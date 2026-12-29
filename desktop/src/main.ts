@@ -205,6 +205,7 @@ class Desk {
       todo: s.todo,
       queued: s.queued,
       hurries: s.hurries,
+      recapping: s.recapping,
       asides: s.asides,
       aside: s.aside,
       mode: s.mode,
@@ -622,7 +623,8 @@ function newWindow(folder?: string): void {
       // The next window opens at the usual size.
     }
   });
-  window.on("focus", () => desk.seen());
+  window.on("focus", () => (desk.seen(), desk.talk?.away(false)));
+  window.on("blur", () => desk.talk?.away(true));
   window.on("closed", () => {
     desk.settings?.close();
     desk.close();

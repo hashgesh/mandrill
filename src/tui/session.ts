@@ -13,7 +13,7 @@ export { sessionsDir } from "../core/paths.js";
  */
 
 export interface SessionEntry {
-  kind: "user" | "step" | "out" | "ok" | "bad" | "info" | "ask" | "answer" | "tool";
+  kind: "user" | "step" | "out" | "ok" | "bad" | "info" | "ask" | "answer" | "tool" | /** How long a turn of Mandrill's took. */ "took" | /** Where things stand, for a user who was away. */ "recap";
   text: string;
   /** What one tool call of Mandrill's did; `text` is its title. */
   tool?: { detail: string; diff?: boolean; bad?: boolean; /** Still going on; never kept. */ now?: boolean };

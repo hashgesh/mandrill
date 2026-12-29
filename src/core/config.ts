@@ -55,6 +55,8 @@ export const ConfigSchema = z.object({
   chat: z
     .object({
       model: z.string().optional(),
+      /** Says where things stand to a user who comes back after a while. */
+      recap: z.boolean().default(true),
     })
     .prefault({}),
   ask: z

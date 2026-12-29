@@ -6,7 +6,7 @@ import type { OpenPoint } from "../graph/open.js";
 import type { GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
 import { copy } from "./clipboard.js";
-import { mouseEvents, mouseWorks, MOUSE_OFF, MOUSE_ON, paint, selectedParts, textOf, type Cell, type Part } from "./select.js";
+import { mouseEvents, mouseWorks, FOCUS_OFF, FOCUS_ON, MOUSE_OFF, MOUSE_ON, paint, selectedParts, textOf, type Cell, type Part } from "./select.js";
 import { atWork, stopsOf, workingOn, type Working } from "./agents.js";
 import { argHint, type Asked, atToken, ghostFor, menuItems, PICKS_PLUGIN, picksModel, type MenuItem, type ModelGroup, type PluginChoice } from "./commands.js";
 import { askingIn, Conversation, helpText, type Aside, type Busy, type ConversationState, type Entry, type Planning } from "./conversation.js";
@@ -83,6 +83,7 @@ export interface ViewProps {
   queued?: string[];
   /** Whether what waits can be sent at once. */
   hurries?: boolean;
+  recapping?: boolean;
   /** A side question (/btw), in place of the input. */
   aside?: AsideState | null;
   asked?: { asked: Asked; state: Answering } | null;
@@ -311,6 +312,11 @@ function entryLines(e: Entry, { i, width, verbose, first: atTop, afterUser }: { 
         lines.push(<Text key={`${i}-${j}-${k}`} wrap="truncate-end">{"  "}{line ? row : " "}</Text>);
       }
     });
+    return lines;
+  }
+  if (e.kind === "took" || e.kind === "recap") {
+    gap(`${i}`);
+    wrapRow(`${e.kind === "took" ? "✻" : "※ recap:"} ${e.text}`, Math.max(20, width - 4)).forEach((row, j) => lines.push(<Text key={`${i}-${j}`} color={MUTED} wrap="truncate-end">{`${j ? "    " : "  "}${row}`}</Text>));
     return lines;
   }
   if (e.kind === "tool") {
@@ -664,6 +670,7 @@ export function View(p: ViewProps) {
   // Its thinking, the latest of it: gone once it says or does something.
   if (!live && p.busy && p.thought?.trim()) all.push(...(said.length ? [<Text key="thought-gap"> </Text>] : []), ...thoughtRows(p.thought, p.width - 4).slice(p.verbose ? 0 : -THOUGHT_ROWS).map((l, i) => <Text key={`thought-${i}`} color={MUTED} italic wrap="truncate-end">{`${i ? "  " : "✻ "}${l}`}</Text>));
   (p.queued ?? []).forEach((q, i) => all.push(<Text key={`queued-${i}`} color={MUTED} wrap="truncate-end">{` ❯ ${q.split("\n")[0]}`}</Text>));
+  if (p.recapping) all.push(<Text key="recap-gap"> </Text>, <Text key="recap" color={MUTED}>{"  ※ recap…"}</Text>);
   if (p.queued?.length && p.busy) all.push(<Text key="queued-hint" color={MUTED} wrap="truncate-end">{`   ${queuedHint(p.hurries)}`}</Text>);
   const scroll = Math.min(p.scroll, Math.max(0, all.length - rows));
   // When scrolled up, the last row says how much is below.
@@ -764,6 +771,9 @@ interface OnScreen {
   draft: (text: string) => void;
 }
 
+/** The window was looked at or left, which Ink hands on like a key. */
+const isFocus = (ch: string) => /^(?:\x1b?\[[IO])+$/.test(ch);
+
 /** The conversation on screen, or the list of them all. */
 function Live({ paths, packageName, version, model, initialPlan, continueLast }: LiveProps) {
   const { exit } = useApp();
@@ -830,6 +840,7 @@ function List({ held, paths, version }: { held: Held; paths: MandrillPaths; vers
   const { frame } = useAnimation({ interval: 100, isActive: rows.some((r) => r.state === "working") });
   usePaste((text) => setS((s) => sessionsPaste(s, text)));
   useInput((ch, key) => {
+    if (isFocus(ch)) return;
     if (key.ctrl && ch === "c" && !s.editor.text && !s.peek && !s.keys && !s.naming) {
       if (quitArmed) return exit();
       setQuitArmed(true);
@@ -933,8 +944,8 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
   const draft = useRef("");
 
   useEffect(() => {
-    if (mouseWorks()) process.stdout.write(MOUSE_ON);
-    const off = () => process.stdout.write(MOUSE_OFF);
+    if (mouseWorks()) process.stdout.write(MOUSE_ON + FOCUS_ON);
+    const off = () => process.stdout.write(MOUSE_OFF + FOCUS_OFF);
     process.once("exit", off); // also if the process dies, so the terminal is not left reporting the mouse
     Object.assign(onScreen, {
       talk,
@@ -1030,14 +1041,16 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
   const { stdin } = useStdin();
   useEffect(() => {
     const onData = (chunk: Buffer | string) => {
+      const focus = String(chunk).match(/\x1b\[[IO]/g)?.at(-1);
+      if (focus) talk.away(focus.endsWith("O"));
       for (const e of mouseEvents(String(chunk))) {
         if (e.kind === "wheel") scrollBy.current(e.up ? WHEEL_LINES : -WHEEL_LINES);
         else onMouse.current(e);
       }
     };
     stdin.on("data", onData);
-    return () => void stdin.off("data", onData);
-  }, [stdin]);
+    return () => void (stdin.off("data", onData), talk.away(false));
+  }, [stdin, talk]);
   useEffect(() => setMenuIdx(0), [editor.text]);
   useEffect(() => talk.typing(editor.text), [talk, editor.text]);
   // The session list is read when the /resume picker opens, not every tick.
@@ -1155,6 +1168,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
   });
 
   useInput((ch, key) => {
+    if (isFocus(ch)) return;
     const sel = selection.current;
     if (sel?.parts.length && !sel.held) {
       // As in other programs, ctrl+c on a selection copies it; it must not stop the work.
@@ -1340,6 +1354,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       todo={s.todo}
       queued={s.queued}
       hurries={s.hurries}
+      recapping={s.recapping}
       aside={aside}
       asked={asked}
       status={s.status}

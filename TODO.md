@@ -41,4 +41,6 @@
 - [x] Claude Code'daki gibi `/btw` ile araya soru sorulabilsin
 - [x] Claude Code'daki gibi bekleyen mesajın altında "sırada" yazsın, şimdi gönderilebilsin
 - [x] Status line'da speed çalışsın
+- [x] İş bitince "Baked for …" yazsın, geri dönünce recap gelsin
+- [x] "Mandrill working" yerine ne yaptığını kısaca anlatan söz
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

@@ -8,6 +8,9 @@ import { stripVTControlCharacters } from "node:util";
 
 // SGR mouse reporting: buttons, the wheel, and moves while a button is down. Terminals select by themselves with shift+drag.
 export const MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+/** The terminal then says when its window is looked at (ESC [ I) and when not (ESC [ O). */
+export const FOCUS_ON = "\x1b[?1004h";
+export const FOCUS_OFF = "\x1b[?1004l";
 export const MOUSE_OFF = "\x1b[?1000l\x1b[?1002l\x1b[?1006l";
 
 /**

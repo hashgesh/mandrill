@@ -117,6 +117,7 @@ const WORDS: [string, [string, string, string][]][] = [
   ]],
   ["Conversation", [
     ["chat.model", "Model", "Mandrill, whom you talk with. Empty = the model for every agent"],
+    ["chat.recap", "Recap", "Where things stand, in a line or two, when you come back after three minutes away; /recap asks for it"],
     ["ask.model", "Model of mandrill ask", "Bonobo, who answers there. Empty = the model for every agent"],
     ["ask.mapBytes", "Size of the repository map", "Bytes, for mandrill ask"],
     ["ask.maxTurns", "Steps", TURNS],
