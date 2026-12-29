@@ -6,10 +6,10 @@ import { installOf, latestVersion, newer, npmArgs, update, updateNotice } from "
 
 afterEach(() => vi.unstubAllEnvs());
 
-/** A copy as npm install -g leaves it. */
-function installed(name = "mandrill-cli"): { prefix: string; dir: string } {
+/** A copy as npm install -g leaves it; on Windows there is no lib in between. */
+function installed(platform: string = process.platform, name = "mandrill-cli"): { prefix: string; dir: string } {
   const prefix = realpathSync(mkdtempSync(path.join(tmpdir(), "mandrill-prefix-")));
-  const dir = path.join(prefix, "lib", "node_modules", name);
+  const dir = path.join(prefix, ...(platform === "win32" ? [] : ["lib"]), "node_modules", name);
   mkdirSync(dir, { recursive: true });
   return { prefix, dir };
 }
@@ -26,8 +26,10 @@ it("compares versions by number", () => {
 });
 
 it("tells a global npm install from other copies", () => {
-  const { prefix, dir } = installed();
-  expect(installOf(dir, "mandrill-cli", "linux")).toEqual({ kind: "npm", prefix, writable: true });
+  for (const platform of ["linux", "win32"] as const) {
+    const { prefix, dir } = installed(platform);
+    expect(installOf(dir, "mandrill-cli", platform)).toEqual({ kind: "npm", prefix, writable: true });
+  }
   expect(installOf("/home/me/src/mandrill", "mandrill-cli", "linux")).toEqual({ kind: "other" });
   expect(installOf("/home/me/app/node_modules/mandrill-cli", "mandrill-cli", "linux")).toEqual({ kind: "other" });
 });
