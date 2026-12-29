@@ -364,6 +364,57 @@ cost and tokens per agent and command, cache hit rate, how often work passes on 
 first try, how often Macaque is needed and how often its repairs get work through,
 which gates fail and how long they take, and why runs did not pass.
 
+### User notes
+
+Keep short, shared notes alongside Chimp's automatic history. No model call is needed.
+
+```bash
+mandrill memory add decision "Use Prisma for new queries" --source ADR-3
+mandrill memory list
+mandrill memory search prisma
+mandrill memory edit <id> "Use Prisma for application queries only"
+mandrill memory forget <id>
+```
+
+Categories are `architecture`, `decision`, `convention`, `mistake`, `preference` and `solution`.
+The id printed on add identifies a file in `.mandrill/memory/facts/`. Commit it to share it.
+Entries include the source and last edit date. Review them when project decisions change.
+Up to five entries are included as data in project context and recall, within the memory limit.
+Never store secrets. Forget removes the current file only, leaving Git history and earlier conversations intact.
+Use `mandrill memory <words>` to search across automatic and user notes.
+
+### Smart routing
+
+Set optional ordered model pools in `.mandrill/config.json`. Use names from `mandrill models` that
+you trust with project data. For example, with these models installed locally:
+
+```json
+{
+  "routing": {
+    "index": ["ollama/qwen3:8b"],
+    "docs": ["ollama/qwen3:8b"],
+    "work": ["ollama/qwen3:32b", "ollama/qwen3:14b"],
+    "complex": ["ollama/qwen3:32b"],
+    "review": ["ollama/qwen3:14b"]
+  }
+}
+```
+
+Run `mandrill route "update README"` to preview model choices without calling a provider.
+Pools apply to CLI index, ask, review, plan, work and memory roles. A configured role model
+wins. For `mandrill do`, documentation and typo keywords prefer `docs`, and migration,
+architecture, authentication and refactoring keywords prefer `complex` (higher priority).
+Both fall back to `work` and then the default model. Use `mandrill do "update README" --model auto`
+to override a worker pin for one task, or pass an explicit worker model. Plan nodes with assigned
+models keep their assignments. Chat and shell permission checks keep their own models.
+
+The first candidate wins until at least two have three samples each in this project's ledger.
+Among those with enough history, compare the latest 30 samples per model for the role by
+success rate, then mean call cost (unknown prices rank last), then mean duration.
+Workers use completed job outcomes including gates. Other roles use call success, which does
+not measure answer quality. History is shared across task categories within a role.
+The selected model goes through the usual provider and offline checks.
+
 ## Model providers
 
 Any agent can run on another provider's model: name it `<provider>/<model id>` wherever a
