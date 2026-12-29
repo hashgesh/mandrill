@@ -11,7 +11,7 @@ vi.mock("node:timers/promises", () => ({ setTimeout: async (_ms: number, _v: unk
 const { talkWith } = await import("../src/agents/talk.js");
 const { callsFile, loadChat, undoTurn } = await import("../src/chat/store.js");
 const { crewTools } = await import("../src/chat/tools.js");
-const { instructions, runTurn } = await import("../src/chat/turn.js");
+const { fileList, instructions, runTurn } = await import("../src/chat/turn.js");
 const { ConfigSchema } = await import("../src/core/config.js");
 const { CHECKOUT, holderOf, takeLock } = await import("../src/core/lock.js");
 const { mandrillPaths } = await import("../src/core/paths.js");
@@ -98,7 +98,8 @@ function setup(over: Json = {}, model = "fake/m") {
   return { root, paths, events, typed, cli, turn, of, read: (f: string) => readFileSync(path.join(root, f), "utf8") };
 }
 /** The roles and texts of what the model was last sent, without the system prompt. */
-const sent = (i = -1) => (seen.at(i)!.messages as Json[]).slice(1).map((m) => `${m.role}: ${m.content ?? JSON.stringify(m.tool_calls.map((c: Json) => c.function.name))}`);
+/** Without the list of files, which has a test of its own. */
+const sent = (i = -1) => (seen.at(i)!.messages as Json[]).slice(1).map((m) => `${m.role}: ${m.content ?? JSON.stringify(m.tool_calls.map((c: Json) => c.function.name))}`.replace(/<files>[^]*?<\/files>\n\n/, ""));
 
 describe("a reply as it is written", () => {
   it("shows each piece as it comes, and puts text, calls and tokens together", async () => {
@@ -283,6 +284,21 @@ describe("a turn of the conversation", () => {
     expect([existsSync(path.join(t.root, "new.ts")), existsSync(path.join(t.root, "made"))]).toEqual([false, false]);
     expect(t.of("tool").map((e) => e.tool.detail)).toEqual([expect.stringMatching(/plan mode/), expect.stringMatching(/plan mode/), expect.stringMatching(/another Mandrill/)]);
     expect((seen[0]!.tools as Json[]).map((x) => x.function.name)).not.toContain("mcp__mandrill__delegate");
+  });
+
+  it("begins with the names of the project's files, none that looks like a secret, and only once", async () => {
+    const t = setup();
+    writeFileSync(path.join(t.root, "new.ts"), "x\n");
+    writeFileSync(path.join(t.root, ".env"), "KEY=1\n");
+    expect(fileList(t.root)).toBe("app.ts\nnew.ts");
+    script = [says("Merhaba."), says("Yine.")];
+    await t.turn("selam");
+    await t.turn("naber");
+    const users = (n: number) => JSON.stringify(seen[n]!.messages.filter((m: Json) => m.role === "user"));
+    expect(users(0)).toContain("<files>\\napp.ts\\nnew.ts\\n</files>");
+    expect(users(1).split("<files>")).toHaveLength(2);
+    for (let i = 0; i < 200; i++) writeFileSync(path.join(t.root, `f${i}.ts`), "");
+    expect(fileList(t.root)).toBe("");
   });
 
   it("never reads secrets, nor takes them for instructions", async () => {

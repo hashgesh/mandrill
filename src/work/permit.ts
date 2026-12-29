@@ -46,6 +46,8 @@ function packageFacts(root: string, command: string): { scripts?: string; declar
 
 /** Tools that only check or build what is there, whatever they are given. */
 const CHECKERS = /^(?:pytest|vitest|jest|mocha|ava|tsc|vue-tsc|eslint|prettier|biome|oxlint|stylelint|ruff|mypy|pyright|black|flake8|rspec|phpunit)$|^(?:go (?:test|build|vet|fmt)|cargo (?:test|build|check|clippy|fmt)|dotnet (?:test|build)|(?:vite|next|astro|nuxt) build)(?: |$)/;
+/** What may follow "node --test": it runs any file it is given, so only one that is a test by its name, and no flag that loads something else. */
+const NODE_TEST = /^--test-(?:only$|name-pattern=|reporter=(?:spec|tap|dot)$)|^(?!-)(?:(?:.*\/)?(?:tests?|__tests__)(?:\/.*)?|.*[._-]test\.[cm]?[jt]s)$/;
 /** Flags by which they start something else. */
 const STARTS = /^--?(?:exec|toolexec|on-?success|config=.*wrapper|config$|script-shell|prefix)/i;
 const NAMES_A_SCRIPT = /^(?:(?:npm|pnpm|yarn|bun) (?:run|run-script) |npm (?=(?:test|t)(?: |$)))/;
@@ -77,6 +79,7 @@ export function onlyChecks(guard: WriteGuard, command: string, depth = 0): boole
       return !!parts[1] && parts.every((text) => text === undefined || onlyChecks(guard, text, depth + 1));
     }
     const npx = /^npx (?!-)(\S+)/.exec(line);
+    if (s.words[0] === "node" && s.words[1] === "--test") return s.words.slice(2).every((w) => NODE_TEST.test(w));
     if (!npx) return CHECKERS.test(s.words[0]!) || CHECKERS.test(s.words.slice(0, 2).join(" "));
     // One that is not declared would be fetched first. tsc comes with typescript.
     const from = /^(?:vue-)?tsc$/.test(npx[1]!) ? "typescript" : npx[1]!;

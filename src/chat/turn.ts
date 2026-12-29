@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
 import { section } from "../agents/capuchin.js";
@@ -75,6 +76,20 @@ export function instructions(root: string, home = homedir()): string {
     // The project's own do without it.
   }
   return [own && `# The user's own, for every project\n\n${own}`, ...project].filter(Boolean).join("\n\n").slice(0, MAX_INSTRUCTIONS);
+}
+
+/** More would cost every call more than the look around it saves. */
+const MAX_LISTED = 200;
+/** The project's files by name, so that the first step can be reading the right ones; "" when there are too many. */
+export function fileList(root: string): string {
+  try {
+    const guard = new WriteGuard(root, []);
+    const all = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\0");
+    const names = [...new Set(all)].filter((f) => f && !f.startsWith(".mandrill/") && !/[\x00-\x1f<>]/.test(f));
+    return names.length > MAX_LISTED ? "" : names.filter((f) => guard.checkRead(f).ok).sort().join("\n");
+  } catch {
+    return ""; // too much for git to say, or none here
+  }
 }
 
 /** Holds the checkout from the first change on, copies files before an edit, and lets nothing change in plan mode. */
@@ -200,6 +215,7 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
   const compose = (fresh: boolean) =>
     [
       ...(fresh ? section("project_memory", memory?.brief(asked.text)) : []),
+      ...(fresh && !paths.plain && !asked.compact ? section("files", fileList(root)) : []),
       ...section(fresh ? "conversation" : "since_your_last_turn", fresh ? asked.talk : asked.since),
       ...section("situation", asked.situation),
       ...(asked.planMode ? [PLAN_MODE, ""] : []),

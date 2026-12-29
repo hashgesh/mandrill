@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import type { WriteGuard } from "./contract.js";
 
@@ -36,6 +36,29 @@ const search = (all: "all" | "visible", recursive: (flags: string[]) => boolean)
 };
 
 const GLOB = /[*?[~]/;
+/** More files than this are not looked at one by one. */
+const MAX_MATCHES = 2_000;
+/**
+ * All a glob of * and ? may stand for below `at`, hidden files too, though the shell leaves those out: rather too many
+ * than one too few. Null when that cannot be told.
+ */
+function matchesOf(glob: string, at: string): string[] | null {
+  if (/[[~\\]|^\/|(?:^|\/)\.\.(?:\/|$)/.test(glob)) return null;
+  let found = [""];
+  for (const part of glob.split("/").filter((p) => p && p !== ".")) {
+    const like = GLOB.test(part) && new RegExp(`^${part.replace(/[.+^${}()|\]]/g, "\\$&").replace(/\*/g, "[^]*").replace(/\?/g, "[^]{1,2}")}$`);
+    found = found.flatMap((dir) => {
+      if (!like) return existsSync(path.join(at, dir, part)) ? [path.join(dir, part)] : [];
+      try {
+        return readdirSync(path.join(at, dir)).filter((n) => like.test(n)).map((n) => path.join(dir, n));
+      } catch {
+        return []; // no folder
+      }
+    });
+    if (found.length > MAX_MATCHES) return null;
+  }
+  return found;
+}
 const NUMBER = /^\+?\d+$/;
 const READERS: Record<string, Reader> = {
   cat: { flag: /^-[bEnsTv]+$/, rest: "files" },
@@ -118,7 +141,12 @@ export function onlyReads(guard: WriteGuard, { words, expands }: { words: string
   };
   const is = (f: string, what: "isFile" | "isDirectory") => statSync(path.resolve(at, f), { throwIfNoEntry: false })?.[what]() === true;
   const may: May = {
-    show: (f) => !GLOB.test(f) && allowed(f) && is(f, "isFile"),
+    show: (f) => {
+      if (!GLOB.test(f)) return allowed(f) && is(f, "isFile");
+      // Each file it stands for must be one that may be shown, and none may pass for a flag. cmd.exe leaves globs to the program.
+      const all = WINDOWS || bases.length > 1 ? null : matchesOf(f, at);
+      return !!all && all.every((m) => !m.startsWith("-") && allowed(m) && is(m, "isFile"));
+    },
     name: (f) => {
       const base = fixed(f);
       return base !== null && !base.startsWith("~") && allowed(base);
@@ -126,7 +154,7 @@ export function onlyReads(guard: WriteGuard, { words, expands }: { words: string
     below: (dir, what) => !GLOB.test(dir) && allowed(dir) && is(dir, "isDirectory") && bases.every((b) => !existsSync(path.resolve(b, dir)) || guard.clean(path.resolve(b, dir), what)),
   };
   // The shell may put any file there, also where a pattern should stand.
-  if (expands && reader.rest !== "names" && reader.rest !== "words" && rest.some((w) => GLOB.test(w))) return false;
+  if (expands && typeof reader.rest === "function" && rest.some((w) => GLOB.test(w))) return false;
   switch (reader.rest) {
     case "none":
       return rest.length === 0;
