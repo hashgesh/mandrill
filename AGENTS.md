@@ -46,6 +46,9 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   between it and a screen.
 - `src/tui/question.ts` — how questions are answered (rows, tabs, keys), for the TUI (`questionview.tsx`) and the desktop window alike;
   `src/tui/status.ts` — the status line: Mandrill's own, or a command's that gets Claude Code's JSON. The terminal's only; the desktop has a bar of its own (`statusBar`).
+- `src/core/theme.ts` — a theme is eleven named colours; the TUI (`src/tui/theme.ts`) and the desktop window (`cssOf`) work out all others from them, so write no colour of your
+  own into a screen. `theme-store.ts` keeps the user's own as files. The TUI's colours change while it runs (`applyTheme`): read them while drawing, and put
+  `themeVersion` into whatever keeps drawn rows.
 - `src/tui/held.ts` — the conversations open at once in the TUI (`←`): one is on screen, the others work on behind it, each a `Conversation` of its own; `sessions.tsx` is their list,
   keys and all. What a user sets for a session (name, pin, off the list) is in `marks.json` beside it (`session.ts`).
 - `src/tui/condense.ts` — the conversation with verbose off, for both screens: one row per agent that changes in place.

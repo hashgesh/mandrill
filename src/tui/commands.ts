@@ -1,4 +1,5 @@
 import { planMark, planTime, type PlanRow } from "./data.js";
+import type { Theme } from "../core/theme.js";
 import { LEVELS, TOPICS, TOPIC_WORDS, type Decision, type Level } from "../core/topics.js";
 import { TABS, type Tab } from "./panel.js";
 import type { SessionEntry, SessionInfo } from "./session.js";
@@ -86,6 +87,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "skills", args: "[add|install|marketplace|…]", description: "the skills there are; add those of a repository, a folder or a marketplace's plugin" },
   { name: "permissions", args: "[level|topic|guide|recent|…]", description: "which commands agents may run without asking you" },
   { name: "statusline", args: "[ccstatusline|claude|<command>|…]", description: "the line under the input: Mandrill's own, or what a command prints, as in Claude Code" },
+  { name: "theme", args: "[theme|add <file>]", description: "the colours: pick a theme, or make your own" },
   { name: "undo", description: "take back your last message: the files Mandrill edited for it, and the conversation since" },
   { name: "compact", description: "sum up the conversation so far, to make room" },
   { name: "mode", args: "[plan|build]", description: "plan: look and propose, change nothing; build: do the work (shift+tab)" },
@@ -107,6 +109,9 @@ export type Action =
   | { kind: "effort"; level: MandrillConfig["effort"] | null }
   | { kind: "panel"; tab: Tab }
   | { kind: "settings" }
+  /** null: the screen to look through them. */
+  | { kind: "theme"; use: string | null }
+  | { kind: "addTheme"; file: string }
   | { kind: "verbose"; on: boolean | null }
   | { kind: "skill"; name: string; request: string }
   | { kind: "providers" }
@@ -141,6 +146,8 @@ export interface MenuItem {
 export interface MenuContext {
   plans: PlanRow[];
   sessions: SessionInfo[];
+  /** For /theme. */
+  themes?: Theme[];
   shownPlan: string | null;
   /** The session in use, left out of the /resume list. */
   session: string | null;
@@ -314,6 +321,11 @@ export function menuItems(text: string, ctx: MenuContext, now = Date.now()): Men
     if (!name || !topic[2]) return TOPICS.filter((t) => t.startsWith(topic[1]!.toLowerCase())).map((t) => ({ key: t, label: t, detail: `${TOPIC_WORDS[t].label}: ${TOPIC_WORDS[t].help}`, complete: `/permissions topic ${t} `, submit: null }));
     return TOPIC_PICKS.filter(([d]) => d.startsWith(topic[3]!.trim().toLowerCase())).map(([d, detail]) => ({ key: d, label: d, detail, complete: `/permissions topic ${name} ${d}`, submit: `/permissions topic ${name} ${d}` }));
   }
+  const theme = /^\/theme (?!add\b)(.*)$/i.exec(text);
+  if (theme) {
+    const q = theme[1]!.trim().toLowerCase();
+    return (ctx.themes ?? []).filter((t) => t.id.includes(q) || t.name.toLowerCase().includes(q)).map((t) => ({ key: t.id, label: t.name, detail: t.own ? "yours" : "", complete: `/theme ${t.id}`, submit: `/theme ${t.id}` }));
+  }
   const guide = /^\/permissions guide (\S*)$/i.exec(text);
   if (guide && !guide[1]!.includes(":")) return TOPICS.filter((t) => t.startsWith(guide[1]!.toLowerCase())).map((t) => ({ key: t, label: `${t}:`, detail: TOPIC_WORDS[t].help, complete: `/permissions guide ${t}: `, submit: null }));
   const parts = /^\/(skills|plugin|permissions|statusline) (.*)$/i.exec(text);
@@ -424,6 +436,11 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
     case "effort": {
       const level = EFFORTS.find((e) => e === arg.toLowerCase());
       return arg && !level ? { kind: "error", message: `/effort takes ${EFFORTS.join(", ")}.` } : { kind: "effort", level: level ?? null };
+    }
+    case "theme": {
+      const add = /^add\s+(.+)$/i.exec(arg);
+      if (/^add$/i.test(arg)) return { kind: "error", message: "/theme add needs the file of a theme." };
+      return add ? { kind: "addTheme", file: add[1]!.trim() } : { kind: "theme", use: arg.trim() || null };
     }
     case "settings":
       return { kind: "settings" };

@@ -192,6 +192,28 @@ try {
   const [settings] = await Promise.all([app.waitForEvent("window"), page.getByRole("button", { name: "Settings", exact: true }).click()]);
   settings.setDefaultTimeout(15_000);
   settings.on("pageerror", (e) => errors.push(e.message));
+  // A theme goes on every window at once; one tried and not saved comes off again.
+  const groundOf = (p) => p.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+  const wears = async (color) => {
+    for (let i = 0; i < 50 && (await groundOf(page)) !== color; i++) await page.waitForTimeout(100);
+    if ((await groundOf(page)) !== color || (await groundOf(settings)) !== color) throw new Error(`the windows wear ${await groundOf(page)} and ${await groundOf(settings)}, not ${color}`);
+  };
+  const usual = await groundOf(page);
+  await settings.getByRole("button", { name: "Look" }).click();
+  await settings.getByRole("radio", { name: "Nord" }).click();
+  await wears("rgb(46, 52, 64)");
+  if (process.env.MANDRILL_THEME_SHOT) await Promise.all([settings.screenshot({ path: `${process.env.MANDRILL_THEME_SHOT}-look.png` }), page.screenshot({ path: `${process.env.MANDRILL_THEME_SHOT}-nord.png` })]);
+  await settings.getByRole("button", { name: "Make your own from Nord" }).click();
+  await settings.getByLabel("Background").fill("#fdf6e3");
+  await wears("rgb(253, 246, 227)");
+  if (process.env.MANDRILL_THEME_SHOT) await Promise.all([settings.screenshot({ path: `${process.env.MANDRILL_THEME_SHOT}-own.png` }), page.screenshot({ path: `${process.env.MANDRILL_THEME_SHOT}-draft.png` })]);
+  await settings.getByRole("button", { name: "Cancel" }).click();
+  await wears("rgb(46, 52, 64)");
+  await settings.getByRole("button", { name: "Make your own from Nord" }).click();
+  await settings.getByRole("button", { name: "Save and use it" }).click();
+  await settings.getByRole("radio", { name: "My Nord", checked: true }).waitFor();
+  await settings.getByRole("button", { name: "Remove" }).click();
+  await wears(usual);
   await settings.getByRole("button", { name: "Connection" }).click();
   await settings.getByLabel("Internet").selectOption("offline");
   await settings.getByLabel("Certificate file").fill("/no/such.pem");

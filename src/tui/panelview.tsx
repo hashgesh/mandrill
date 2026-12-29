@@ -1,6 +1,6 @@
 import { Box, Text } from "ink";
 import { labelWidth, layRows, TABS, type PanelRow, type Tab } from "./panel.js";
-import { ACCENT, MUTED, RUN_COLOR, STATUS_COLOR } from "./theme.js";
+import { ACCENT, MUTED, ON_ACCENT, RUN_COLOR, STATUS_COLOR } from "./theme.js";
 
 export interface PanelState {
   tab: Tab;
@@ -76,7 +76,7 @@ export function Panel({ panel, width, height, room }: { panel: PanelState; width
           {TABS.map((t) => (
             <Text key={t}>
               {t === panel.tab ? (
-                <Text backgroundColor={ACCENT} color="#0d1117" bold>{` ${t} `}</Text>
+                <Text backgroundColor={ACCENT} color={ON_ACCENT} bold>{` ${t} `}</Text>
               ) : (
                 <Text color={MUTED}>{` ${t} `}</Text>
               )}{" "}

@@ -12,6 +12,7 @@ import { Providers } from "./providers.js";
 import { Question } from "./question.js";
 import { SettingsWindow } from "./settings.js";
 import { Mascot } from "./mascot.js";
+import { wear } from "./themes.js";
 import { StatusBar } from "./status.js";
 import { Todo, Transcript, Writing } from "./talk.js";
 
@@ -402,4 +403,10 @@ function App() {
 }
 
 document.documentElement.dataset.platform = mandrill.platform;
-createRoot(document.getElementById("root")!).render(location.hash === "#settings" ? <SettingsWindow /> : <App />);
+mandrill.onTheme(wear);
+const root = document.getElementById("root")!;
+const [page, section] = location.hash.slice(1).split("/");
+// Drawn at once, as what the app sends does not wait; seen once it has its colours.
+root.style.visibility = "hidden";
+void mandrill.themes().then(({ themes, now }) => wear(themes.find((t) => t.id === now)!)).catch(() => {}).finally(() => root.style.removeProperty("visibility"));
+createRoot(root).render(page === "settings" ? <SettingsWindow first={section} /> : <App />);

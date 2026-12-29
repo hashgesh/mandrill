@@ -59,6 +59,9 @@ reads, changes files in your folder and runs commands, much as Claude Code and O
 - `shift+tab`, or `tab` on an empty line, is plan mode: it looks and proposes, and changes nothing.
 - It reads `CLAUDE.md` (with its `@imports`) and `AGENTS.md`, and your own `~/.claude/CLAUDE.md`. `/compact` sums the conversation up when it
   has grown long, `!command` runs one of yours and lets Mandrill see its output, `/clear` starts anew, `/resume` goes back to an earlier one.
+- `/theme` shows the colours to choose from (Mandrill, Dracula, Nord, Catppuccin, Gruvbox, Tokyo Night and light ones), each on the whole screen as you move
+  through them; `e` makes your own from one. It holds for the terminal and the desktop app (Settings, Look). Your own are files in
+  `~/.config/mandrill/themes/`, to give to others; `/theme add <file>` takes one in. A terminal keeps its own background.
 - Several conversations at once: in the terminal, `←` on an empty prompt lists those of this folder, the ones that need you first. `enter` opens one,
   `space` looks at it and lets you answer from there, and what you type starts a new one beside the others. `ctrl+x` stops one, `?` shows
   all keys. They go on working behind the one you look at, and stop when you quit. Only one changes your checkout at a time; the others are pointed to a worktree.

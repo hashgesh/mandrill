@@ -15,6 +15,11 @@
   --pass: light-dark(#1f7f3b, #4cc265);
   --fail: light-dark(#c3222c, #ff6b70);
   --warn: light-dark(#8a5a00, #e0a63a);
+  --field: light-dark(#fff, #1f1f26);
+  --pop: light-dark(#fff, #24242b);
+  --card: light-dark(#fff, #26262e);
+  --card-under: light-dark(#fff, #1d1d23);
+  --wire: light-dark(#c3c2ce, #474653);
   --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
   font: 14px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--text);
@@ -46,7 +51,7 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 [data-status="failed"] { --status: var(--fail); }
 [data-status="blocked"], [data-status="cancelled"] { --status: var(--warn); }
 
-.agent { font-weight: 600; color: light-dark(color-mix(in oklab, var(--agent-deep), #24242b 25%), var(--agent)); }
+.agent { font-weight: 600; color: light-dark(color-mix(in oklab, var(--agent-deep), var(--text) 25%), var(--agent)); }
 .worker { display: inline-flex; align-items: center; gap: 6px; }
 .asks { display: flex; align-items: center; gap: .35em; }
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--run); flex: none; animation: pulse 1.4s ease-in-out infinite; }
@@ -163,7 +168,7 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 .notice progress { flex: none; width: 120px; accent-color: var(--mane); }
 .start .notice { max-width: 460px; margin: 16px 0 0; text-align: left; }
 .composer { position: relative; }
-.box { display: flex; align-items: flex-end; gap: 8px; border: 1px solid var(--line); border-radius: 14px; background: light-dark(#fff, #1f1f26); padding: 8px 8px 8px 16px; }
+.box { display: flex; align-items: flex-end; gap: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--field); padding: 8px 8px 8px 16px; }
 .box:focus-within { border-color: var(--dim); }
 .box textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; padding: 5px 0; line-height: 1.45; user-select: text; cursor: text; }
 .box textarea::placeholder { color: var(--dim); }
@@ -172,7 +177,7 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 .round:hover:not(:disabled) { background: var(--mane-hover); }
 .round:disabled { background: var(--hover); color: var(--dim); opacity: 1; }
 .round.stop { background: var(--text); color: var(--ground); }
-.menu { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; max-height: 300px; overflow-y: auto; list-style: none; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: light-dark(#fff, #24242b); box-shadow: 0 12px 32px rgb(0 0 0 / .22); z-index: 5; }
+.menu { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; max-height: 300px; overflow-y: auto; list-style: none; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--pop); box-shadow: 0 12px 32px rgb(0 0 0 / .22); z-index: 5; }
 .menu li { display: flex; gap: 14px; align-items: baseline; padding: 5px 10px; border-radius: 7px; }
 .menu li[aria-selected="true"] { background: var(--hover); }
 .menu b { font-weight: 550; white-space: nowrap; }
@@ -227,17 +232,17 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 .canvas { flex: 1; min-height: 0; overflow: auto; padding: 24px 20px; }
 .graph { position: relative; transform-origin: 0 0; }
 .graph svg { position: absolute; inset: 0; }
-.graph path { fill: none; stroke: light-dark(#c3c2ce, #474653); stroke-width: 1.5; }
+.graph path { fill: none; stroke: var(--wire); stroke-width: 1.5; }
 .graph path[data-status="passed"] { stroke: color-mix(in oklab, var(--pass), var(--side) 35%); }
 .graph path[data-status="running"] { stroke: var(--run); stroke-dasharray: 5 5; animation: flow .7s linear infinite; }
 @keyframes flow { to { stroke-dashoffset: -10; } }
-.node { position: absolute; top: 0; left: 0; display: flex; align-items: center; gap: 8px; padding: 0 14px 0 8px; border-radius: 10px; background: light-dark(#fff, #26262e); }
+.node { position: absolute; top: 0; left: 0; display: flex; align-items: center; gap: 8px; padding: 0 14px 0 8px; border-radius: 10px; background: var(--card); }
 .node:disabled { opacity: 1; }
 .node:hover:not(:disabled) { filter: brightness(1.08); }
-.node[data-status="passed"] { background: color-mix(in oklab, var(--pass) 13%, light-dark(#fff, #1d1d23)); border-color: color-mix(in oklab, var(--pass) 35%, transparent); }
-.node[data-status="failed"] { background: color-mix(in oklab, var(--fail) 14%, light-dark(#fff, #1d1d23)); border-color: color-mix(in oklab, var(--fail) 45%, transparent); }
-.node:is([data-status="blocked"], [data-status="cancelled"]) { background: color-mix(in oklab, var(--warn) 12%, light-dark(#fff, #1d1d23)); border-color: color-mix(in oklab, var(--warn) 35%, transparent); }
-.node[data-status="running"] { border-color: var(--run); background: color-mix(in oklab, var(--run) 14%, light-dark(#fff, #1d1d23)); box-shadow: 0 0 0 3px color-mix(in oklab, var(--run) 18%, transparent); }
+.node[data-status="passed"] { background: color-mix(in oklab, var(--pass) 13%, var(--card-under)); border-color: color-mix(in oklab, var(--pass) 35%, transparent); }
+.node[data-status="failed"] { background: color-mix(in oklab, var(--fail) 14%, var(--card-under)); border-color: color-mix(in oklab, var(--fail) 45%, transparent); }
+.node:is([data-status="blocked"], [data-status="cancelled"]) { background: color-mix(in oklab, var(--warn) 12%, var(--card-under)); border-color: color-mix(in oklab, var(--warn) 35%, transparent); }
+.node[data-status="running"] { border-color: var(--run); background: color-mix(in oklab, var(--run) 14%, var(--card-under)); box-shadow: 0 0 0 3px color-mix(in oklab, var(--run) 18%, transparent); }
 .node[aria-pressed="true"] { outline: 2px solid var(--text); outline-offset: 2px; }
 .node .words { flex: 1; min-width: 0; display: grid; gap: 5px; }
 /* Who waits or could not go on stands back; who works is in full colour, and moves. */
@@ -397,3 +402,23 @@ meter::-webkit-meter-optimum-value { background: var(--run); border-radius: 3px;
 .todo li[data-status="now"] { color: inherit; font-weight: 600; }
 .box .mode { flex: none; align-self: flex-end; border-radius: 999px; padding: 3px 10px; font-size: 12px; color: var(--dim); }
 .box .mode[aria-pressed="true"] { background: var(--mane); color: var(--ground); border-color: var(--mane); }
+
+/* ---- themes ---- */
+.prefs .hint { color: var(--dim); font-size: 13px; margin: 6px 0 14px; }
+.themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+.theme { padding: 6px; display: grid; gap: 6px; align-content: start; }
+.theme[aria-checked="true"] { border-color: var(--mane); box-shadow: 0 0 0 1px var(--mane); }
+.theme > span:last-child { padding: 0 4px 2px; font-weight: 600; }
+.theme small, .paints small { display: block; font-weight: 400; font-size: 12px; color: var(--dim); }
+.theme .look { display: grid; gap: 10px; padding: 10px; border-radius: 5px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
+.theme .look i { display: block; height: 16px; border-radius: 4px; padding: 4px; }
+.theme .look i b { display: block; width: 34%; height: 8px; border-radius: 4px; }
+.theme .look > span { display: flex; gap: 5px; }
+.theme .look > span b { width: 14px; height: 14px; border-radius: 50%; }
+.prefs .more, .paints > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.paints label { display: flex; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); font-weight: 600; }
+.paints label span { flex: 1; }
+.paints label code { color: var(--dim); font-weight: 400; }
+.paints input[type="text"] { flex: 1; border: 1px solid var(--line); border-radius: 8px; background: var(--ground); padding: 5px 10px; font-weight: 400; }
+.paints input[type="color"] { width: 44px; height: 28px; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: none; }
+.paints .hard { position: sticky; bottom: 0; margin-top: 12px; padding: 8px 12px; border-radius: 8px; background: #221703; color: #ffd48a; }

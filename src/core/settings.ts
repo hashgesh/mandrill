@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ConfigSchema, configLayers, loadConfig, updateConfigFile, USER_ONLY, type Json } from "./config.js";
 import { readCertificates } from "./network.js";
 import { TOPICS, TOPIC_WORDS } from "./topics.js";
+import { allThemes } from "./theme-store.js";
 import { userConfigFile, type MandrillPaths } from "./paths.js";
 
 /**
@@ -120,6 +121,9 @@ const WORDS: [string, [string, string, string][]][] = [
     ["ask.mapBytes", "Size of the repository map", "Bytes, for mandrill ask"],
     ["ask.maxTurns", "Steps", TURNS],
   ]],
+  ["Look", [
+    ["theme", "Theme", "The colours of the terminal and the desktop app; /theme shows each as you move through them"],
+  ]],
   ["Status line", [
     ["statusLine.enabled", "Show it", "The line under the input"],
     ["statusLine.command", "Command", "Prints it, as in Claude Code, e.g. npx -y ccstatusline@latest. Empty = Mandrill's own line"],
@@ -172,7 +176,7 @@ export const wordedPaths = (): string[] => WORDS.flatMap(([, s]) => s.map(([p]) 
 function kindOf(path: string, leaf: Leaf): Kind {
   if (path === "network.caFile") return "file";
   if (/(?:^|\.)(?:model|offlineModel)$/.test(path)) return "model";
-  return leaf.enum ? "choice" : leaf.type === "boolean" ? "yes" : leaf.type === "integer" || leaf.type === "number" ? "number" : leaf.type === "array" ? "list" : "text";
+  return leaf.enum || path === "theme" ? "choice" : leaf.type === "boolean" ? "yes" : leaf.type === "integer" || leaf.type === "number" ? "number" : leaf.type === "array" ? "list" : "text";
 }
 
 const isUserOnly = (path: string) => path === "work.shell.guide" || USER_ONLY.includes(path.split(".")[0]!);
@@ -193,7 +197,7 @@ export function settingViews(paths: MandrillPaths): SettingView[] {
       const from = !isDeepStrictEqual(value, at(together, path)) ? "picked" : theirs !== undefined && !isDeepStrictEqual(theirs, usual) && isDeepStrictEqual(theirs, value) ? "project" : mine !== undefined ? "user" : "usual";
       return {
         path, section, label, help, kind: kindOf(path, leaf),
-        ...(leaf.enum ? { options: leaf.enum } : {}),
+        ...(leaf.enum ? { options: leaf.enum } : path === "theme" ? { options: allThemes().map((t) => t.id) } : {}),
         // Schemas of whole numbers name the largest safe one as a bound, which is none.
         ...(leaf.exclusiveMinimum !== undefined ? { min: leaf.exclusiveMinimum + 1 } : leaf.minimum !== undefined && leaf.minimum > Number.MIN_SAFE_INTEGER ? { min: leaf.minimum } : {}),
         ...(leaf.maximum !== undefined && leaf.maximum < Number.MAX_SAFE_INTEGER ? { max: leaf.maximum } : {}),
@@ -225,8 +229,9 @@ function put(config: Json, keys: string[], value: Value | null): Json {
 export function saveSetting(paths: MandrillPaths, scope: Scope, path: string, value: Value | null): string {
   if (!wordedPaths().includes(path)) throw new Error(`There is no setting ${path}.`);
   const kind = kindOf(path, leafAt(path)!);
-  if (scope === "project" && isUserOnly(path)) throw new Error(`${path.startsWith("network.") ? "How this computer reaches the internet" : path === "work.shell.guide" ? "What agents may do in your own words" : "The status line"} is set for you, never by a project.`);
+  if (scope === "project" && isUserOnly(path)) throw new Error(`${path.startsWith("network.") ? "How this computer reaches the internet" : path === "work.shell.guide" ? "What agents may do in your own words" : path === "theme" ? "The theme" : "The status line"} is set for you, never by a project.`);
   if (scope === "project" && paths.plain) throw new Error("This folder is no project; set it for yourself.");
+  if (path === "theme" && value !== null && !allThemes().some((t) => t.id === value)) throw new Error(`There is no theme ${String(value)}; there are ${allThemes().map((t) => t.id).join(", ")}.`);
   if (path === "network.caFile" && value !== null) readCertificates(String(value));
   updateConfigFile(scope === "user" ? userConfigFile() : paths.config, (c) => put(c, path.split("."), value));
   if (value === null) return "";

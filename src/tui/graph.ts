@@ -5,7 +5,7 @@ import { MARK } from "../graph/render.js";
 import { type Graph, type GraphState, type NodeStatus } from "../graph/schema.js";
 import { duration, usd } from "./data.js";
 import { AGENTS, sayWorking, shortPhase, stopsOf, workingOn, type Working } from "./agents.js";
-import { CARD, gradient, INK, INK_DIM, LINE, mix, RUN_COLOR, STATUS_COLOR } from "./theme.js";
+import { CARD, gradient, INK, INK_DIM, INK_FAILED, LINE, mix, RUN_COLOR, RUN_GLOW, STATUS_COLOR } from "./theme.js";
 
 /**
  * Draws a plan top to bottom: one row of cards per step of the run, so cards side by side can run at the
@@ -232,7 +232,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
   // A running node's colours: its agent's gradient, dark and light ends.
   const tone = (id: string, t: number): string => {
     const agent = agentOf(id);
-    return agent ? gradient(t, stopsOf(agent)) : mix(RUN_COLOR, "#a9d1ff", t);
+    return agent ? gradient(t, stopsOf(agent)) : mix(RUN_COLOR, RUN_GLOW, t);
   };
 
   interface Cell {
@@ -321,7 +321,7 @@ export function graphLines(graph: Graph, state: GraphState | null, now: number, 
     row(0, mark, id, { color: st === "pending" ? INK_DIM : INK, bold: st !== "pending" }, took);
     if (!steps) {
       const about = running && on ? sayWorking(on) : (st === "failed" || st === "blocked") && s?.reason ? s.reason : node.kind === "explore" && st === "pending" ? "Gibbon explores" : worker;
-      const color = running ? tone(id, 1) : st === "failed" ? "#ffa198" : st === "passed" ? mix(gradient(1, stopsOf(worker)), bg, 0.35) : INK_DIM;
+      const color = running ? tone(id, 1) : st === "failed" ? INK_FAILED : st === "passed" ? mix(gradient(1, stopsOf(worker)), bg, 0.35) : INK_DIM;
       row(1, " ", about, { color }, s?.costUsd ? usd(s.costUsd) : "");
     }
     if (pad) {

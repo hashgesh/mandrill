@@ -11,6 +11,8 @@ import { CHECKOUT, holderOf } from "mandrill-cli/dist/core/lock.js";
 import { offlineChosen, standIn, tryConnection } from "mandrill-cli/dist/core/network.js";
 import { workPaths, type MandrillPaths } from "mandrill-cli/dist/core/paths.js";
 import { providerViews, removeProvider, saveProvider } from "mandrill-cli/dist/core/provider-edit.js";
+import { isLight, themeOf, USUAL_THEME, type Theme } from "mandrill-cli/dist/core/theme.js";
+import { addTheme, allThemes, currentTheme, removeTheme, saveTheme, themeFile } from "mandrill-cli/dist/core/theme-store.js";
 import { saveSetting, settingViews, type Scope, type Value } from "mandrill-cli/dist/core/settings.js";
 import { branchNow, hasBranch } from "mandrill-cli/dist/graph/git.js";
 import { loadState } from "mandrill-cli/dist/graph/store.js";
@@ -76,6 +78,8 @@ class Desk {
       onPanel: (tab) => this.send("panel", tab),
       onProviders: () => this.send("providers", null),
       onSettings: () => openSettings(this),
+      onThemes: () => openSettings(this, "Look"),
+      onTheme: () => dress(),
       onQuit: () => this.window.close(),
       onDraft: (text) => this.send("draft", text),
     });
@@ -376,6 +380,29 @@ function tried(act: () => void): string {
   }
 }
 
+const themeNow = () => currentTheme(workPaths(homedir()).config);
+function useTheme(desk: Desk, id: string | null): void {
+  const { ok, said } = desk.talk ? desk.talk.saveSetting("user", "theme", id) : saveOwn("user", "theme", id);
+  if (!ok) throw new Error(said);
+  trying = false;
+  dress();
+}
+/** Puts the theme in use, or one tried on, on every window. */
+let dressed = "";
+let trying = false;
+function dress(theme: Theme = themeNow()): void {
+  const as = JSON.stringify(theme);
+  if (as === dressed) return;
+  dressed = as;
+  nativeTheme.themeSource = theme.id === USUAL_THEME ? "system" : isLight(theme) ? "light" : "dark";
+  for (const { window, settings } of desks.values()) for (const w of [window, settings]) {
+    if (!w || w.isDestroyed()) continue;
+    w.setBackgroundColor(ground(theme));
+    w.webContents.send("theme", theme);
+  }
+}
+app.on("browser-window-focus", () => trying || dress()); // the terminal may have changed it meanwhile
+
 const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
   version: () => version,
   recent: () => recent(),
@@ -395,7 +422,30 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
     const said = d.talk ? d.talk.saveSetting(scope, text(name), settingValue(value)) : saveOwn(scope, text(name), settingValue(value));
     if (said.ok) for (const other of desks.values()) if (other !== d) other.talk?.refresh();
     if (said.ok) offlineChanged();
+    if (said.ok && name === "theme") dress();
     return said;
+  },
+  themes: () => ({ themes: allThemes(), now: themeNow().id }),
+  tryTheme: (_, v) => {
+    const theme = v === null ? undefined : themeOf(v, "draft");
+    trying = !!theme;
+    dress(theme);
+  },
+  saveTheme: (d, v) => {
+    const { id, name, colors } = (v ?? {}) as Record<string, unknown>;
+    return tried(() => useTheme(d, saveTheme({ id: text(id), name: text(name), colors }).id));
+  },
+  removeTheme: (d, v) => tried(() => {
+    const was = themeNow().id;
+    removeTheme(text(v));
+    if (was === v) useTheme(d, null);
+  }),
+  addTheme: async (d) => {
+    const [file] = (await dialog.showOpenDialog(d.settings ?? d.window, { title: "Choose a theme", properties: ["openFile"], filters: [{ name: "Themes", extensions: ["json"] }] })).filePaths;
+    return file ? tried(() => useTheme(d, addTheme(file).id)) : null;
+  },
+  showThemeFile: (_, v) => {
+    if (allThemes().some((t) => t.own && t.id === v)) shell.showItemInFolder(themeFile(text(v)));
   },
   tryConnection: (d) => {
     const { model } = loadConfig(settingsPaths(d).config);
@@ -429,7 +479,7 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
     const { plans, snap, session: current, model, models } = d.talk.state;
     const typed = text(v);
     const mention = /(?:^|\s)@\S*$/.test(typed);
-    const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, effort: d.talk.state.effort, models, files: mention ? d.talk.mentionFiles() : [], skills: typed.startsWith("/skill ") ? d.talk.skills() : [], plugins: PICKS_PLUGIN.test(typed) ? d.talk.plugins() : [] });
+    const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, effort: d.talk.state.effort, models, themes: typed.startsWith("/theme ") ? allThemes() : [], files: mention ? d.talk.mentionFiles() : [], skills: typed.startsWith("/skill ") ? d.talk.skills() : [], plugins: PICKS_PLUGIN.test(typed) ? d.talk.plugins() : [] });
     return items.filter((i) => !NOT_HERE.includes(i.key)).slice(0, picksModel(typed) ? 1000 : 50);
   },
   history: (d) => d.talk?.history ?? [],
@@ -486,7 +536,7 @@ function lastSize(): { width: number; height: number; maximized: boolean } {
 }
 
 const webPreferences = { preload: path.join(import.meta.dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false };
-const ground = () => (nativeTheme.shouldUseDarkColors ? "#17171c" : "#f7f7f9");
+const ground = (theme = themeNow()) => (theme.id !== USUAL_THEME ? theme.colors.ground : nativeTheme.shouldUseDarkColors ? "#17171c" : "#f7f7f9");
 const icon = () => (process.platform === "linux" ? path.join(import.meta.dirname, "window", "icon.png") : undefined);
 /** A window shows this app's page and nothing else; a link opens in the browser. */
 function keepIn({ webContents }: BrowserWindow): void {
@@ -498,8 +548,11 @@ function keepIn({ webContents }: BrowserWindow): void {
 }
 
 /** The settings of a window's folder, in a window of their own beside it. */
-function openSettings(desk: Desk): void {
-  if (desk.settings) return desk.settings.focus();
+function openSettings(desk: Desk, section?: string): void {
+  if (desk.settings) {
+    if (section) desk.settings.webContents.send("settings", section);
+    return desk.settings.focus();
+  }
   const window = new BrowserWindow({ width: 880, height: 700, minWidth: 560, minHeight: 400, title: "Mandrill settings", icon: icon(), backgroundColor: ground(), webPreferences });
   desk.settings = window;
   keepIn(window);
@@ -507,7 +560,7 @@ function openSettings(desk: Desk): void {
   window.on("page-title-updated", (e) => e.preventDefault());
   window.on("focus", () => window.webContents.send("settings", null)); // a file may have been edited meanwhile
   window.on("closed", () => (desk.settings = null));
-  void window.loadFile(PAGE, { hash: "settings" });
+  void window.loadFile(PAGE, { hash: section ? `settings/${section}` : "settings" });
 }
 
 function newWindow(folder?: string): void {
@@ -527,6 +580,7 @@ function newWindow(folder?: string): void {
   const id = webContents.id;
   const desk = new Desk(window);
   desks.set(id, desk);
+  dress();
 
   keepIn(window);
   webContents.on("did-finish-load", () => {

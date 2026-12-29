@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { at, edit, EMPTY, insert, type EditKey, type EditorState } from "./editor.js";
 import { SPINNER } from "./graph.js";
 import type { Group, SessionRow } from "./held.js";
-import { ACCENT, MUTED, RUN_COLOR, STATUS_COLOR } from "./theme.js";
+import { ACCENT, MUTED, RUN_COLOR, STATUS_COLOR, WARN } from "./theme.js";
 
 /** The list of conversations (← on an empty prompt): its keys, as a function from state to state, and how it looks. */
 
@@ -131,7 +131,7 @@ const KEYS: [string, string][] = [
 
 function Mark({ row, frame }: { row: SessionRow; frame: number }) {
   if (row.state === "working") return <Text color={RUN_COLOR}>{SPINNER[frame % SPINNER.length]}</Text>;
-  if (row.state === "asks") return <Text color="yellow">✻</Text>;
+  if (row.state === "asks") return <Text color={WARN}>✻</Text>;
   return <Text color={row.state === "failed" ? STATUS_COLOR.failed : row.fresh ? STATUS_COLOR.passed : MUTED}>{row.fresh ? "✻" : "∙"}</Text>;
 }
 
@@ -145,7 +145,7 @@ export function Sessions({ state: s, rows: all, input, quitting, now, frame, wid
   let at = 0;
   const pointer = (on: boolean) => <Text color={ACCENT}>{on ? "❯ " : "  "}</Text>;
   rows.forEach((r, i) => {
-    if (r.group !== rows[i - 1]?.group) lines.push(...(i ? [<Text key={`gap-${r.group}`}> </Text>] : []), <Text key={r.group} bold color={r.group === "needs" ? "yellow" : undefined}>{TITLE[r.group]}</Text>);
+    if (r.group !== rows[i - 1]?.group) lines.push(...(i ? [<Text key={`gap-${r.group}`}> </Text>] : []), <Text key={r.group} bold color={r.group === "needs" ? WARN : undefined}>{TITLE[r.group]}</Text>);
     if (r === picked) at = lines.length;
     const said = r.state === "asks" && r.group === "pinned" ? `needs you · ${r.says}` : r.says;
     const when = age(now - r.at);
@@ -157,7 +157,7 @@ export function Sessions({ state: s, rows: all, input, quitting, now, frame, wid
           <Mark row={r} frame={frame} />{" "}
           <Text bold={r === picked || r.fresh} color={r === picked ? ACCENT : undefined}>{(r.title.length > name ? `${r.title.slice(0, name - 1)}…` : r.title).padEnd(name)}</Text>
           {"  "}
-          <Text color={r.state === "asks" ? "yellow" : MUTED}>{said.length > room ? `${said.slice(0, room - 1)}…` : said}</Text>
+          <Text color={r.state === "asks" ? WARN : MUTED}>{said.length > room ? `${said.slice(0, room - 1)}…` : said}</Text>
         </Text>
         <Box flexShrink={0} paddingLeft={1}><Text color={MUTED}>{when}</Text></Box>
       </Box>,
@@ -183,7 +183,7 @@ export function Sessions({ state: s, rows: all, input, quitting, now, frame, wid
         <Text wrap="truncate-end">
           <Text bold>Conversations</Text>
           {"  "}
-          <Text color={waiting ? "yellow" : MUTED}>{waiting} need{waiting === 1 ? "s" : ""} you</Text>
+          <Text color={waiting ? WARN : MUTED}>{waiting} need{waiting === 1 ? "s" : ""} you</Text>
           <Text color={MUTED}> · {count("working")} working · {count("done", "failed")} finished</Text>
         </Text>
       </Box>
@@ -203,9 +203,9 @@ export function Sessions({ state: s, rows: all, input, quitting, now, frame, wid
       )}
       <Box flexShrink={0} height={typed}>{input(s.editor, hint)}</Box>
       <Box paddingX={2} height={1} flexShrink={0}>
-        {quitting ? <Text color="yellow" wrap="truncate-end">{quitting}</Text>
+        {quitting ? <Text color={WARN} wrap="truncate-end">{quitting}</Text>
           : s.problem ? <Text color={STATUS_COLOR.failed} wrap="truncate-end">{s.problem}</Text>
-          : s.armed ? <Text color="yellow" wrap="truncate-end">ctrl+x again takes it off this list; /resume still has it</Text>
+          : s.armed ? <Text color={WARN} wrap="truncate-end">ctrl+x again takes it off this list; /resume still has it</Text>
           : <Text color={MUTED} wrap="truncate-end">{s.naming ? "enter saves the name · esc keeps the old one" : s.peek ? "enter sends · ↑↓ others · → opens · space or esc closes" : s.editor.text ? (FILTER.test(s.editor.text) ? "enter opens · ↑↓ pick · esc clears" : "enter starts it · esc clears") : "enter opens · space looks · type to start a new one · ctrl+x stops · esc back · ? keys"}</Text>}
       </Box>
     </Box>

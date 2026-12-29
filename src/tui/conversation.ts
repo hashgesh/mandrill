@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { homedir } from "node:os";
 import path from "node:path";
 import { modelSources, type ModelSource } from "../agents/models.js";
 import { ASK_ENV, type ApartMessage, type PermissionMessage, type PermissionReply, type WorkingMessage } from "../cli-ask.js";
@@ -12,6 +13,7 @@ import { loadMarkets } from "../skills/market.js";
 import { addedSources, loadSkills, type Skill } from "../skills/store.js";
 import { saveSetting, settingViews, type Scope, type SettingView, type Value } from "../core/settings.js";
 import { offlineChosen, tryConnection } from "../core/network.js";
+import { addTheme, findTheme } from "../core/theme-store.js";
 import { findRepoRoot, repoMarker, workPaths, type MandrillPaths } from "../core/paths.js";
 import { updateNotice } from "../core/update.js";
 import { branchNow } from "../graph/git.js";
@@ -218,6 +220,10 @@ export interface ConversationOptions {
   onPanel: (tab: Tab) => void;
   onProviders: () => void;
   onSettings: () => void;
+  /** Shows the themes to pick from. */
+  onThemes?: () => void;
+  /** Another theme is set, or the one in use has changed. */
+  onTheme?: () => void;
   onQuit: () => void;
   /** Text to have in the input, such as a message taken back. */
   onDraft: (text: string) => void;
@@ -551,6 +557,7 @@ export class Conversation {
       if ((path === "model" || path === "effort") && value !== null) this.keep({ [path]: undefined }); // else the pick made here would hide it
       said = saveSetting(this.o.paths, scope, path, value);
     });
+    if (path === "theme" && !wrong) this.o.onTheme?.();
     if (path === "effort" && !wrong) this.set({ effort: effortHere(this.o.paths) });
     if (path === "model" && !wrong) this.set({ model: process.env[MODEL_ENV] || loadConfig(this.o.paths.config).model });
     return wrong ? { ok: false, said: wrong } : { ok: true, said };
@@ -1089,6 +1096,16 @@ export class Conversation {
     if (action.kind === "panel") return this.o.onPanel(action.tab); // looked at and closed; nothing for the conversation
     if (action.kind === "providers") return this.o.onProviders();
     if (action.kind === "settings") return this.o.onSettings();
+    if (action.kind === "theme" && !action.use) return this.o.onThemes?.();
+    if (action.kind === "theme" || action.kind === "addTheme") {
+      try {
+        const id = action.kind === "theme" ? action.use! : addTheme(path.resolve(this.o.paths.root, action.file.replace(/^~(?=[\\/])/, homedir()))).id;
+        const { ok, said } = this.saveSetting("user", "theme", id);
+        return ok ? this.info(`The theme is ${findTheme(id).name}.`) : this.bad(said);
+      } catch (err) {
+        return this.bad((err as Error).message);
+      }
+    }
     if (this.o.onOpen && action.kind === "resume") {
       const found = this.sessions().find((s) => s.id.startsWith(action.target));
       return found ? this.o.onOpen(found.id) : this.bad(`No conversation ${action.target}; type /resume and a space to see them.`);

@@ -12,9 +12,11 @@ import { argHint, type Asked, atToken, ghostFor, menuItems, PICKS_PLUGIN, picksM
 import { askingIn, Conversation, helpText, type Busy, type ConversationState, type Entry, type Planning } from "./conversation.js";
 import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./editor.js";
-import { Gradient, Header, headerRows, Welcome } from "./banner.js";
+import { Gradient, Header, headerRows, tilde, Welcome } from "./banner.js";
 import { doSnapshot, FAST_DO_ID, graphLines, SPINNER, type DoStep, type Segment } from "./graph.js";
 import { Held, type Others } from "./held.js";
+import { openThemes, Themes, themesKey, themesPaste, shownTheme, type ThemesState } from "./themes.js";
+import { allThemes, currentTheme, removeTheme, saveTheme, themesDir } from "../core/theme-store.js";
 import type { SessionInfo } from "./session.js";
 import { openSessions, Sessions, sessionsKey, sessionsPaste, type SessionsState } from "./sessions.js";
 import { condense, quietLabel, quietWorking, runningTool } from "./condense.js";
@@ -26,7 +28,7 @@ import type { Skill } from "../skills/store.js";
 import { begin, paste, press, type Answering } from "./question.js";
 import { questionRows } from "./questionview.js";
 import { answerOf, choices, Permit, permitHeight, type PermitState } from "./permit.js";
-import { ACCENT, gradient, INK, MUTED, RUN_COLOR, SHELL_COLOR, STATUS_COLOR, SURFACE } from "./theme.js";
+import { ACCENT, applyTheme, CODE, gradient, INK, MUTED, RUN_COLOR, SHELL_COLOR, STATUS_COLOR, SURFACE, themeVersion, WARN } from "./theme.js";
 
 const TICK_MS = 1000;
 const MAX_SUGGESTIONS = 8;
@@ -91,6 +93,8 @@ export interface ViewProps {
   providers?: ProvidersState | null;
   /** /settings, likewise. */
   settings?: SettingsState | null;
+  /** /theme, likewise. */
+  themes?: ThemesState | null;
   /** For the /skill list; empty unless one is being typed. */
   skills?: Skill[];
   plugins?: PluginChoice[];
@@ -229,7 +233,7 @@ function PlanPanel(p: { snap: Snapshot; working: Working[] | null; following: bo
             </Text>
           ))}
           {cost > 0 && <Text color={MUTED}> · {usd(cost)}</Text>}
-          {out && !cut && <Text color="yellow"> · {out} out of view</Text>}
+          {out && !cut && <Text color={WARN}> · {out} out of view</Text>}
         </Text>
       </Box>
       <Text> </Text>
@@ -237,11 +241,11 @@ function PlanPanel(p: { snap: Snapshot; working: Working[] | null; following: bo
         {view.lines.slice(start, start + shown).map((segs, i) => (
           <Segments key={i} segs={segs.length ? segs : [{ text: " " }]} />
         ))}
-        {cut && <Text color="yellow">{out} out of view</Text>}
+        {cut && <Text color={WARN}>{out} out of view</Text>}
       </Box>
       {openRows.length > 0 && (
         <Box flexDirection="column" flexShrink={0} marginTop={1}>
-          <Text color="yellow">Not blocking, worth a look:</Text>
+          <Text color={WARN}>Not blocking, worth a look:</Text>
           {openRows.map((row, i) => (
             <Text key={i} color={MUTED} wrap="truncate-end">
               {row}
@@ -260,13 +264,13 @@ function markdownRows(line: string, width: number, fenced: boolean): ReactNode[]
   let bold = false;
   let code = false;
   return wrapRow(text, width).map((row, i) => {
-    if (fenced) return <Text key={i} color="#79c0ff">{row}</Text>;
+    if (fenced) return <Text key={i} color={CODE}>{row}</Text>;
     if (heading) return <Text key={i} bold color={ACCENT}>{row}</Text>;
     // Marks can open on one row and close on the next.
     const parts = row.split(/(`|\*\*)/).flatMap((t, j) => {
       if (t === "`") return (code = !code), [];
       if (t === "**" && !code) return (bold = !bold), [];
-      return t ? [<Text key={j} bold={bold} color={code ? "#79c0ff" : undefined}>{t}</Text>] : [];
+      return t ? [<Text key={j} bold={bold} color={code ? CODE : undefined}>{t}</Text>] : [];
     });
     return <Text key={i}>{parts}</Text>;
   });
@@ -281,7 +285,7 @@ function transcriptLines(all: Entry[], width: number, verbose: boolean, atWork: 
   const lines: ReactNode[] = [];
   entries.forEach((e, i) => {
     const place = { i: from + i, width, verbose, first: lines.length === 0, afterUser: entries[i - 1]?.kind === "user" };
-    const as = Object.values(place).join();
+    const as = `${Object.values(place).join()} ${themeVersion}`;
     let known = laid.get(e);
     if (known?.as !== as) laid.set(e, (known = { as, lines: entryLines(e, place) }));
     for (const line of known.lines) lines.push(line);
@@ -414,12 +418,12 @@ function InputBox({ editor, ghost, color, hintText, search, history, width }: { 
   if (search) {
     const found = searchHistory(history, search.query)[search.back];
     return (
-      <Box borderStyle="round" borderColor="yellow" paddingX={1} width={width}>
+      <Box borderStyle="round" borderColor={WARN} paddingX={1} width={width}>
         <Text wrap="truncate-end">
-          <Text color="yellow">(reverse-i-search) </Text>
+          <Text color={WARN}>(reverse-i-search) </Text>
           <Text bold>{search.query}</Text>
           <Text inverse> </Text>
-          <Text color="gray">{found === undefined ? "  no match" : `  ${found.split("\n")[0]}`}</Text>
+          <Text color={MUTED}>{found === undefined ? "  no match" : `  ${found.split("\n")[0]}`}</Text>
         </Text>
       </Box>
     );
@@ -450,17 +454,17 @@ function InputBox({ editor, ghost, color, hintText, search, history, width }: { 
                 {/* An earlier prompt's rest, greyed after the cursor: → or tab takes it. */}
                 {ghost ? (
                   <Text>
-                    <Text inverse color="gray">
+                    <Text inverse color={MUTED}>
                       {ghost[0]}
                     </Text>
-                    <Text color="gray">{ghost.slice(1)}</Text>
+                    <Text color={MUTED}>{ghost.slice(1)}</Text>
                   </Text>
                 ) : (
                   <Text inverse>{row[col] ?? " "}</Text>
                 )}
                 {row.slice(col + 1)}
-                {i === rows.length - 1 && hint && <Text color="gray">{hint}</Text>}
-                {!text && <Text color="gray">{hintText}</Text>}
+                {i === rows.length - 1 && hint && <Text color={MUTED}>{hint}</Text>}
+                {!text && <Text color={MUTED}>{hintText}</Text>}
               </Text>
             ) : (
               row
@@ -505,7 +509,7 @@ const STAGE_HINT = {
 /** The line under the input: where things stand and the keys that matter now. */
 /** What the list of conversations has to say, on the right of the hints. */
 function othersHint(o: Others): { text: string; color: string } {
-  if (o.waiting) return { text: `← ${o.waiting} need${o.waiting === 1 ? "s" : ""} you`, color: "yellow" };
+  if (o.waiting) return { text: `← ${o.waiting} need${o.waiting === 1 ? "s" : ""} you`, color: WARN };
   if (o.done) return { text: `← ${o.done} done`, color: STATUS_COLOR.passed };
   return { text: o.working ? `← ${o.working} working` : "← conversations", color: MUTED };
 }
@@ -516,7 +520,7 @@ function Hints(p: { others?: Others; planning: Planning; mode: "build" | "plan";
       <Box flexShrink={1} overflow="hidden">
         <Text color={MUTED} wrap="truncate-end">
           {p.quitArmed ? (
-            <Text color="yellow">Press ctrl+c again to exit{p.others && p.others.working + p.others.waiting > 0 ? "; the other conversations at work will stop" : ""}</Text>
+            <Text color={WARN}>Press ctrl+c again to exit{p.others && p.others.working + p.others.waiting > 0 ? "; the other conversations at work will stop" : ""}</Text>
           ) : p.notice ? (
             <Text color={STATUS_COLOR.passed}>{p.notice}</Text>
           ) : p.shell ? (
@@ -584,8 +588,8 @@ function Activity({ busy, at, now, frame, width }: { busy: Busy | null; at: Retu
 
 export function View(p: ViewProps) {
   // Questions wait behind a panel the user has opened, and behind a command to allow.
-  const asked = p.asked && !p.permit && !p.panel && !p.providers && !p.settings ? p.asked : null;
-  const menu = p.search || p.panel || p.providers || p.settings || p.permit || asked
+  const asked = p.asked && !p.permit && !p.panel && !p.providers && !p.settings && !p.themes ? p.asked : null;
+  const menu = p.search || p.panel || p.providers || p.settings || p.themes || p.permit || asked
     ? []
     : menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, effort: p.effort, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins });
   const ghost = menu.length || p.search || p.editor.cursor !== p.editor.text.length ? "" : ghostFor(p.editor.text, p.history);
@@ -598,14 +602,14 @@ export function View(p: ViewProps) {
   const questions = asked ? questionRows(asked.asked, asked.state, p.width, Math.max(5, body - 2)) : [];
   const status = p.status?.lines ?? [];
   const steps = p.permit || asked ? [] : todoRows(p.todo ?? []);
-  const fixed = 1 + steps.length + (p.permit ? permitRows : p.panel || p.providers || p.settings ? size.height : asked ? questions.length : inputRows + status.length + 1 + sugg); // activity, then the panel, or input box, status line and menu
+  const fixed = 1 + steps.length + (p.permit ? permitRows : p.panel || p.providers || p.settings || p.themes ? size.height : asked ? questions.length : inputRows + status.length + 1 + sugg); // activity, then the panel, or input box, status line and menu
   const rows = Math.max(0, body - fixed);
   // What is being written reads as what was said; what waits stands under it, greyed.
   const running = p.busy && p.steers && !p.writing?.trim() ? runningTool(p.busy.label, !!p.permit) : null;
   const live = p.writing?.trim() ? { kind: "answer" as const, text: p.writing } : running;
   // What goes on is laid out by itself, so that the rest need not be again.
   const names = p.busy && !live ? atWork(p.working, p.crew).names.map((n) => n.name).join("\n") : "";
-  const said = useMemo(() => transcriptLines(p.entries, p.width, p.verbose, names.split("\n")), [p.entries, p.width, p.verbose, names]);
+  const said = useMemo(() => transcriptLines(p.entries, p.width, p.verbose, names.split("\n")), [p.entries, p.width, p.verbose, names, themeVersion]);
   const all = [...said];
   if (live) all.push(...(said.length ? [<Text key="live-gap"> </Text>] : []), ...transcriptLines([live], p.width, p.verbose, [], p.entries.length));
   (p.queued ?? []).forEach((q, i) => all.push(<Text key={`queued-${i}`} color={MUTED} wrap="truncate-end">{` ❯ ${q.split("\n")[0]}`}</Text>));
@@ -634,7 +638,7 @@ export function View(p: ViewProps) {
         ) : shown.length ? (
           <Box flexDirection="column" height={rows} overflow="hidden">
             {shown}
-            {scroll > 0 && <Text color="yellow">  ↓ {scroll} more line(s) below · PgDn or the wheel to go down</Text>}
+            {scroll > 0 && <Text color={WARN}>  ↓ {scroll} more line(s) below · PgDn or the wheel to go down</Text>}
           </Box>
         ) : (
           <Welcome width={p.width} height={rows} plan={last ?? undefined} />
@@ -643,6 +647,8 @@ export function View(p: ViewProps) {
         <Activity busy={p.busy && !graphOn && !p.verbose ? { ...p.busy, label: quietLabel(p.busy.label) } : p.busy} at={atWork(graphOn || p.verbose ? p.working : quietWorking(p.working), p.crew)} now={p.now} frame={p.frame} width={p.width} />
         {p.permit ? (
           <Permit permit={p.permit} width={p.width} height={permitRows} />
+        ) : p.themes ? (
+          <Themes state={p.themes} width={p.width} height={size.height} dir={tilde(themesDir())} />
         ) : p.settings ? (
           <Settings state={p.settings} width={p.width} height={size.height} models={modelIds(p.models)} />
         ) : p.providers ? (
@@ -683,6 +689,7 @@ export interface LiveProps {
 const HELP = helpText([
   "/status opens a panel over the input: ←→ its tabs, esc closes it.",
   "/settings holds every setting, such as a certificate, a proxy or a model for work offline.",
+  "/theme shows the colours to choose from, and makes your own; /theme add <file> takes in another's.",
   "/providers adds model providers and their keys; /skills add <owner/repo> adds skills; /permissions says which commands run unasked.",
   "/run, /open, /resume, /model, /effort and /skill list what to pick from; type to narrow the list.",
   "Editing: ←→ move · alt+b/f by word · ctrl+a/e line start/end · ctrl+w/u/k delete · \\ then enter or alt+enter for a new line",
@@ -697,6 +704,7 @@ interface OnScreen {
   panel: (tab: Tab) => void;
   providers: () => void;
   settings: () => void;
+  themes: () => void;
   draft: (text: string) => void;
 }
 
@@ -704,7 +712,8 @@ interface OnScreen {
 function Live({ paths, packageName, version, model, initialPlan, continueLast }: LiveProps) {
   const { exit } = useApp();
   const none = () => {};
-  const onScreen = useRef<OnScreen>({ talk: null, panel: none, providers: none, settings: none, draft: none });
+  const onScreen = useRef<OnScreen>({ talk: null, panel: none, providers: none, settings: none, themes: none, draft: none });
+  const [, redraw] = useState(0);
   const [held] = useState(() => {
     let first = true;
     const all: Held = new Held((session) => {
@@ -723,6 +732,11 @@ function Live({ paths, packageName, version, model, initialPlan, continueLast }:
         onPanel: (tab) => here() && onScreen.current.panel(tab),
         onProviders: () => here() && onScreen.current.providers(),
         onSettings: () => here() && onScreen.current.settings(),
+        onThemes: () => here() && onScreen.current.themes(),
+        onTheme: () => {
+          applyTheme(currentTheme(paths.config));
+          redraw(themeVersion);
+        },
         onQuit: () => {
           const wait = all.mayQuit();
           if (wait) talk.note(wait);
@@ -832,6 +846,8 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
   const [panel, setPanel] = useState<PanelState | null>(null);
   const [providers, setProviders] = useState<ProvidersState | null>(null);
   const [settings, setSettings] = useState<SettingsState | null>(null);
+  const [themes, setThemes] = useState<ThemesState | null>(null);
+  const themeInUse = () => currentTheme(paths.config);
   const panelRef = useRef(panel);
   panelRef.current = panel;
   // The row picked and the words typed on it belong to one question.
@@ -861,6 +877,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       panel: (tab: Tab) => onPanel.current(tab),
       providers: () => onProviders.current(),
       settings: () => onSettings.current(),
+      themes: () => setThemes(openThemes(allThemes(), themeInUse().id)),
       draft: (text: string) => setEditor(at(text)),
     } satisfies OnScreen);
     return () => {
@@ -986,6 +1003,29 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
     if (!ok) return setSettings({ ...state, said: { ok, text: said } });
     setSettings({ ...state, views: talk.settings(), form: null, said: { ok, text: said || (wish.value === null ? "Taken back" : "Saved") } });
   };
+  const dress = ({ state, wish }: ReturnType<typeof themesKey>) => {
+    if (!wish) {
+      applyTheme(shownTheme(state)); // seen on the whole screen before it is chosen
+      return setThemes(state);
+    }
+    try {
+      if (wish.kind === "remove") {
+        removeTheme(wish.id);
+        if (wish.id === state.now) talk.saveSetting("user", "theme", null);
+        const left = { ...openThemes(allThemes(), themeInUse().id) };
+        applyTheme(shownTheme(left));
+        return setThemes(left);
+      }
+      if (wish.kind !== "close") {
+        const { ok, said } = talk.saveSetting("user", "theme", wish.kind === "save" ? saveTheme(wish.theme).id : wish.id);
+        if (!ok) throw new Error(said);
+      }
+    } catch (err) {
+      return setThemes({ ...state, problem: (err as Error).message });
+    }
+    applyTheme(themeInUse());
+    setThemes(null);
+  };
   onProviders.current = () => setProviders(openProviders(talk.providers()));
   const tryProvider = (name: string) => {
     const tell = (said: ProvidersState["tried"][string]) => setProviders((s) => s && { ...s, tried: { ...s.tried, [name]: said } });
@@ -1036,6 +1076,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
 
   usePaste((text) => {
     if (permit) return setPermit({ ...permit, picked: choices(permit.question).length - 1, note: permit.note + text.replace(/\s+/g, " ") });
+    if (themes) return dress({ state: themesPaste(themes, text) });
     if (settings) return setSettings(settingsPaste(settings, text));
     if (providers) return setProviders(providersPaste(providers, text));
     if (asked && !panel) return onAnswer({ state: paste(asked.asked, asked.state, text) });
@@ -1051,6 +1092,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       unselect();
       if (key.ctrl && ch === "c") return;
     }
+    if (themes && !permit) return dress(themesKey(themes, ch, key));
     if (settings && !permit) {
       const { state, wish } = settingsKey(settings, ch, key, modelIds(models));
       return change(state, wish);
@@ -1138,7 +1180,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       }
       return;
     }
-    const menu = menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, effort: s.effort, models, files: mentionFiles(), skills: typedSkills(), plugins: typedPlugins() });
+    const menu = menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, effort: s.effort, models, files: mentionFiles(), themes: editor.text.startsWith("/theme ") ? allThemes() : [], skills: typedSkills(), plugins: typedPlugins() });
     const picked = menu[Math.min(menuIdx, menu.length - 1)];
     const ghost = menu.length || editor.cursor !== editor.text.length ? "" : ghostFor(editor.text, history);
     if (key.tab) {
@@ -1216,6 +1258,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       panel={panel}
       providers={providers}
       settings={settings}
+      themes={themes}
       skills={typedSkills()}
       plugins={typedPlugins()}
       permit={permit}
@@ -1238,6 +1281,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
 }
 
 export async function runTui(props: LiveProps): Promise<void> {
+  applyTheme(currentTheme(props.paths.config));
   // Incremental: only changed lines are rewritten. 60: a key typed shows without waiting for the next of 30 frames.
   await render(<Live {...props} />, { alternateScreen: true, incrementalRendering: true, maxFps: 60, exitOnCtrlC: false }).waitUntilExit();
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Scope, SettingsOf, SettingView, Value } from "../shared.js";
+import { ThemePicker } from "./themes.js";
 import { ProviderList } from "./providers.js";
 
 const { mandrill } = window;
@@ -54,10 +55,10 @@ function Setting({ view: v, scope, project, save, said }: { view: SettingView; s
 }
 
 /** The window of the settings: every one of them, for the user or for the project it was opened from. */
-export function SettingsWindow() {
+export function SettingsWindow({ first }: { first?: string }) {
   const [of, setOf] = useState<SettingsOf | null>(null);
   const [scope, setScope] = useState<Scope>("user");
-  const [section, setSection] = useState("General");
+  const [section, setSection] = useState(first ?? "General");
   const [find, setFind] = useState("");
   const [said, setSaid] = useState<Record<string, { ok: boolean; said: string }>>({});
   const [reached, setReached] = useState<{ ok: boolean; said: string } | "trying" | null>(null);
@@ -65,7 +66,10 @@ export function SettingsWindow() {
   const read = useCallback(() => void mandrill.settings().then(setOf), []);
   useEffect(() => {
     read();
-    mandrill.onSettings(read);
+    mandrill.onSettings((wanted) => {
+      if (wanted) setFind(""), setSection(wanted);
+      read();
+    });
     void mandrill.modelNames().then(setModels);
   }, []);
   const save = (path: string, at: Scope, value: Value | null) =>
@@ -90,14 +94,14 @@ export function SettingsWindow() {
       <main>
         <header>
           <h1>{wanted.length ? "Found" : section}</h1>
-          {of.project && (
+          {of.project && (wanted.length > 0 || section !== "Look") && (
             <div className="scope" role="radiogroup" aria-label="Who it is for">
               {(["user", "project"] as const).map((k) => <button key={k} role="radio" aria-checked={scope === k} onClick={() => (setScope(k), setSaid({}))}>{k === "user" ? "For you, everywhere" : `For ${of.project}`}</button>)}
             </div>
           )}
         </header>
         {of.problem && <p className="problem">{of.problem}</p>}
-        {shown.map((v) => <Setting key={v.path} view={v} scope={at} project={of.project} save={save} said={said[v.path]} />)}
+        {!wanted.length && section === "Look" ? <ThemePicker seen={of} /> : shown.map((v) => <Setting key={v.path} view={v} scope={at} project={of.project} save={save} said={said[v.path]} />)}
         {!shown.length && !of.problem && <p className="none">No setting is called that.</p>}
         {!wanted.length && section === "Connection" && (
           <div className="try">

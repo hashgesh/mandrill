@@ -32,4 +32,5 @@
 - [x] Verbose kapalıyken Claude Code'daki gibi aynı yerde kalıp durumlar güncellensin
 - [x] Classifier'a rota: neleri soracağı, neye izin verip neyi reddedeceği belli olsun, yorum payı da kalsın
 - [x] Claude Code gibi sessionlar arası sol oka basınca geçiş ekranı
+- [x] Theme ayarlama ekranı (/theme)
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

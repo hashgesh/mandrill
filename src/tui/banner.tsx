@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { Box, Text } from "ink";
 import type { ReactNode } from "react";
 import { WORDMARK } from "./logo.js";
-import { ACCENT, gradient, MUTED } from "./theme.js";
+import { ACCENT, gradient, MUTED, WARN } from "./theme.js";
 
 /** The top of the TUI: one line with the name and the folder, and the big name only while there is nothing else to show. */
 
@@ -19,7 +19,7 @@ export const Gradient = ({ text, stops, span = 1, over = text.length }: { text: 
   </>
 );
 
-const tilde = (p: string) => (p.startsWith(homedir()) ? `~${p.slice(homedir().length)}` : p);
+export const tilde = (p: string) => (p.startsWith(homedir()) ? `~${p.slice(homedir().length)}` : p);
 
 const NOT_REPO = "Not a git repository: work is done here directly, without plans, checks or a review. !git init adds them.";
 
@@ -49,7 +49,7 @@ export function Header({ version, latest, root, model, isRepo, width }: { versio
         </Box>
       </Box>
       {!isRepo && (
-        <Text color="yellow" wrap="truncate-end">
+        <Text color={WARN} wrap="truncate-end">
           {NOT_REPO}
         </Text>
       )}

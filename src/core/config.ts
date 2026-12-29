@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { SEVERITIES } from "../review/findings.js";
 import { sessionsDir, userConfigFile } from "./paths.js";
+import { USUAL_THEME } from "./theme.js";
 import { readPermissions, SHELL_MODES, type ShellMode } from "./permissions.js";
 import { DECISIONS, GUIDE_LINE, LEVELS, tightened, TOPICS, type Level, type Policy, type Topic } from "./topics.js";
 import { configureNetwork, modelNow, NetworkSchema, networkProblems, offlineProblems, settleNetwork } from "./network.js";
@@ -33,6 +34,8 @@ export const ConfigSchema = z.object({
   effort: z.enum(EFFORTS).default("auto"),
   /** Model providers beside the built-in ones, and prices. */
   providers: ProvidersSchema.default({}),
+  /** The colours of the TUI and the desktop app: one of ours or a file of the user's (theme-store.ts); the user's own config only. */
+  theme: z.string().default(USUAL_THEME),
   /** Certificates, proxy, and work without the internet; the user's own config only. */
   network: NetworkSchema.prefault({}),
   /** The line under the input; the user's own config only, as it is a command that runs by itself. */
@@ -270,9 +273,9 @@ function chosen(file: Json, defaults: Json): Json {
 /** The project's settings on the user's. The project may be someone else's, so it loosens nothing the user made strict. */
 /**
  * Never taken from a project: who picks the certificates and the proxy can read what is sent, and the status line's
- * command runs without anyone being asked.
+ * command runs without anyone being asked. How the screens look is the user's own taste.
  */
-export const USER_ONLY = ["network", "statusLine"];
+export const USER_ONLY = ["network", "statusLine", "theme"];
 
 function together(user: Json, project: Json): Json {
   const all = layered(user, chosen(project, ConfigSchema.parse({})));

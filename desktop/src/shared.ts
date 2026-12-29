@@ -1,4 +1,5 @@
 import type { ProviderEdit, ProviderView } from "../../src/core/provider-edit.js";
+import type { Theme } from "../../src/core/theme.js";
 import type { Scope, SettingView, Value } from "../../src/core/settings.js";
 import type { Asked, MenuItem, ModelGroup } from "../../src/tui/commands.js";
 import type { ConversationState, Entry } from "../../src/tui/conversation.js";
@@ -74,6 +75,12 @@ export interface SettingsOf {
   problem: string;
 }
 
+export interface ThemesOf {
+  themes: Theme[];
+  /** The one in use. */
+  now: string;
+}
+
 export interface Bridge {
   platform: string;
   version(): Promise<string>;
@@ -128,8 +135,18 @@ export interface Bridge {
   modelNames(): Promise<string[]>;
   /** Asks for a file; its path, or null. */
   pickFile(): Promise<string | null>;
-  /** The settings may have changed elsewhere. */
-  onSettings(listener: () => void): void;
+  /** The settings may have changed elsewhere; or a section of them is asked for. */
+  onSettings(listener: (section: string | null) => void): void;
+  themes(): Promise<ThemesOf>;
+  /** Shows one on every window without keeping it; null goes back to the one in use. */
+  tryTheme(theme: Theme | null): Promise<void>;
+  /** Keeps one of the user's own and uses it. What is wrong with it, or "". */
+  saveTheme(theme: Theme): Promise<string>;
+  removeTheme(id: string): Promise<string>;
+  /** Asks for a file, takes it in and uses it; null when none was picked. */
+  addTheme(): Promise<string | null>;
+  showThemeFile(id: string): Promise<void>;
+  onTheme(listener: (theme: Theme) => void): void;
   /** All of it at first, then what changed. */
   onProject(listener: (p: Partial<Project>) => void): void;
   onSaid(listener: (s: Said) => void): void;

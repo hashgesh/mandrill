@@ -2,7 +2,7 @@ import { Box, Text } from "ink";
 import { TOPIC_WORDS } from "../core/topics.js";
 import type { PermissionAnswer, PermissionQuestion } from "../work/shell.js";
 import { wrapRow } from "./data.js";
-import { ACCENT, MUTED } from "./theme.js";
+import { ACCENT, CODE, MUTED } from "./theme.js";
 
 /** A command an agent wants to run, put to the user in place of the input. */
 
@@ -59,7 +59,7 @@ export function Permit({ permit: p, width, height }: { permit: PermitState; widt
         )}
         <Text> </Text>
         {commandRows(q, width, Math.max(1, height - around(q))).map((row, i) => (
-          <Text key={i} color="#79c0ff" wrap="truncate-end">
+          <Text key={i} color={CODE} wrap="truncate-end">
             {"  "}
             {row || " "}
           </Text>

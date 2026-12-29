@@ -1,7 +1,7 @@
 import { Box, Text } from "ink";
 import type { ProviderEdit, ProviderView } from "../core/provider-edit.js";
 import { edit, at, insert, type EditKey, type EditorState } from "./editor.js";
-import { ACCENT, MUTED, STATUS_COLOR } from "./theme.js";
+import { ACCENT, MUTED, STATUS_COLOR, WARN } from "./theme.js";
 
 /** The /providers screen, in place of the input: the providers there are, and a form for one. Keys are typed here, never into the conversation. */
 
@@ -145,7 +145,7 @@ export function Providers({ state: s, width, height }: { state: ProvidersState; 
         {problem ? (
           <Text color={STATUS_COLOR.failed} wrap="truncate-end">{problem.split("\n")[0]}</Text>
         ) : s.removing ? (
-          <Text color="yellow" wrap="truncate-end">Press d again to remove what you set for {s.removing}, its key included</Text>
+          <Text color={WARN} wrap="truncate-end">Press d again to remove what you set for {s.removing}, its key included</Text>
         ) : (
           <Text color={MUTED} wrap="truncate-end">{form ? "↑↓ or tab move · enter goes on and saves at the end · esc back" : "enter changes · a add · t try · m its models · d remove · esc closes"}</Text>
         )}
