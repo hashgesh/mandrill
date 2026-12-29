@@ -651,7 +651,12 @@ async function openTui(planId: string | undefined, continueLast = false): Promis
   const paths = workPaths(process.cwd());
   if (planId) loadGraph(paths, planId); // fail here, with the usual message, on an unknown id
   // Loaded only here, so other commands don't pay for React.
+  // React picks its fast build by NODE_ENV as it loads; the commands started from here must not get that.
+  const env = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
   const { runTui } = await import("./tui/app.js");
+  if (env === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = env;
   await runTui({ paths, packageName, version, model: loadConfig(paths.config).model, initialPlan: planId, continueLast });
 }
 

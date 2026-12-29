@@ -1,5 +1,5 @@
 import { Box, render, renderToString, Text, useAnimation, useApp, useInput, usePaste, useStdin, useWindowSize } from "ink";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { TodoItem } from "../chat/events.js";
 import type { MandrillPaths } from "../core/paths.js";
 import type { OpenPoint } from "../graph/open.js";
@@ -268,114 +268,128 @@ function markdownRows(line: string, width: number, fenced: boolean): ReactNode[]
   });
 }
 
-/** The conversation as screen lines: what was typed on a filled row, ● a step, its output indented under it. */
-function transcriptLines(all: Entry[], width: number, verbose: boolean, atWork: string[] = []): ReactNode[] {
+/** The lines of each entry as last laid out: what was said does not change, and the screen is drawn many times a second. */
+const laid = new WeakMap<Entry, { as: string; lines: ReactNode[] }>();
+
+/** The conversation as screen lines. `from`: the number its first entry goes by, for the lines' keys. */
+function transcriptLines(all: Entry[], width: number, verbose: boolean, atWork: string[] = [], from = 0): ReactNode[] {
   const entries = verbose ? all : condense(all, atWork);
   const lines: ReactNode[] = [];
-  const gap = (key: string) => lines.length > 0 && lines.push(<Text key={`${key}-gap`}> </Text>);
   entries.forEach((e, i) => {
-    if (e.kind === "answer") {
-      gap(`${i}`);
-      let fenced = false;
-      e.text.split("\n").forEach((line, j) => {
-        if (/^\s*```/.test(line)) return void (fenced = !fenced);
-        for (const [k, row] of markdownRows(line, width - 4, fenced).entries()) {
-          lines.push(<Text key={`${i}-${j}-${k}`} wrap="truncate-end">{"  "}{line ? row : " "}</Text>);
-        }
-      });
-      return;
-    }
-    if (e.kind === "tool") {
-      gap(`${i}`);
-      lines.push(
-        <Text key={`${i}-title`} wrap="truncate-end">
-          <Text color={e.tool?.now ? MUTED : e.tool?.bad ? STATUS_COLOR.failed : STATUS_COLOR.passed}>● </Text>
-          <Text bold>{e.text}</Text>
-        </Text>,
-      );
-      const detail = (e.tool?.detail ?? "").split("\n").filter((l, j, all) => l || all.length > 1 || j > 0);
-      const most = verbose ? Infinity : e.tool?.diff ? DIFF_ROWS : OUTPUT_ROWS;
-      // A change is read from its start, output from its end.
-      const shown = detail.length <= most ? detail : e.tool?.diff ? detail.slice(0, most) : detail.slice(-most);
-      const rest = detail.length - shown.length;
-      const more = <Text key={`${i}-more`} color={MUTED} wrap="truncate-end">{`     … ${rest} more line(s), ctrl+o shows them`}</Text>;
-      if (rest && !e.tool?.diff) lines.push(more);
-      shown.forEach((l, j) => {
-        const mark = e.tool?.diff ? l[0] : "";
-        lines.push(
-          <Text key={`${i}-${j}`} color={mark === "+" ? STATUS_COLOR.passed : mark === "-" ? STATUS_COLOR.failed : MUTED} wrap="truncate-end">
-            {j === 0 && !(rest && !e.tool?.diff) ? "  ⎿  " : "     "}
-            {l.replaceAll("\t", "  ") || " "}
-          </Text>,
-        );
-      });
-      if (rest && e.tool?.diff) lines.push(more);
-      return;
-    }
-    // Long rows wrap beside their mark; an agent's tool call stays one row, so results stand out.
-    const rows = e.text.split("\n").flatMap((row) => (/ › /.test(row) ? [row] : wrapRow(row, Math.max(20, width - 5))));
-    if (e.kind === "user" || e.kind === "ask" || e.kind === "step" || entries[i - 1]?.kind === "user" || (!verbose && e.own && e.kind === "out")) gap(`${i}`);
-    rows.forEach((row, j) => {
-      const key = `${i}-${j}`;
-      const first = j === 0;
-      if (e.kind === "user") {
-        const text = `${first ? (e.shell ? "! " : "❯ ") : "  "}${row}`;
-        lines.push(
-          <Text key={key} backgroundColor={SURFACE} color={INK} wrap="truncate-end">
-            <Text color={e.shell ? SHELL_COLOR : ACCENT} bold>{` ${text.slice(0, 2)}`}</Text>
-            {text.slice(2).padEnd(width - 3)}
-          </Text>,
-        );
-      } else if (e.kind === "ask") {
-        lines.push(
-          <Text key={key} wrap="truncate-end">
-            <Text color={gradient(0.6, stopsOf("Silverback"))}>▌ </Text>
-            <Text bold={first}>{row}</Text>
-          </Text>,
-        );
-      } else if (e.kind === "step") {
-        lines.push(
-          <Text key={key} wrap="truncate-end">
-            <Text color={ACCENT}>{first ? "● " : "  "}</Text>
-            <Text bold>{row}</Text>
-          </Text>,
-        );
-        if (verbose && e.command && j === rows.length - 1) {
-          lines.push(
-            <Text key={`${key}-command`} color={MUTED} wrap="truncate-end">
-              {"    $ "}
-              {e.command}
-            </Text>,
-          );
-        }
-      } else if (e.kind === "ok" || e.kind === "bad") {
-        lines.push(
-          <Text key={key} color={e.kind === "ok" ? STATUS_COLOR.passed : STATUS_COLOR.failed} wrap="truncate-end">
-            {first ? (e.kind === "ok" ? "  ✔ " : "  ✘ ") : "    "}
-            {row}
-          </Text>,
-        );
-      } else {
-        const call = /^\s*(\S+) › (.*)$/.exec(row);
-        lines.push(
-          call && e.own && !verbose ? (
-            <Text key={key} color={MUTED} wrap="truncate-end">{`● ${call[2]} (ctrl+o to expand)`}</Text>
-          ) : /^ {2}⎿ /.test(row) ? (
-            <Text key={key} color={MUTED} wrap="truncate-end">{`${e.own ? "" : "    "}${row}`}</Text>
-          ) : call ? (
-            <Text key={key} color={MUTED} wrap="truncate-end">
-              {"    "}
-              <Text color={gradient(0.5, stopsOf(call[1]!))}>{call[1]}</Text> {call[2]}
-            </Text>
-          ) : (
-            <Text key={key} color={e.kind === "info" ? MUTED : undefined} wrap="truncate-end">
-              {e.kind === "info" ? "  " : "    "}
-              {row}
-            </Text>
-          ),
-        );
+    const place = { i: from + i, width, verbose, first: lines.length === 0, afterUser: entries[i - 1]?.kind === "user" };
+    const as = Object.values(place).join();
+    let known = laid.get(e);
+    if (known?.as !== as) laid.set(e, (known = { as, lines: entryLines(e, place) }));
+    for (const line of known.lines) lines.push(line);
+  });
+  return lines;
+}
+
+/** One entry: what was typed on a filled row, ● a step, its output indented under it. */
+function entryLines(e: Entry, { i, width, verbose, first: atTop, afterUser }: { i: number; width: number; verbose: boolean; first: boolean; afterUser: boolean }): ReactNode[] {
+  const lines: ReactNode[] = [];
+  const gap = (key: string) => (!atTop || lines.length > 0) && lines.push(<Text key={`${key}-gap`}> </Text>);
+  if (e.kind === "answer") {
+    gap(`${i}`);
+    let fenced = false;
+    e.text.split("\n").forEach((line, j) => {
+      if (/^\s*```/.test(line)) return void (fenced = !fenced);
+      for (const [k, row] of markdownRows(line, width - 4, fenced).entries()) {
+        lines.push(<Text key={`${i}-${j}-${k}`} wrap="truncate-end">{"  "}{line ? row : " "}</Text>);
       }
     });
+    return lines;
+  }
+  if (e.kind === "tool") {
+    gap(`${i}`);
+    lines.push(
+      <Text key={`${i}-title`} wrap="truncate-end">
+        <Text color={e.tool?.now ? MUTED : e.tool?.bad ? STATUS_COLOR.failed : STATUS_COLOR.passed}>● </Text>
+        <Text bold>{e.text}</Text>
+      </Text>,
+    );
+    const detail = (e.tool?.detail ?? "").split("\n").filter((l, j, all) => l || all.length > 1 || j > 0);
+    const most = verbose ? Infinity : e.tool?.diff ? DIFF_ROWS : OUTPUT_ROWS;
+    // A change is read from its start, output from its end.
+    const shown = detail.length <= most ? detail : e.tool?.diff ? detail.slice(0, most) : detail.slice(-most);
+    const rest = detail.length - shown.length;
+    const more = <Text key={`${i}-more`} color={MUTED} wrap="truncate-end">{`     … ${rest} more line(s), ctrl+o shows them`}</Text>;
+    if (rest && !e.tool?.diff) lines.push(more);
+    shown.forEach((l, j) => {
+      const mark = e.tool?.diff ? l[0] : "";
+      lines.push(
+        <Text key={`${i}-${j}`} color={mark === "+" ? STATUS_COLOR.passed : mark === "-" ? STATUS_COLOR.failed : MUTED} wrap="truncate-end">
+          {j === 0 && !(rest && !e.tool?.diff) ? "  ⎿  " : "     "}
+          {l.replaceAll("\t", "  ") || " "}
+        </Text>,
+      );
+    });
+    if (rest && e.tool?.diff) lines.push(more);
+    return lines;
+  }
+  // Long rows wrap beside their mark; an agent's tool call stays one row, so results stand out.
+  const rows = e.text.split("\n").flatMap((row) => (/ › /.test(row) ? [row] : wrapRow(row, Math.max(20, width - 5))));
+  if (e.kind === "user" || e.kind === "ask" || e.kind === "step" || afterUser || (!verbose && e.own && e.kind === "out")) gap(`${i}`);
+  rows.forEach((row, j) => {
+    const key = `${i}-${j}`;
+    const first = j === 0;
+    if (e.kind === "user") {
+      const text = `${first ? (e.shell ? "! " : "❯ ") : "  "}${row}`;
+      lines.push(
+        <Text key={key} backgroundColor={SURFACE} color={INK} wrap="truncate-end">
+          <Text color={e.shell ? SHELL_COLOR : ACCENT} bold>{` ${text.slice(0, 2)}`}</Text>
+          {text.slice(2).padEnd(width - 3)}
+        </Text>,
+      );
+    } else if (e.kind === "ask") {
+      lines.push(
+        <Text key={key} wrap="truncate-end">
+          <Text color={gradient(0.6, stopsOf("Silverback"))}>▌ </Text>
+          <Text bold={first}>{row}</Text>
+        </Text>,
+      );
+    } else if (e.kind === "step") {
+      lines.push(
+        <Text key={key} wrap="truncate-end">
+          <Text color={ACCENT}>{first ? "● " : "  "}</Text>
+          <Text bold>{row}</Text>
+        </Text>,
+      );
+      if (verbose && e.command && j === rows.length - 1) {
+        lines.push(
+          <Text key={`${key}-command`} color={MUTED} wrap="truncate-end">
+            {"    $ "}
+            {e.command}
+          </Text>,
+        );
+      }
+    } else if (e.kind === "ok" || e.kind === "bad") {
+      lines.push(
+        <Text key={key} color={e.kind === "ok" ? STATUS_COLOR.passed : STATUS_COLOR.failed} wrap="truncate-end">
+          {first ? (e.kind === "ok" ? "  ✔ " : "  ✘ ") : "    "}
+          {row}
+        </Text>,
+      );
+    } else {
+      const call = /^\s*(\S+) › (.*)$/.exec(row);
+      lines.push(
+        call && e.own && !verbose ? (
+          <Text key={key} color={MUTED} wrap="truncate-end">{`● ${call[2]} (ctrl+o to expand)`}</Text>
+        ) : /^ {2}⎿ /.test(row) ? (
+          <Text key={key} color={MUTED} wrap="truncate-end">{`${e.own ? "" : "    "}${row}`}</Text>
+        ) : call ? (
+          <Text key={key} color={MUTED} wrap="truncate-end">
+            {"    "}
+            <Text color={gradient(0.5, stopsOf(call[1]!))}>{call[1]}</Text> {call[2]}
+          </Text>
+        ) : (
+          <Text key={key} color={e.kind === "info" ? MUTED : undefined} wrap="truncate-end">
+            {e.kind === "info" ? "  " : "    "}
+            {row}
+          </Text>
+        ),
+      );
+    }
   });
   return lines;
 }
@@ -573,7 +587,11 @@ export function View(p: ViewProps) {
   // What is being written reads as what was said; what waits stands under it, greyed.
   const running = p.busy && p.steers && !p.writing?.trim() ? runningTool(p.busy.label, !!p.permit) : null;
   const live = p.writing?.trim() ? { kind: "answer" as const, text: p.writing } : running;
-  const all = transcriptLines(live ? [...p.entries, live] : p.entries, p.width, p.verbose, p.busy ? atWork(p.working, p.crew).names.map((n) => n.name) : []);
+  // What goes on is laid out by itself, so that the rest need not be again.
+  const names = p.busy && !live ? atWork(p.working, p.crew).names.map((n) => n.name).join("\n") : "";
+  const said = useMemo(() => transcriptLines(p.entries, p.width, p.verbose, names.split("\n")), [p.entries, p.width, p.verbose, names]);
+  const all = [...said];
+  if (live) all.push(...(said.length ? [<Text key="live-gap"> </Text>] : []), ...transcriptLines([live], p.width, p.verbose, [], p.entries.length));
   (p.queued ?? []).forEach((q, i) => all.push(<Text key={`queued-${i}`} color={MUTED} wrap="truncate-end">{` ❯ ${q.split("\n")[0]}`}</Text>));
   const scroll = Math.min(p.scroll, Math.max(0, all.length - rows));
   // When scrolled up, the last row says how much is below.
@@ -1093,6 +1111,6 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
 }
 
 export async function runTui(props: LiveProps): Promise<void> {
-  // Incremental: only changed lines are rewritten.
-  await render(<Live {...props} />, { alternateScreen: true, incrementalRendering: true, exitOnCtrlC: false }).waitUntilExit();
+  // Incremental: only changed lines are rewritten. 60: a key typed shows without waiting for the next of 30 frames.
+  await render(<Live {...props} />, { alternateScreen: true, incrementalRendering: true, maxFps: 60, exitOnCtrlC: false }).waitUntilExit();
 }

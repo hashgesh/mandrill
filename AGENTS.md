@@ -83,6 +83,9 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   fetches that on first start (`desktop/src/claude.ts`) and names it to the CLI in `MANDRILL_CLAUDE_PATH`.
 - The desktop app is packed in one file (`asar`), and its Windows installer replaces the older version itself (`desktop/assets/installer.nsh`);
   `desktop/installer-test.ps1` installs, updates and uninstalls it on Windows in `desktop.yml`.
+- The screens are drawn many times a second, so what they do each time stays small: no waiting for git (`branchNow`, not `currentBranch`), files read
+  again only when their `fileStamp` changed (`src/tui/data.ts`), entries laid out once (`laid` in `app.tsx`; an entry is never changed in place), and
+  the desktop window gets only the parts of `Project` that changed. The TUI loads React's production build (`openTui`); what it starts must not inherit that `NODE_ENV`.
 - `files.ts` tools keep the SDK tools' names and inputs, since the policy judges by them.
 - Every model call goes through `runQuery` (`src/agents/sdk.ts`): it links cancellation,
   normalizes failures, and is the only ledger recorder. Orchestrators take injectable

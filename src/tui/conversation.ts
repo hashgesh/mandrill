@@ -12,13 +12,14 @@ import { loadMarkets } from "../skills/market.js";
 import { addedSources, loadSkills, type Skill } from "../skills/store.js";
 import { saveSetting, settingViews, type Scope, type SettingView, type Value } from "../core/settings.js";
 import { offlineChosen, tryConnection } from "../core/network.js";
-import { findRepoRoot, workPaths, type MandrillPaths } from "../core/paths.js";
+import { findRepoRoot, repoMarker, workPaths, type MandrillPaths } from "../core/paths.js";
 import { updateNotice } from "../core/update.js";
+import { branchNow } from "../graph/git.js";
 import { currentBranch } from "../graph/merge.js";
 import { renderPlanMarkdown } from "../graph/render.js";
 import type { Graph, GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
-import { readLedger, SESSION_ENV } from "../obs/ledger.js";
+import { SESSION_ENV, spentIn } from "../obs/ledger.js";
 import type { PermissionAnswer, PermissionQuestion } from "../work/shell.js";
 import { plain } from "../work/plain.js";
 import type { Working } from "./agents.js";
@@ -217,7 +218,10 @@ export interface ConversationOptions {
   onDraft: (text: string) => void;
 }
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** How long the pieces of an answer gather before a screen is told. */
+const WRITING_MS = 40;
+
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 const AT_WORK: Record<string, string> = { plan: "planning", review: "reviewing", index: "indexing", describe: "reading the project", do: "working", skill: "working", run: "run" };
 /** The agent a command starts with, shown until its output names one. */
@@ -343,7 +347,7 @@ export class Conversation {
     const { session } = this.state;
     this.meter = loadChat(root, session)?.meter ?? null;
     try {
-      this.costUsd = readLedger(ledger).entries.reduce((sum, e) => sum + (e.type === "agent" && e.ctx.session === session ? e.costUsd : 0), 0);
+      this.costUsd = spentIn(ledger, session);
     } catch {
       // Counted when it can be read again.
     }
@@ -367,6 +371,8 @@ export class Conversation {
       return; // told where the config is used
     }
     if (this.state.effort !== config.effort) this.set({ effort: config.effort }); // another window may have changed it
+    const branch = isRepo ? await branchNow(paths.root) : null;
+    if (drawing.signal.aborted) return;
     const { enabled, command, padding, refreshInterval } = config.statusLine;
     const show = (lines: string[], own: boolean) => !drawing.signal.aborted && !same(this.state.status, { lines, own, padding }) && this.set({ status: { lines, own, padding } });
     const facts: StatusFacts = {
@@ -377,7 +383,7 @@ export class Conversation {
       effort: effortOf(config),
       effortSet: config.effort !== "auto",
       startedAt: this.startedAt, now: Date.now(),
-      branch: isRepo ? currentBranch(paths.root) : null,
+      branch,
       meter: this.meter, costUsd: this.costUsd,
     };
     if (this.o.statusBar) {
@@ -426,11 +432,17 @@ export class Conversation {
   private set(change: Partial<ConversationState>): void {
     this.state = { ...this.state, ...change };
     if (this.told) return;
+    // An answer comes in many small pieces a second: they are shown some at a time.
+    if (Object.keys(change).join() === "writing") return void (this.gathering ??= setTimeout(() => this.tell(), WRITING_MS));
     this.told = true;
-    queueMicrotask(() => {
-      this.told = false;
-      for (const l of this.listeners) l();
-    });
+    queueMicrotask(() => this.tell());
+  }
+  private gathering: NodeJS.Timeout | null = null;
+  private tell(): void {
+    if (this.gathering) clearTimeout(this.gathering);
+    this.gathering = null;
+    this.told = false;
+    for (const l of this.listeners) l();
   }
 
   private add(...e: Entry[]): void {
@@ -445,10 +457,14 @@ export class Conversation {
   private bad = (text: string) => this.add({ kind: "bad", text });
 
   /** Reads what the run writes. Sets state only on change, so an idle screen is not redrawn. */
+  private marker: string | null | undefined;
   private tick(): void {
     const { paths } = this.o;
     const change: Partial<ConversationState> = {};
-    const isRepo = findRepoRoot(paths.root) !== null; // !git init can change it
+    // !git init can change it. Git itself is asked only when the disk looks different, or it said no before.
+    const marker = repoMarker(paths.root);
+    const isRepo = marker !== this.marker || (marker && !this.state.isRepo) ? findRepoRoot(paths.root) !== null : this.state.isRepo;
+    this.marker = marker;
     if (isRepo !== this.state.isRepo) {
       change.isRepo = isRepo;
       const now = workPaths(paths.root);

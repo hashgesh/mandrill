@@ -49,7 +49,8 @@ function File({ file: f, open }: { file: ChangedFile; open: boolean }) {
 }
 
 /** `plan`: that plan's branch instead of the uncommitted changes. `turn` changes when they may have. */
-export function ChangesView({ project, plan, turn, onChanged, onClose }: { project: Project; plan: string | null; turn: number; onChanged: () => void; onClose: () => void }) {
+export const CHANGES = ["busy", "root"] as const;
+export const ChangesView = memo(function ChangesView({ project, plan, turn, onChanged, onClose }: { project: Pick<Project, (typeof CHANGES)[number]>; plan: string | null; turn: number; onChanged: () => void; onClose: () => void }) {
   const [changes, setChanges] = useState<Changes | null>(null);
   const [problem, setProblem] = useState("");
   const [message, setMessage] = useState("");
@@ -128,7 +129,7 @@ export function ChangesView({ project, plan, turn, onChanged, onClose }: { proje
       )}
     </section>
   );
-}
+});
 
 /** What the main process said went wrong, without Electron's words around it. */
 const reason = (err: unknown) => (err as Error).message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");

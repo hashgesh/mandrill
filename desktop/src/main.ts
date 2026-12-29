@@ -12,9 +12,8 @@ import { offlineChosen, standIn, tryConnection } from "mandrill-cli/dist/core/ne
 import { workPaths, type MandrillPaths } from "mandrill-cli/dist/core/paths.js";
 import { providerViews, removeProvider, saveProvider } from "mandrill-cli/dist/core/provider-edit.js";
 import { saveSetting, settingViews, type Scope, type Value } from "mandrill-cli/dist/core/settings.js";
-import { branchExists } from "mandrill-cli/dist/graph/git.js";
+import { branchNow, hasBranch } from "mandrill-cli/dist/graph/git.js";
 import { loadState } from "mandrill-cli/dist/graph/store.js";
-import { currentBranch } from "mandrill-cli/dist/graph/merge.js";
 import { summarize } from "mandrill-cli/dist/graph/troop.js";
 import { agentFor } from "mandrill-cli/dist/graph/crew.js";
 import { menuItems, PICKS_PLUGIN, picksModel, type ModelChoice } from "mandrill-cli/dist/tui/commands.js";
@@ -82,7 +81,7 @@ class Desk {
     });
     this.talk = talk;
     this.sessions = talk.sessions();
-    this.off = talk.subscribe(() => (this.telling ??= setTimeout(() => this.tell(), TELL_MS)));
+    this.off = talk.subscribe(this.tellSoon);
     talk.start();
     this.window.setTitle(path.basename(paths.root));
     remember(paths.root);
@@ -126,15 +125,41 @@ class Desk {
     this.notice = null;
   }
 
-  /** The shown plan's branch, and what it can be merged into: a finished plan, when nothing runs. */
+  /** What was last sent of the project: only what changed since goes to the window. */
+  private told: Project | null = null;
+  /** The shown plan's branch as git last said, and whether it is being asked now. */
+  private known: { plan: string; branch: Project["branch"] } = { plan: "", branch: null };
+  private looking = false;
+  private lookAgain = false;
+  /** The shown plan's branch, and what it can be merged into: a finished plan, when nothing runs. Git is not waited for: the window is told when it has answered. */
   private branch(): Project["branch"] {
     const { snap, busy, isRepo } = this.talk!.state;
     const { root } = this.talk!.o.paths;
-    if (!isRepo || !snap?.state || busy || !branchExists(root, `mandrill/${snap.graph.id}`)) return null;
+    if (!isRepo || !snap?.state || busy) {
+      this.known = { plan: "", branch: null }; // work may change it
+      return null;
+    }
+    const plan = snap.graph.id;
     const done = summarize(snap.state).done && snap.state.finalReview?.passed !== false;
-    const into = done ? currentBranch(root) : null;
-    return { into: into === `mandrill/${snap.graph.id}` ? null : into };
+    if (this.looking) this.lookAgain = true;
+    else void this.lookForBranch(root, plan, done);
+    return this.known.plan === plan ? this.known.branch : null;
   }
+  private async lookForBranch(root: string, plan: string, done: boolean): Promise<void> {
+    this.looking = true;
+    this.lookAgain = false;
+    const { talk } = this;
+    const [there, into] = await Promise.all([hasBranch(root, `mandrill/${plan}`), done ? branchNow(root) : null]);
+    this.looking = false;
+    if (talk !== this.talk) return void this.tellSoon();
+    const branch = there ? { into: into === `mandrill/${plan}` ? null : into } : null;
+    const news = JSON.stringify({ plan, branch }) !== JSON.stringify(this.known);
+    this.known = { plan, branch };
+    if (news || this.lookAgain) this.tellSoon();
+  }
+  private tellSoon = () => {
+    if (this.talk) this.telling ??= setTimeout(() => this.tell(), TELL_MS);
+  };
 
   /** Tells the window what is new; `all` after it was loaded or given another folder. */
   tell(all = false): void {
@@ -178,7 +203,11 @@ class Desk {
       stage: planning?.stage === "reviewing" || planning?.stage === "following" ? planning.stage : null,
       apart: planning?.stage === "following" && !!planning.apart,
     };
-    this.send("project", project);
+    // Unchanged parts stay the window's own, so that it need not draw them again.
+    const { told } = this;
+    const news = all || !told ? project : Object.fromEntries(Object.entries(project).filter(([k, v]) => { const was = told[k as keyof Project]; return v !== was && JSON.stringify(v) !== JSON.stringify(was); }));
+    this.told = project;
+    this.send("project", news satisfies Partial<Project>);
     this.notify(project, entries.findLast((e) => e.kind === "bad" || e.kind === "ok" || e.kind === "answer"));
   }
 }

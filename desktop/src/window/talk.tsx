@@ -25,14 +25,14 @@ function Code({ children }: { children?: React.ReactNode }) {
 }
 
 /** Links open in the browser; images would be fetched from anywhere, so only their text is shown. */
-const Prose = ({ text }: { text: string }) => (
+export const Prose = memo(({ text }: { text: string }) => (
   <Markdown
     remarkPlugins={[remarkGfm]}
     components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>, pre: ({ children }) => <Code>{children}</Code>, img: ({ alt }) => <em>{alt}</em>, table: ({ children }) => <div className="table"><table>{children}</table></div> }}
   >
     {text}
   </Markdown>
-);
+));
 
 const LOG = /^\s*([\w-]+) › (.*)$/;
 
@@ -66,8 +66,31 @@ function Tool({ title, tool, verbose }: { title: string; tool: NonNullable<Entry
   );
 }
 
+/**
+ * Markdown cut where a paragraph or heading starts after an empty line outside of code, so that each piece reads the same by itself.
+ * While an answer is being written only its last piece changes, and only that is read again.
+ */
+export function pieces(text: string): string[] {
+  // A link's address or HTML can reach over empty lines.
+  if (/^ {0,3}(?:\[[^\]]+\]:|<)/m.test(text)) return [text];
+  const out: string[] = [];
+  let piece: string[] = [];
+  let fence = { mark: "", indent: 0 };
+  for (const line of text.split("\n")) {
+    const [, space = "", mark = ""] = /^(\s*)(`{3,}|~{3,})/.exec(line) ?? [];
+    if (!fence.mark && piece.length && !piece.at(-1)!.trim() && /^(?:\p{L}|#|\*\*|`[^`])/u.test(line)) {
+      out.push(piece.join("\n"));
+      piece = [];
+    }
+    if (!fence.mark) fence = { mark, indent: space.length };
+    else if (mark.startsWith(fence.mark) && space.length <= fence.indent + 3 && line.trim() === mark) fence.mark = "";
+    piece.push(line);
+  }
+  return [...out, piece.join("\n")];
+}
+
 /** What Mandrill is saying right now. */
-export const Writing = ({ text }: { text: string }) => <div className="said answer" aria-live="polite"><Prose text={text} /></div>;
+export const Writing = ({ text }: { text: string }) => <div className="said answer" aria-live="polite">{pieces(text).map((p, i) => <Prose key={i} text={p} />)}</div>;
 
 /** Its steps for the work under way. */
 export const Todo = ({ items }: { items: { text: string; status: "open" | "now" | "done" }[] }) => (

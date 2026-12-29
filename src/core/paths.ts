@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -53,6 +53,21 @@ export function findRepoRoot(cwd: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Where git's own files for a folder lie, as far as a look at the disk tells: findRepoRoot's answer changes only with it. */
+export function repoMarker(folder: string): string | null {
+  for (let dir = path.resolve(folder); ; dir = path.dirname(dir)) {
+    const git = statSync(path.join(dir, ".git"), { throwIfNoEntry: false });
+    if (git && (git.isFile() || existsSync(path.join(dir, ".git", "HEAD")))) return dir;
+    if (dir === path.dirname(dir)) return null;
+  }
+}
+
+/** Tells one content of a file from the next without reading it; null when there is none. */
+export function fileStamp(file: string): string | null {
+  const s = statSync(file, { throwIfNoEntry: false });
+  return s ? `${s.mtimeMs} ${s.size} ${s.ino}` : null;
 }
 
 /** Mandrill's own generated state. Never part of a reviewed or worked-on change. */

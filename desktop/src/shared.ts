@@ -130,7 +130,8 @@ export interface Bridge {
   pickFile(): Promise<string | null>;
   /** The settings may have changed elsewhere. */
   onSettings(listener: () => void): void;
-  onProject(listener: (p: Project) => void): void;
+  /** All of it at first, then what changed. */
+  onProject(listener: (p: Partial<Project>) => void): void;
   onSaid(listener: (s: Said) => void): void;
   /** Text to have in the input, such as a message taken back. */
   onDraft(listener: (text: string) => void): void;

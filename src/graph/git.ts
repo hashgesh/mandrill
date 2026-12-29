@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,6 +15,12 @@ export function git(cwd: string, args: string[], opts: { ok?: number[] } = {}): 
   }
   return { stdout: res.stdout, stderr: res.stderr, status };
 }
+
+/** Asks git without holding up the screen meanwhile; null when it says no or cannot answer. */
+const askGit = (cwd: string, args: string[]) => new Promise<string | null>((done) => execFile("git", args, { cwd, encoding: "utf8", windowsHide: true }, (err, stdout) => done(err ? null : stdout.trim())));
+/** The branch checked out; null when there is none. */
+export const branchNow = (cwd: string): Promise<string | null> => askGit(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]);
+export const hasBranch = async (cwd: string, branch: string): Promise<boolean> => (await askGit(cwd, ["show-ref", "--verify", `refs/heads/${branch}`])) !== null;
 
 export const revParse = (cwd: string, ref: string) => git(cwd, ["rev-parse", "--verify", `${ref}^{commit}`]).stdout.trim();
 

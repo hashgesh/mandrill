@@ -1,12 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { isStatePath, type MandrillPaths } from "../core/paths.js";
+import { existsSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { fileStamp, isStatePath, type MandrillPaths } from "../core/paths.js";
 import { openPoints, type OpenPoint } from "../graph/open.js";
 import type { Graph, GraphState } from "../graph/schema.js";
-import { listGraphs, loadGraph, loadState } from "../graph/store.js";
+import { graphDir, loadGraph, loadState } from "../graph/store.js";
 import { summarize } from "../graph/troop.js";
 
 /**
- * What the TUI shows, read fresh from .mandrill/ on every tick. It only reads:
+ * What the TUI shows, looked at in .mandrill/ on every tick; a file is read again only when it changed. It only reads:
  * the run writes graph.json and state.json atomically, so a watcher never
  * sees a half-written file.
  */
@@ -29,29 +31,57 @@ export interface PlanRow {
   done: boolean | null;
 }
 
+/** Tells whether a plan's files are still the ones read. Taken before reading, so a change meanwhile is seen next time. */
+const planStamp = (paths: MandrillPaths, id: string) => ["graph.json", "state.json"].map((f) => fileStamp(path.join(graphDir(paths, id), f))).join("|");
+
+/** The plan looked at last: the same object as long as its files are the same. */
+let shown: { dir: string; stamp: string; snap: Snapshot } | null = null;
 export function loadSnapshot(paths: MandrillPaths, planId: string): Snapshot {
+  const dir = graphDir(paths, planId);
+  const stamp = planStamp(paths, planId);
+  if (shown?.dir !== dir || shown.stamp !== stamp) shown = { dir, stamp, snap: readSnapshot(paths, planId) };
+  return shown.snap;
+}
+function readSnapshot(paths: MandrillPaths, planId: string): Snapshot {
   const graph = loadGraph(paths, planId);
   const state = loadState(paths, planId);
   return { graph, state, ...(state && summarize(state).done ? { open: openPoints(paths, graph, state) } : {}) };
 }
 
-/** Plans, newest first. */
+const rows = new Map<string, { stamp: string; row: PlanRow }>();
+let listed: PlanRow[] = [];
+/** Plans, newest first; the same list as long as none changed. */
 export function loadPlans(paths: MandrillPaths): PlanRow[] {
-  return listGraphs(paths).map((id) => {
-    const graph = loadGraph(paths, id);
-    const state = loadState(paths, id);
-    const sum = state ? summarize(state) : null;
-    return {
-      id,
-      goal: graph.goal,
-      createdAt: graph.createdAt,
-      nodes: graph.nodes.length,
-      passed: sum?.passed ?? 0,
-      failed: (sum?.failed ?? 0) + (sum?.blocked ?? 0),
-      running: state ? Object.values(state.nodes).some((n) => n.status === "running") : false,
-      done: sum ? sum.done : null,
-    };
-  });
+  if (!existsSync(paths.graphs)) return [];
+  const plans = readdirSync(paths.graphs)
+    .filter((id) => existsSync(path.join(graphDir(paths, id), "graph.json")))
+    .map((id) => {
+      const dir = graphDir(paths, id);
+      const stamp = planStamp(paths, id);
+      const known = rows.get(dir);
+      if (known?.stamp === stamp) return known.row;
+      const row = readPlan(paths, id);
+      rows.set(dir, { stamp, row });
+      return row;
+    })
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0) || (a.id < b.id ? 1 : -1));
+  if (plans.length !== listed.length || plans.some((p, i) => p !== listed[i])) listed = plans;
+  return listed;
+}
+function readPlan(paths: MandrillPaths, id: string): PlanRow {
+  const graph = loadGraph(paths, id);
+  const state = loadState(paths, id);
+  const sum = state ? summarize(state) : null;
+  return {
+    id,
+    goal: graph.goal,
+    createdAt: graph.createdAt,
+    nodes: graph.nodes.length,
+    passed: sum?.passed ?? 0,
+    failed: (sum?.failed ?? 0) + (sum?.blocked ?? 0),
+    running: state ? Object.values(state.nodes).some((n) => n.status === "running") : false,
+    done: sum ? sum.done : null,
+  };
 }
 
 /** ✔ done, ✘ something failed, ◐ partly done, · never run. */

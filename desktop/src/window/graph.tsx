@@ -1,5 +1,5 @@
 import dagre from "@dagrejs/dagre";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { NodeState, NodeStatus, TaskNode } from "../../../src/graph/schema.js";
 import { AGENTS, atWork, sayWorking, stopsOf, workingOn } from "../../../src/tui/agents.js";
 import type { Project } from "../shared.js";
@@ -57,7 +57,8 @@ function curve(points: { x: number; y: number }[]): string {
   return d;
 }
 
-export function PlanView({ project, waiting, now, onRun, onChanges, onMerge, onClose }: { project: Project; waiting: boolean; now: number; onRun: (id: string) => void; onChanges: (id: string) => void; onMerge: (id: string) => void; onClose: () => void }) {
+export const PLAN = ["graph", "busy", "working", "branch"] as const;
+export const PlanView = memo(function PlanView({ project, waiting, now, onRun, onChanges, onMerge, onClose }: { project: Pick<Project, (typeof PLAN)[number]>; waiting: boolean; now: number; onRun: (id: string) => void; onChanges: (id: string) => void; onMerge: (id: string) => void; onClose: () => void }) {
   const { graph, state, steps, workers, open } = project.graph!;
   const [picked, setPicked] = useState<string | null>(null);
   const room = useRef<HTMLDivElement>(null);
@@ -167,7 +168,7 @@ export function PlanView({ project, waiting, now, onRun, onChanges, onMerge, onC
       {node && <NodeDetails node={node} state={state?.nodes[node.id]} worker={workers[node.id] || (node.kind === "explore" ? "Gibbon" : "Capuchin")} now={now} onClose={() => setPicked(null)} />}
     </section>
   );
-}
+});
 
 function NodeDetails({ node, state, worker, now, onClose }: { node: TaskNode; state?: NodeState; worker: string; now: number; onClose: () => void }) {
   const st = state?.status ?? "pending";

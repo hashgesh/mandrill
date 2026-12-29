@@ -143,21 +143,39 @@ export function memorySink(): LedgerSink & { entries: LedgerEntry[] } {
 }
 
 /** All entries, oldest first. Lines that are not valid JSON (a torn write) are skipped and counted. */
+/** What one conversation's agents cost. Only its own lines are parsed: the ledger holds every call ever made here. */
+export function spentIn(dir: string, session: string): number {
+  if (!existsSync(dir)) return 0;
+  let costUsd = 0;
+  for (const file of readdirSync(dir).filter((f) => MONTH.test(f))) {
+    for (const line of readFileSync(path.join(dir, file), "utf8").split("\n")) {
+      const e = line.includes(session) ? parseEntry(line) : null;
+      if (e?.type === "agent" && e.ctx.session === session) costUsd += e.costUsd;
+    }
+  }
+  return costUsd;
+}
+
+const MONTH = /^\d{4}-\d{2}\.jsonl$/;
+function parseEntry(line: string): LedgerEntry | null {
+  try {
+    const e = JSON.parse(line) as LedgerEntry;
+    return e && e.v === 1 && typeof e.type === "string" && typeof e.ts === "string" && typeof e.ctx === "object" && e.ctx !== null ? e : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readLedger(dir: string): { entries: LedgerEntry[]; skipped: number } {
   if (!existsSync(dir)) return { entries: [], skipped: 0 };
   const entries: LedgerEntry[] = [];
   let skipped = 0;
-  for (const file of readdirSync(dir).filter((f) => /^\d{4}-\d{2}\.jsonl$/.test(f)).sort()) {
+  for (const file of readdirSync(dir).filter((f) => MONTH.test(f)).sort()) {
     for (const line of readFileSync(path.join(dir, file), "utf8").split("\n")) {
       if (!line.trim()) continue;
-      try {
-        const e = JSON.parse(line) as LedgerEntry;
-        const valid = e && e.v === 1 && typeof e.type === "string" && typeof e.ts === "string" && typeof e.ctx === "object" && e.ctx !== null;
-        if (valid) entries.push(e);
-        else skipped++;
-      } catch {
-        skipped++;
-      }
+      const e = parseEntry(line);
+      if (e) entries.push(e);
+      else skipped++;
     }
   }
   entries.sort((a, b) => a.ts.localeCompare(b.ts));

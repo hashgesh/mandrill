@@ -1,13 +1,13 @@
 import "./styles.css";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { atWork } from "../../../src/tui/agents.js";
 import { quietLabel, quietWorking, runningTool } from "../../../src/tui/condense.js";
 import type { Bridge, Claude, Entry, PanelRow, Project, Tab, Update } from "../shared.js";
-import { ChangesView } from "./changes.js";
+import { CHANGES, ChangesView } from "./changes.js";
 import { Composer, Permit } from "./composer.js";
 import { ago, took } from "./format.js";
-import { AtWork, PlanView } from "./graph.js";
+import { AtWork, PLAN, PlanView } from "./graph.js";
 import { Providers } from "./providers.js";
 import { Question } from "./question.js";
 import { SettingsWindow } from "./settings.js";
@@ -91,7 +91,13 @@ function Start({ problem, claude, open, failed }: { problem: string; claude: Cla
 const MARK = { done: "passed", failed: "failed", running: "running", part: "blocked", fresh: "pending" } as const;
 const planState = (p: Project["plans"][number]) => MARK[p.running ? "running" : p.done === null ? "fresh" : p.done ? "done" : p.failed ? "failed" : "part"];
 
-function Sidebar({ project: p, open, now, done, update, onModel, onPanel, onPlan }: { project: Project; update: Update | null; done: number; open: () => void; now: number; onModel: () => void; onPanel: () => void; onPlan: (id: string) => void }) {
+/** The project as a part of the window needs it: the same object until one of these changes, so that part is not drawn again for the rest. */
+function usePart<K extends keyof Project>(project: Project | null, keys: readonly K[]): Pick<Project, K> {
+  return useMemo(() => project!, keys.map((k) => project?.[k]));
+}
+
+const SIDE = ["root", "name", "model", "busy", "permit", "plans", "sessions", "session", "graph", "graphShown"] as const;
+const Sidebar = memo(function Sidebar({ project: p, open, now, done, update, onModel, onPanel, onPlan }: { project: Pick<Project, (typeof SIDE)[number]>; update: Update | null; done: number; open: () => void; now: number; onModel: () => void; onPanel: () => void; onPlan: (id: string) => void }) {
   const busy = p.busy !== null;
   const [find, setFind] = useState("");
   const wanted = find.trim().toLocaleLowerCase();
@@ -142,7 +148,7 @@ function Sidebar({ project: p, open, now, done, update, onModel, onPanel, onPlan
       </footer>
     </aside>
   );
-}
+});
 
 function PanelBody({ rows }: { rows: PanelRow[] }) {
   return (
@@ -241,7 +247,7 @@ function App() {
   }, [project?.busy, entries]);
 
   useEffect(() => {
-    mandrill.onProject(setProject);
+    mandrill.onProject((news) => setProject((p) => ({ ...p, ...news }) as Project));
     mandrill.onSaid((s) => setEntries((all) => [...all.slice(0, s.from), ...s.entries]));
     mandrill.onPanel(setTab);
     mandrill.onDraft(setText);
@@ -309,12 +315,23 @@ function App() {
   const open = useCallback((folder?: string) => void mandrill.open(folder).then((p) => p !== null && setProblem(p), (e: Error) => setProblem(e.message)), []);
   const moving = !!project && (project.busy !== null || Object.values(project.graph?.state?.nodes ?? {}).some((n) => n.status === "running"));
   const now = useNow(moving);
-  if (!project) return <Drop onDrop={(files) => void mandrill.openDropped(files).then((p) => p !== null && setProblem(p))}><Start problem={problem} claude={claude} open={open} failed={setProblem} /></Drop>;
-
-  const pickModel = () => {
+  const side = usePart(project, SIDE);
+  const planned = usePart(project, PLAN);
+  const place = usePart(project, CHANGES);
+  const pickModel = useCallback(() => {
     setTab(null);
     setText("/model ");
-  };
+  }, []);
+  const openOther = useCallback(() => open(), [open]);
+  const showStatus = useCallback(() => setTab("Status"), []);
+  const showPlanOf = useCallback((id: string) => (setChanges(null), void mandrill.showPlan(id)), []);
+  const runPlan = useCallback((id: string) => void mandrill.submit(`/run ${id}`), []);
+  const mergePlan = useCallback((id: string) => void mandrill.submit(`/merge ${id}`), []);
+  const changesOf = useCallback((plan: string) => setChanges({ plan }), []);
+  const hidePlan = useCallback(() => void mandrill.showGraph(false), []);
+  const hideChanges = useCallback(() => setChanges(null), []);
+  if (!project) return <Drop onDrop={(files) => void mandrill.openDropped(files).then((p) => p !== null && setProblem(p))}><Start problem={problem} claude={claude} open={open} failed={setProblem} /></Drop>;
+
   // Other providers' models, named <provider>/<id>, do without it.
   // Nor does work without the internet, with a model at hand.
   const offline = project.standIn.model !== null && (project.standIn.chosen || claude.state === "failed");
@@ -331,7 +348,7 @@ function App() {
   };
   return (
     <Drop className="app" data-plan={showPlan || changes ? true : undefined} onDrop={(files) => void mention(files)}>
-      <Sidebar project={project} open={() => open()} now={now} done={done} update={update} onModel={pickModel} onPanel={() => setTab("Status")} onPlan={(id) => (setChanges(null), void mandrill.showPlan(id))} />
+      <Sidebar project={side} open={openOther} now={now} done={done} update={update} onModel={pickModel} onPanel={showStatus} onPlan={showPlanOf} />
       <main className="talk">
         <div className="bar">
           {problem && <span className="problem">{problem}</span>}
@@ -376,8 +393,8 @@ function App() {
           <StatusBar bar={project.bar} />
         </div>
       </main>
-      {showPlan && <PlanView project={project} waiting={waiting} now={now} onRun={(id) => void mandrill.submit(`/run ${id}`)} onChanges={(plan) => setChanges({ plan })} onMerge={(id) => void mandrill.submit(`/merge ${id}`)} onClose={() => void mandrill.showGraph(false)} />}
-      {changes && <ChangesView key={changes.plan ?? ""} project={project} plan={changes.plan} turn={turn} onChanged={look} onClose={() => setChanges(null)} />}
+      {showPlan && <PlanView project={planned} waiting={waiting} now={now} onRun={runPlan} onChanges={changesOf} onMerge={mergePlan} onClose={hidePlan} />}
+      {changes && <ChangesView key={changes.plan ?? ""} project={place} plan={changes.plan} turn={turn} onChanged={look} onClose={hideChanges} />}
       {tab && <Panel tab={tab} verbose={project.verbose} onTab={setTab} onModel={pickModel} onProviders={() => (setTab(null), setProviders(true))} onClose={() => setTab(null)} />}
       {providers && <Providers onModels={(name) => (setProviders(false), setText(`/model ${name}/`))} onClose={() => setProviders(false)} />}
     </Drop>

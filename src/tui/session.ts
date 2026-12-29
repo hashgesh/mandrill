@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { MandrillConfig } from "../core/config.js";
+import { fileStamp } from "../core/paths.js";
 
 export { sessionsDir } from "../core/paths.js";
 
@@ -62,6 +63,8 @@ function readJsonl<T>(file: string): T[] {
 
 export const loadSession = (dir: string, sessionId: string): SessionEntry[] => readJsonl<SessionEntry>(path.join(dir, `${sessionId}.jsonl`));
 
+/** What each file held when it was last read; only one that changed since is read again. */
+const infos = new Map<string, { stamp: string | null; info: SessionInfo }>();
 /** Sessions, most recently used first. */
 export function listSessions(dir: string): SessionInfo[] {
   if (!existsSync(dir)) return [];
@@ -69,13 +72,18 @@ export function listSessions(dir: string): SessionInfo[] {
     .filter((f) => f.endsWith(".jsonl") && f !== "history.jsonl")
     .map((f) => {
       const file = path.join(dir, f);
+      const stamp = fileStamp(file);
+      const known = infos.get(file);
+      if (known && known.stamp === stamp) return known.info;
       const entries = readJsonl<SessionEntry>(file);
-      return {
+      const info = {
         id: f.slice(0, -".jsonl".length),
         title: entries.find((e) => e.kind === "user")?.text.split("\n")[0] ?? "(empty)",
         entries: entries.length,
         updatedAt: statSync(file).mtimeMs,
       };
+      infos.set(file, { stamp, info });
+      return info;
     })
     .filter((s) => s.entries > 0)
     .sort((a, b) => b.updatedAt - a.updatedAt);
