@@ -88,6 +88,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "permissions", args: "[level|topic|guide|recent|…]", description: "which commands agents may run without asking you" },
   { name: "statusline", args: "[ccstatusline|claude|<command>|…]", description: "the line under the input: Mandrill's own, or what a command prints, as in Claude Code" },
   { name: "theme", args: "[theme|add <file>]", description: "the colours: pick a theme, or make your own" },
+  { name: "btw", args: "[question]", description: "ask something beside the work: it goes on, and the conversation does not grow; alone, shows the last answer" },
   { name: "undo", description: "take back your last message: the files Mandrill edited for it, and the conversation since" },
   { name: "compact", description: "sum up the conversation so far, to make room" },
   { name: "mode", args: "[plan|build]", description: "plan: look and propose, change nothing; build: do the work (shift+tab)" },
@@ -117,6 +118,7 @@ export type Action =
   | { kind: "providers" }
   /** null: say what it is. */
   | { kind: "statusline"; command: string | null }
+  | { kind: "btw"; question: string }
   | { kind: "mode"; to: "build" | "plan" | null }
   | { kind: "follow" | "plans" | "clear" | "help" | "quit" | "undo" | "compact" }
   | { kind: "error"; message: string };
@@ -379,7 +381,7 @@ export function menuItems(text: string, ctx: MenuContext, now = Date.now()): Men
     detail: c.description,
     complete: completion(c),
     // /run, /resume, /model and /effort open their pickers instead of acting unasked.
-    submit: c.args?.startsWith("<") || ["run", "resume", "model", "effort", "skill"].includes(c.name) ? null : `/${c.name}`,
+    submit: c.args?.startsWith("<") || ["run", "resume", "model", "effort", "skill", "btw"].includes(c.name) ? null : `/${c.name}`,
   }));
 }
 
@@ -442,6 +444,8 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
       if (/^add$/i.test(arg)) return { kind: "error", message: "/theme add needs the file of a theme." };
       return add ? { kind: "addTheme", file: add[1]!.trim() } : { kind: "theme", use: arg.trim() || null };
     }
+    case "btw":
+      return { kind: "btw", question: line.slice(name.length + 1).trim() };
     case "settings":
       return { kind: "settings" };
     case "providers":

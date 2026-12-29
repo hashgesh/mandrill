@@ -49,9 +49,12 @@ Type what you want, in the TUI or the desktop app. Mandrill is one agent that ke
 reads, changes files in your folder and runs commands, much as Claude Code and OpenCode do.
 
 - The answer appears as it is written, a changed file as a diff, a command with its output (ctrl+o shows all of it).
-- Type while it works to steer it: it reads that after its next step. Until then the message is grey. While `/plan`, `/do` or `/run` is at work
+- Type while it works to steer it: it reads that after its next step. Until then the message is grey, with `Queued` under it: `ctrl+enter`, or `ctrl+x ctrl+s` where
+  the terminal does not tell it from enter, stops what it is at and sends it now, and `↑` on an empty line takes it back to edit. While `/plan`, `/do` or `/run` is at work
   it waits for the end; what you say while a plan is made goes into the plan. `esc` stops it; what it did stays,
   and it remembers.
+- `/btw <question>` asks something beside the work, also while it goes on. The answer comes from what was said and seen so far, without tools,
+  and neither it nor the question enters the conversation. `/btw` alone shows the last answer again.
 - It asks before a command it does not know, by the rules under "Commands agents run", and about every git command that changes
   something. It does not ask before editing a file: `/undo` takes back your last message, the files edited for it and
   what was said since, and puts the message back into the input. What commands or the crew changed stays.
@@ -81,13 +84,15 @@ reads, changes files in your folder and runs commands, much as Claude Code and O
 
 ### Status line
 
-In the terminal, the line under the input shows the model, the branch, how full the context is, what the conversation cost and the lines it changed.
+In the terminal, the line under the input shows the model, the branch, how full the context is, how fast the model wrote in the last turn (waiting for
+it included), what the conversation cost and the lines it changed.
 A command of yours can print it instead: it gets the JSON that Claude Code gives its `statusLine` command, so what is made for that works here.
 
 - `/statusline ccstatusline` uses [ccstatusline](https://github.com/sirmalloc/ccstatusline); run `npx -y ccstatusline@latest` in a terminal to choose what it shows.
 - `/statusline claude` takes the one set in Claude Code, `/statusline <command>` any other; `/statusline default`, `off` and `on` do as they say.
 - `statusLine.padding` and `statusLine.refreshInterval` in the settings are as in Claude Code. A project can never set any of this: the command runs without asking.
-- The status line is the terminal's. The desktop app has a status bar of its own, with the branch, the context, the cost and the changed lines.
+- The status line is the terminal's. The desktop app has a status bar of its own, with the branch, the context, the speed, the cost and the changed lines.
+- The speed that ccstatusline shows is read from a transcript. Of other providers' models Mandrill keeps one in its form, with what each reply took and no text.
 - What a command cannot know stays empty, such as how much another provider's model can hold.
 
 ### Settings

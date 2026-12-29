@@ -20,7 +20,7 @@ export interface StatusFacts {
   root: string;
   session: string;
   title: string | null;
-  /** The conversation's own file, when Claude Code keeps none of it. */
+  /** Where Mandrill keeps what each reply took, when Claude Code keeps none of it. */
   transcript: string;
   model: string;
   effort: string;
@@ -103,6 +103,8 @@ export interface OwnStatus {
   context: string | null;
   /** 0-100, when that is known. */
   used: number | null;
+  /** "42 tok/s", of the last turn. */
+  speed: string | null;
   cost: string | null;
   added: number;
   removed: number;
@@ -115,6 +117,7 @@ export function statusParts(f: StatusFacts): OwnStatus {
     branch: f.branch,
     context: used !== null ? `${used}%` : held(f.meter) > 0 ? thousands(held(f.meter)) : null,
     used,
+    speed: f.meter?.speed ? `${f.meter.speed < 10 ? f.meter.speed : Math.round(f.meter.speed)} tok/s` : null,
     cost: f.costUsd > 0 ? usd(f.costUsd) : null,
     added: f.meter?.added ?? 0,
     removed: f.meter?.removed ?? 0,
@@ -124,7 +127,7 @@ export function statusParts(f: StatusFacts): OwnStatus {
 /** Mandrill's own line. */
 export function ownStatus(f: StatusFacts): string {
   const s = statusParts(f);
-  return [s.model, s.effort && `${s.effort} effort`, s.branch && `⎇ ${s.branch}`, s.context && `context ${s.context}`, s.cost, s.added + s.removed > 0 && `+${s.added} -${s.removed}`].filter(Boolean).join(" · ");
+  return [s.model, s.effort && `${s.effort} effort`, s.branch && `⎇ ${s.branch}`, s.context && `context ${s.context}`, s.speed, s.cost, s.added + s.removed > 0 && `+${s.added} -${s.removed}`].filter(Boolean).join(" · ");
 }
 
 /** Colours and links are kept; whatever else would move the cursor or change the terminal is not. */

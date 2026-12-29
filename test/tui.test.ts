@@ -571,6 +571,20 @@ describe("View", () => {
   });
   const draw = (p: ViewProps) => renderToString(createElement(View, p), { columns: p.width });
   const view = (over: Partial<ViewProps>) => draw(props(over));
+  it("says how what waits is sent at once, and shows a side question over the input", () => {
+    const busy = { label: "x", since: 0 };
+    expect(view({ busy, queued: ["and this"], hurries: true })).toMatch(/❯ and this\n +Queued · ctrl\+\S+(?: ctrl\+s)? to send now · ↑ to edit/);
+    expect(view({ busy, queued: ["and this"] })).toContain("Queued until this is done");
+    const aside = { question: "which file?", answer: "It was **a.ts**.", state: "done" as const, at: 1, of: 2, scroll: 0 };
+    const text = view({ busy, aside });
+    expect(text).toMatch(/\/btw which file\?\n\n +It was a\.ts\.\n\n +esc closes · \[ \] earlier ones \(2 of 2\)/);
+    expect(text.split("\n")).toHaveLength(30);
+    const long = view({ aside: { ...aside, answer: Array.from({ length: 90 }, (_, i) => `row ${i}`).join("\n"), scroll: 3 } });
+    expect(long).toMatch(/\n +row 3\n/);
+    expect(long).toMatch(/↑↓ scroll \(\d+ below\)/);
+    expect(long.split("\n")).toHaveLength(30);
+  });
+
   it("shows Mandrill's reads and commands in place, and does not say them twice", () => {
     const own = (text: string) => ({ kind: "out" as const, text: `Mandrill › ${text}`, own: true });
     const busy = (label: string) => ({ busy: { label, since: 0 }, crew: ["Mandrill"], entries: [own("Read a.ts"), own("Read b.ts")] });

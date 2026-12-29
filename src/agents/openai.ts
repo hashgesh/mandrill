@@ -383,8 +383,9 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
   const price = provider.prices[model];
   let costUsd = 0;
   let turns = 0;
+  let apiMs = 0;
   const result = (subtype: string, more: Json = {}) =>
-    ({ type: "result", subtype, is_error: subtype !== "success", total_cost_usd: costUsd, num_turns: turns, duration_ms: Date.now() - started, usage, result: "", ...more }) as unknown as SDKMessage;
+    ({ type: "result", subtype, is_error: subtype !== "success", total_cost_usd: costUsd, num_turns: turns, duration_ms: Date.now() - started, duration_api_ms: apiMs, usage, result: "", ...more }) as unknown as SDKMessage;
 
   let toldEffort = false;
   /** The model was asked with less than the user set: said, not done quietly. */
@@ -475,7 +476,8 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
         return;
       }
       if (talk && JSON.stringify(wire.said).length > LONG) wire.prune(KEEP_RESULTS);
-      const res = await respond();
+      const sent = Date.now();
+      const res = await respond().finally(() => (apiMs += Date.now() - sent));
       turns++;
       const t = wire.tokens(res);
       usage.input_tokens += t.input;

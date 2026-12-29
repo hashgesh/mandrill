@@ -38,4 +38,7 @@
 - [x] "Mandrill thinking" derken ne yaptığı anlaşılsın
 - [x] Effort xhigh seçiliyken modele high gitmesin
 - [x] Verbose ekranında çıktılar çalışan ajanın satırının üstüne düşmesin, Claude Code'daki gibi boşluklu olsun
+- [x] Claude Code'daki gibi `/btw` ile araya soru sorulabilsin
+- [x] Claude Code'daki gibi bekleyen mesajın altında "sırada" yazsın, şimdi gönderilebilsin
+- [x] Status line'da speed çalışsın
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

@@ -57,6 +57,17 @@ export const PLAN_MODE = `<plan_mode>
 The user has plan mode on: look, think and propose, but change nothing. Files cannot be written and only commands that read run. End with what you would do, and ask whether to go on; to make the changes they leave plan mode with shift+tab. For a goal that calls for a graph of parts, plan it with the plan tool.
 </plan_mode>`;
 
+/** The user asks something beside the work (/btw). It has its usual tools, so that the provider knows the conversation again, but may use none. */
+export const ASIDE = `<side_question>
+The user asks this beside the conversation, which goes on without it: neither the question nor your answer becomes part of it, and any work under way is not interrupted. Answer at once and briefly, from what you already know from the conversation. You cannot use tools, look anything up or change anything now, so never write that you will, and never make up a tool's output. When you do not know, say so, and that it can be asked in the conversation itself.
+</side_question>`;
+const NO_TOOLS = "a side question is answered from what is already known, without tools";
+const noTools = {
+  hooks: { PreToolUse: [{ onFailure: "block" as const, hooks: [async () => ({ hookSpecificOutput: { hookEventName: "PreToolUse" as const, permissionDecision: "deny" as const, permissionDecisionReason: NO_TOOLS } })] }] },
+  canUseTool: async () => ({ behavior: "deny" as const, message: NO_TOOLS }),
+  maxTurns: 2, // a tool tried for, then the answer
+};
+
 /** What the agent is started with. */
 function optionsOf(req: Omit<TalkRequest, "prompt">) {
   const names = req.tools.map((t) => `mcp__mandrill__${t.name}`);
@@ -73,6 +84,7 @@ function optionsOf(req: Omit<TalkRequest, "prompt">) {
     hooks: policy.hooks,
     canUseTool: policy.canUseTool,
     settingSources: [],
+    ...(req.talk.aside ? noTools : {}),
   };
 }
 

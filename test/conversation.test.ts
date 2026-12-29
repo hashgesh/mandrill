@@ -123,6 +123,64 @@ describe("Conversation", () => {
     expect(s.queued).toEqual([]);
   });
 
+  const working = `
+      if (turn.aside) return tell({ kind: "said", text: JSON.stringify(turn) });
+      if (turn.text !== "start") return tell({ kind: "said", text: "then " + turn.text });
+      let heard = 0;
+      process.on("message", (m) => { if (m.type === "say") heard++; if (m.type === "unsay") tell({ kind: "unsaid", count: heard }), (heard = 0); if (m.type === "interrupt") process.exit(130); });
+      tell({ kind: "doing", text: "x" });
+      await sleep(60_000);`;
+
+  it("answers a side question while it works, and keeps it out of the conversation", async () => {
+    const talk = talkTo(chat(working));
+    talk.submit("start");
+    await until(talk, (s) => s.busy?.label === "x");
+    talk.submit("/btw which file was it?");
+    let s = await until(talk, (s) => s.asides[0]?.state === "done");
+    expect(JSON.parse(s.asides[0]!.answer)).toMatchObject({ text: "which file was it?", situation: "You are at work: x.", aside: [], talk: "User: start" });
+    expect(s).toMatchObject({ aside: 0, queued: [], busy: { label: "x" } });
+    expect(s.entries.map((e) => e.text)).toEqual(["start"]);
+    talk.submit("/btw and the other?");
+    s = await until(talk, (s) => s.asides[1]?.state === "done");
+    expect(JSON.parse(s.asides[1]!.answer).aside).toEqual([{ question: "which file was it?", answer: s.asides[0]!.answer }]);
+    talk.showAside(null);
+    talk.submit("/btw");
+    expect(talk.state.aside).toBe(1);
+    talk.interrupt();
+    await until(talk, (s) => !s.busy);
+  });
+
+  it("sends what waits at once when told to, without a word of having been stopped", async () => {
+    const talk = talkTo(chat(working));
+    talk.submit("start");
+    await until(talk, (s) => s.busy?.label === "x");
+    talk.sendNow(); // nothing waits
+    talk.submit("now this");
+    expect(talk.state.hurries).toBe(true);
+    talk.sendNow();
+    const s = await until(talk, (s) => !s.busy && said(s, "answer").length > 0);
+    expect(s.entries.map((e) => e.text)).toEqual(["start", "now this", "then now this"]);
+  });
+
+  it("gives back what waits, to be written anew", async () => {
+    const drafts: string[] = [];
+    const talk = talkTo(chat(working), { onDraft: (t) => drafts.push(t) });
+    talk.submit("start");
+    await until(talk, (s) => s.busy?.label === "x");
+    talk.submit("one");
+    talk.submit("two");
+    talk.takeBack();
+    await until(talk, (s) => !s.queued.length);
+    for (const t of ["three", "!echo a"]) talk.submit(t);
+    talk.takeBack();
+    expect(talk.state.queued).toEqual(["three"]);
+    talk.takeBack();
+    await until(talk, (s) => !s.queued.length);
+    expect(drafts).toEqual(["one\ntwo", "!echo a", "three"]);
+    talk.interrupt();
+    await until(talk, (s) => !s.busy);
+  });
+
   it("puts Mandrill's question to the user, and stops its turn when asked to, but not the conversation", async () => {
     const talk = talkTo(chat(`
       process.on("message", (m) => { if (m.type === "answer") tell({ kind: "text", text: "you said " + m.answers.join("/") }); if (m.type === "interrupt") process.exit(130); });

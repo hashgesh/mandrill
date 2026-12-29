@@ -5,7 +5,7 @@ import path from "node:path";
 import { modelSources, type ModelSource } from "../agents/models.js";
 import { ASK_ENV, type ApartMessage, type PermissionMessage, type PermissionReply, type WorkingMessage } from "../cli-ask.js";
 import type { ChatEvent, ChatMessage, Meter, TodoItem, ToChat, TurnAsked } from "../chat/events.js";
-import { loadChat, undoTurn } from "../chat/store.js";
+import { callsFile, loadChat, undoTurn } from "../chat/store.js";
 import { CHECKOUT, holderOf, sayHolder } from "../core/lock.js";
 import { effortOf, loadConfig, MODEL_ENV, saveUserDefault, type MandrillConfig } from "../core/config.js";
 import { providerViews, removeProvider, saveProvider, type ProviderEdit, type ProviderView } from "../core/provider-edit.js";
@@ -149,6 +149,16 @@ export const helpText = (keys: string[], without: string[] = []): string =>
     ...keys,
   ].join("\n");
 
+/** A question asked beside the conversation, with its answer as far as it is written. */
+export interface Aside {
+  question: string;
+  answer: string;
+  state: "asking" | "done" | "failed";
+}
+/** Side questions kept, and how many of them the next one is told of. */
+const ASIDES_KEPT = 20;
+const ASIDES_TOLD = 5;
+
 /** What Mandrill is at until the model answers. */
 const WAITS = "waiting for the model";
 
@@ -188,6 +198,11 @@ export interface ConversationState {
   mode: "build" | "plan";
   /** Typed while something was at work, and not taken up yet. */
   queued: string[];
+  /** What waits can be sent at once: only Mandrill itself is at work, which stops for it. */
+  hurries: boolean;
+  /** The side questions of this conversation (/btw), which are no part of it, and which one is shown. */
+  asides: Aside[];
+  aside: number | null;
   /** Questions of Mandrill's, waiting for the answers. */
   question: { id: number; asked: Asked } | null;
   /** What a status bar shows. */
@@ -257,6 +272,7 @@ export async function testProvider(name: string, sources: ModelSource[]): Promis
   }
 }
 
+const isCommand = (text: string): boolean => /^[/!]/.test(text);
 /** Whether it has to wait until nothing is at work; what only shows or sets something does not. */
 const waits = (a: Action | null): boolean => !!a && ["ask", "shell", "cli", "skill", "compact"].includes(a.kind);
 
@@ -325,6 +341,9 @@ export class Conversation {
       todo: [],
       mode: "build",
       queued: [],
+      hurries: false,
+      asides: [],
+      aside: null,
       question: null,
       bar: null,
       status: { lines: [], own: true, padding: 0 },
@@ -350,6 +369,7 @@ export class Conversation {
     clearTimeout(this.due);
     this.drawing?.abort();
     this.dropAhead();
+    this.beside?.kill("SIGINT");
     this.interrupt();
   }
 
@@ -413,7 +433,7 @@ export class Conversation {
     const facts: StatusFacts = {
       root: paths.root, session, version,
       title: entries.find((e) => e.kind === "user")?.text.split("\n")[0]!.slice(0, 80) ?? null,
-      transcript: path.join(this.dir, `${session}.jsonl`),
+      transcript: callsFile(paths.root, session),
       model: config.chat.model ?? model,
       effort: effortOf(config),
       effortSet: config.effort !== "auto",
@@ -665,6 +685,82 @@ export class Conversation {
     this.child?.kill("SIGINT");
   }
 
+  /** Sends what waits at once: Mandrill stops what it is at and takes it up. Not while its crew is at work. */
+  sendNow(): void {
+    if (!this.state.queued.length || !this.state.hurries || this.hurried) return;
+    this.interrupt();
+    this.hurried = true;
+    this.stopped = false;
+    this.set({ hurries: false });
+  }
+  private hurried = false;
+  /** Puts what waits back into the input: the messages since the last command that waits, or that command. */
+  takeBack(): void {
+    const { queued } = this.state;
+    if (!queued.length || this.hurried) return;
+    // Mandrill was told of these already, and may have taken some up.
+    if (this.talking && this.child?.connected && !queued.some(isCommand)) return void this.child.send?.({ type: "unsay" } satisfies ToChat, () => {});
+    this.unqueue(isCommand(queued.at(-1)!) ? 1 : queued.length - 1 - queued.findLastIndex(isCommand));
+  }
+  private unqueue(count: number): void {
+    const { queued } = this.state;
+    if (!count || !queued.length) return;
+    this.set({ queued: queued.slice(0, -count) });
+    this.o.onDraft(queued.slice(-count).join("\n"));
+  }
+
+  /** Which side question is shown; closing one that is still being answered ends it. */
+  showAside(at: number | null): void {
+    const { asides } = this.state;
+    if (at === null) this.beside?.kill("SIGINT");
+    this.set({ aside: at === null || !asides.length ? null : Math.min(asides.length - 1, Math.max(0, at)) });
+  }
+  private beside: ChildProcess | null = null;
+  /** Asks beside the conversation, whatever is at work in it: a process of its own, which reads the past and leaves it alone. */
+  private askAside(question: string): void {
+    const { asides, busy, thought, todo, entries } = this.state;
+    if (!question) return asides.length ? this.showAside(asides.length - 1) : this.info("/btw and a question asks something beside the work.");
+    this.beside?.kill("SIGINT");
+    const mine: Aside = { question, answer: "", state: "asking" };
+    let now = mine;
+    const put = (change: Partial<Aside>) => {
+      const { asides } = this.state;
+      const at = asides.indexOf(now);
+      if (at < 0) return; // another conversation by now
+      now = { ...now, ...change };
+      this.set({ asides: asides.with(at, now) });
+    };
+    const kept = [...asides.slice(1 - ASIDES_KEPT), mine];
+    this.set({ asides: kept, aside: kept.length - 1 });
+    const steps = todo.map((t) => `[${t.status}] ${t.text}`).join("\n");
+    const turn: TurnAsked = {
+      text: question,
+      talk: talkOf(entries, { chars: 30_000, each: 6000 }),
+      since: "",
+      ...(busy ? { situation: [`You are at work: ${busy.label}.`, thought && `Your thinking so far: ${thought}`, steps && `Your steps:\n${steps}`].filter(Boolean).join("\n") } : {}),
+      aside: asides.filter((a) => a.answer).slice(-ASIDES_TOLD).map(({ question, answer }) => ({ question, answer })),
+    };
+    const proc = (this.beside = this.spawn({ command: this.o.cli.command, args: this.turnArgs(), own: true }));
+    let whole = "";
+    let failed = "";
+    proc.stdout!.resume();
+    proc.stderr!.setEncoding("utf8").on("data", (c: string) => (failed = (failed + c).slice(-2000)));
+    proc.on("message", (m: ChatMessage) => {
+      if (m?.type !== "chat") return;
+      const e = m.event;
+      if (e.kind === "ready") proc.send({ type: "start", turn } satisfies ToChat, () => {});
+      else if (e.kind === "text") put({ answer: (e.start ? whole : now.answer) + e.text });
+      else if (e.kind === "said") put({ answer: `${(whole += `${whole && "\n\n"}${e.text}`)}` });
+    });
+    const over = (wrong: string) => {
+      if (this.beside === proc) this.beside = null;
+      if (now.state === "asking") put(wrong ? { state: "failed", answer: [now.answer, wrong].filter(Boolean).join("\n\n") } : { state: "done" });
+      this.counted();
+    };
+    proc.on("error", (err) => over(err.message));
+    proc.on("close", (code, signal) => over(signal || code === 130 ? "(stopped)" : code || !now.answer ? failed.trim().split("\n").at(-1) || "It gave no answer." : ""));
+  }
+
   setMode(mode: "build" | "plan"): void {
     this.set({ mode });
     this.redraw();
@@ -741,12 +837,13 @@ export class Conversation {
     const run = p.busy === "run";
     const started = Date.now();
     if (p.label) this.add({ kind: "step", text: p.label, ...(p.shown ? { command: p.shown } : {}) });
-    this.set({ busy: { label: p.busy, since: started }, crew: p.lead ?? [], working: null, steers: !!p.turn, ...(run ? { graphShown: true } : {}) }); // a plan at work shows its graph
+    this.set({ busy: { label: p.busy, since: started }, crew: p.lead ?? [], working: null, steers: !!p.turn, hurries: !!p.turn && !p.turn.compact, ...(run ? { graphShown: true } : {}) }); // a plan at work shows its graph
     const proc = (p.ahead?.proc ?? this.spawn(p)) as ChildProcessWithoutNullStreams;
     this.apart = null;
     this.talking = !!p.turn;
     this.crewing = false;
     this.stopping = false;
+    this.hurried = false;
     this.stopped = false;
     proc.on("message", (m: PermissionMessage | ApartMessage | ChatMessage | WorkingMessage) => {
       if (m?.type === "working") return this.heardOf(m.working);
@@ -780,11 +877,12 @@ export class Conversation {
       if (this.state.writing.trim()) this.add({ kind: "answer", text: this.state.writing, own: true }); // cut short
       const done = this.state.todo.every((t) => t.status === "done");
       // Back to the conversation, where the result is.
-      this.set({ permit: null, question: null, busy: null, crew: [], working: null, writing: "", thought: "", ...(done ? { todo: [] } : {}), ...(run || p.turn ? { graphShown: false } : {}), ...(p.turn ? { fastDo: null } : {}) });
+      this.set({ permit: null, question: null, busy: null, hurries: false, crew: [], working: null, writing: "", thought: "", ...(done ? { todo: [] } : {}), ...(run || p.turn ? { graphShown: false } : {}), ...(p.turn ? { fastDo: null } : {}) });
       const took = duration(Date.now() - started);
-      if (p.turn && (signal || code === 130)) this.add({ kind: "info", text: "Stopped. What was done so far stays; say how to go on.", own: true });
-      else if (code !== 0) signal || code === 130 || this.stopped ? this.info(`Stopped after ${took}.`) : this.bad(`exited with ${code} after ${took}`);
-      else if (p.label) this.add({ kind: "ok", text: `done in ${took}` });
+      const next = this.hurried && this.state.queued.length > 0; // it says why this one ended
+      if (p.turn && !next && (signal || code === 130)) this.add({ kind: "info", text: "Stopped. What was done so far stays; say how to go on.", own: true });
+      else if (code !== 0 && !next) signal || code === 130 || this.stopped ? this.info(`Stopped after ${took}.`) : this.bad(`exited with ${code} after ${took}`);
+      else if (code === 0 && p.label) this.add({ kind: "ok", text: `done in ${took}` });
       this.counted();
       p.then?.(code, stdout);
       this.nextQueued();
@@ -1027,6 +1125,7 @@ export class Conversation {
         const [name = ""] = e.args;
         const step = stepLabel(e.args);
         this.crewing = true;
+        this.set({ hurries: false }); // it would stop the crew
         if (step) this.add({ kind: "step", text: step, own });
         return this.set({
           busy: { label: AT_WORK[name] ?? "working", since: Date.now() },
@@ -1038,7 +1137,7 @@ export class Conversation {
       }
       case "crewDone":
         this.crewing = false;
-        return this.set({ busy: { label: WAITS, since: Date.now() }, crew: ["Mandrill"], fastDo: null, graphShown: false, working: null });
+        return this.set({ hurries: !this.hurried, busy: { label: WAITS, since: Date.now() }, crew: ["Mandrill"], fastDo: null, graphShown: false, working: null });
       case "working":
         return this.heardOf(e.working);
       case "plan":
@@ -1052,6 +1151,8 @@ export class Conversation {
         const setting = settingOf(e.command);
         return setting && setting.action.kind !== "cli" ? this.perform(setting.action) : undefined;
       }
+      case "unsaid":
+        return this.unqueue(e.count);
       case "heard": {
         const said = this.state.queued.slice(0, e.count);
         this.set({ queued: this.state.queued.slice(e.count) });
@@ -1160,6 +1261,7 @@ export class Conversation {
 
   /** `text`: as it was typed; without it the command comes from Mandrill, and the user's words are in the conversation already. */
   private perform(action: Action, text?: string): void {
+    if (action.kind === "btw") return this.askAside(action.question); // no part of the conversation
     if (action.kind === "panel") return this.o.onPanel(action.tab); // looked at and closed; nothing for the conversation
     if (action.kind === "providers") return this.o.onProviders();
     if (action.kind === "settings") return this.o.onSettings();
@@ -1186,12 +1288,12 @@ export class Conversation {
     }
     if (action.kind === "undo") return this.undo();
     if (action.kind === "mode") return this.setMode(action.to ?? (this.state.mode === "plan" ? "build" : "plan"));
-    if (action.kind === "clear") return this.set({ session: newSessionId(), entries: [], planning: null, todo: [] }), this.counted(); // the old one stays on disk for /resume
+    if (action.kind === "clear") return this.set({ session: newSessionId(), asides: [], aside: null, entries: [], planning: null, todo: [] }), this.counted(); // the old one stays on disk for /resume
     if (action.kind === "resume") {
       // Typed in the conversation being left, so it is not part of either.
       const found = this.sessions().find((s) => s.id.startsWith(action.target));
       if (!found) return this.bad(`No conversation ${action.target}; type /resume and a space to see them.`);
-      this.set({ session: found.id, planning: null, todo: [], entries: [...loadSession(this.dir, found.id), { kind: "info", text: `Resumed "${found.title}".` }] });
+      this.set({ session: found.id, asides: [], aside: null, planning: null, todo: [], entries: [...loadSession(this.dir, found.id), { kind: "info", text: `Resumed "${found.title}".` }] });
       return this.counted();
     }
     const shell = action.kind === "shell";

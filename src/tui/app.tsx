@@ -9,7 +9,7 @@ import { copy } from "./clipboard.js";
 import { mouseEvents, mouseWorks, MOUSE_OFF, MOUSE_ON, paint, selectedParts, textOf, type Cell, type Part } from "./select.js";
 import { atWork, stopsOf, workingOn, type Working } from "./agents.js";
 import { argHint, type Asked, atToken, ghostFor, menuItems, PICKS_PLUGIN, picksModel, type MenuItem, type ModelGroup, type PluginChoice } from "./commands.js";
-import { askingIn, Conversation, helpText, type Busy, type ConversationState, type Entry, type Planning } from "./conversation.js";
+import { askingIn, Conversation, helpText, type Aside, type Busy, type ConversationState, type Entry, type Planning } from "./conversation.js";
 import { duration, usd, type PlanRow, type Snapshot, wrapRow } from "./data.js";
 import { at, edit, EMPTY, inputView, inputWidth, insert, verticalMove, type EditorState } from "./editor.js";
 import { Gradient, Header, headerRows, tilde, Welcome } from "./banner.js";
@@ -81,6 +81,10 @@ export interface ViewProps {
   thought?: string;
   todo?: TodoItem[];
   queued?: string[];
+  /** Whether what waits can be sent at once. */
+  hurries?: boolean;
+  /** A side question (/btw), in place of the input. */
+  aside?: AsideState | null;
   asked?: { asked: Asked; state: Answering } | null;
   status?: ConversationState["status"];
   mode?: "build" | "plan";
@@ -580,6 +584,46 @@ function Activity({ busy, at, now, frame, width }: { busy: Busy | null; at: Retu
   );
 }
 
+/** Under what waits. Terminals that tell ctrl+enter from enter say it as a new line; which do is known only of Windows. */
+const NOW_KEY = process.platform === "win32" || process.env.WT_SESSION ? "ctrl+enter" : "ctrl+x ctrl+s";
+const queuedHint = (hurries: boolean | undefined) => (hurries ? `Queued · ${NOW_KEY} to send now · ↑ to edit` : "Queued until this is done · ↑ to edit");
+
+export interface AsideState extends Aside {
+  /** Which of how many. */
+  at: number;
+  of: number;
+  /** Rows scrolled down from its start. */
+  scroll: number;
+}
+/** What the answer to a side question takes, and what it is given. */
+function asideRows(a: AsideState, width: number, most: number): { lines: ReactNode[]; room: number; start: number } {
+  const lines: ReactNode[] = a.answer ? transcriptLines([{ kind: "answer", text: a.answer }], width, true) : [<Text key="wait" color={MUTED}>  …</Text>];
+  const room = Math.max(1, Math.min(lines.length, most - 5));
+  return { lines, room, start: Math.min(a.scroll, Math.max(0, lines.length - room)) };
+}
+function AsideView({ aside: a, width, height }: { aside: AsideState; width: number; height: number }) {
+  const { lines, room, start } = asideRows(a, width, height);
+  const below = lines.length - start - room;
+  return (
+    <Box flexDirection="column" width={width} height={height} overflow="hidden">
+      <Text color={ACCENT}>{"─".repeat(width)}</Text>
+      <Text wrap="truncate-end">
+        <Text color={ACCENT} bold>{"  /btw "}</Text>
+        {a.question.split("\n")[0]}
+      </Text>
+      <Text> </Text>
+      {lines.slice(start, start + room)}
+      <Text> </Text>
+      <Text color={MUTED} wrap="truncate-end">
+        {`  ${a.state === "asking" ? "answering beside the work · " : a.state === "failed" ? "it failed · " : ""}esc closes`}
+        {start + below > 0 && ` · ↑↓ scroll${below ? ` (${below} below)` : ""}`}
+        {a.of > 1 && ` · [ ] earlier ones (${a.at + 1} of ${a.of})`}
+        {a.state === "done" && " · c copies"}
+      </Text>
+    </Box>
+  );
+}
+
 /** What is seen of the thinking with verbose off. */
 const THOUGHT_ROWS = 4;
 const thoughtRows = (text: string, width: number): string[] =>
@@ -587,8 +631,9 @@ const thoughtRows = (text: string, width: number): string[] =>
 
 export function View(p: ViewProps) {
   // Questions wait behind a panel the user has opened, and behind a command to allow.
-  const asked = p.asked && !p.permit && !p.panel && !p.providers && !p.settings && !p.themes ? p.asked : null;
-  const menu = p.search || p.panel || p.providers || p.settings || p.themes || p.permit || asked
+  const aside = p.aside && !p.permit && !p.panel && !p.providers && !p.settings && !p.themes ? p.aside : null;
+  const asked = p.asked && !aside && !p.permit && !p.panel && !p.providers && !p.settings && !p.themes ? p.asked : null;
+  const menu = p.search || p.panel || p.providers || p.settings || p.themes || p.permit || aside || asked
     ? []
     : menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, effort: p.effort, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins });
   const ghost = menu.length || p.search || p.editor.cursor !== p.editor.text.length ? "" : ghostFor(p.editor.text, p.history);
@@ -599,10 +644,11 @@ export function View(p: ViewProps) {
   const inputRows = (p.search ? 1 : inputView(p.editor, p.width, most).rows.length) + 2;
   const size = panelSize(body - 1);
   const permitRows = p.permit ? permitHeight(p.permit, p.width, body - 1) : 0;
+  const asideHeight = aside ? asideRows(aside, p.width, size.height).room + 5 : 0;
   const questions = asked ? questionRows(asked.asked, asked.state, p.width, Math.max(5, body - 2)) : [];
   const status = p.status?.lines ?? [];
   const steps = p.permit || asked ? [] : todoRows(p.todo ?? []);
-  const fixed = 1 + steps.length + (p.permit ? permitRows : p.panel || p.providers || p.settings || p.themes ? size.height : asked ? questions.length : inputRows + status.length + 1 + sugg); // activity, then the panel, or input box, status line and menu
+  const fixed = 1 + steps.length + (p.permit ? permitRows : p.panel || p.providers || p.settings || p.themes ? size.height : aside ? asideHeight : asked ? questions.length : inputRows + status.length + 1 + sugg); // activity, then the panel, or input box, status line and menu
   const room = Math.max(0, body - fixed);
   // Who is at work stands apart from what comes out above it, as in Claude Code; not where every row counts.
   const gap = p.busy && room >= 6 ? 1 : 0;
@@ -618,6 +664,7 @@ export function View(p: ViewProps) {
   // Its thinking, the latest of it: gone once it says or does something.
   if (!live && p.busy && p.thought?.trim()) all.push(...(said.length ? [<Text key="thought-gap"> </Text>] : []), ...thoughtRows(p.thought, p.width - 4).slice(p.verbose ? 0 : -THOUGHT_ROWS).map((l, i) => <Text key={`thought-${i}`} color={MUTED} italic wrap="truncate-end">{`${i ? "  " : "✻ "}${l}`}</Text>));
   (p.queued ?? []).forEach((q, i) => all.push(<Text key={`queued-${i}`} color={MUTED} wrap="truncate-end">{` ❯ ${q.split("\n")[0]}`}</Text>));
+  if (p.queued?.length && p.busy) all.push(<Text key="queued-hint" color={MUTED} wrap="truncate-end">{`   ${queuedHint(p.hurries)}`}</Text>);
   const scroll = Math.min(p.scroll, Math.max(0, all.length - rows));
   // When scrolled up, the last row says how much is below.
   const shown = scroll > 0 ? all.slice(all.length - scroll - rows + 1, all.length - scroll) : rows ? all.slice(-rows) : [];
@@ -661,6 +708,8 @@ export function View(p: ViewProps) {
           <Providers state={p.providers} width={p.width} height={size.height} />
         ) : p.panel ? (
           <Panel panel={p.panel} width={p.width} height={size.height} room={size.room} />
+        ) : aside ? (
+          <AsideView aside={aside} width={p.width} height={asideHeight} />
         ) : asked ? (
           <Box flexDirection="column" width={p.width} height={questions.length} overflow="hidden">
             {questions}
@@ -698,6 +747,7 @@ const HELP = helpText([
   "/theme shows the colours to choose from, and makes your own; /theme add <file> takes in another's.",
   "/providers adds model providers and their keys; /skills add <owner/repo> adds skills; /permissions says which commands run unasked.",
   "/run, /open, /resume, /model, /effort and /skill list what to pick from; type to narrow the list.",
+  "What you type while Mandrill works waits under the conversation: ctrl+enter or ctrl+x ctrl+s sends it at once, ↑ takes it back. /btw asks something beside the work.",
   "Editing: ←→ move · alt+b/f by word · ctrl+a/e line start/end · ctrl+w/u/k delete · \\ then enter or alt+enter for a new line",
   "Keys: ↑↓ history · ctrl+g graph or conversation · ctrl+o more or less detail · ctrl+r search history · PgUp/PgDn or the wheel scroll · select with the mouse to copy · shift+tab or tab plan mode · esc interrupt · ctrl+c clear, twice to quit",
   "← on an empty prompt lists your conversations: open one, or start another beside it. Those at work go on, until you quit.",
@@ -867,6 +917,14 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
   const { since } = askedAt.current;
   const [answering, setAnswering] = useState<{ since: number; state: Answering } | null>(null);
   const asked = asking ? { asked: asking, state: answering?.since === since ? answering.state : begin(asking) } : null;
+  const [asideScroll, setAsideScroll] = useState(0);
+  const besides = s.aside === null ? null : s.asides[s.aside];
+  const aside: AsideState | null = besides ? { ...besides, at: s.aside!, of: s.asides.length, scroll: asideScroll } : null;
+  const asideRef = useRef(aside);
+  asideRef.current = aside;
+  useEffect(() => setAsideScroll(0), [s.aside, besides?.question]);
+  /** ctrl+x was typed: the next key belongs to it. */
+  const chord = useRef(false);
   const [menuIdx, setMenuIdx] = useState(0);
   const [quitArmed, setQuitArmed] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -884,7 +942,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       providers: () => onProviders.current(),
       settings: () => onSettings.current(),
       themes: () => setThemes(openThemes(allThemes(), themeInUse().id)),
-      draft: (text: string) => setEditor(at(text)),
+      draft: (text: string) => setEditor((s) => at(s.text.trim() ? `${text}\n${s.text}` : text)),
     } satisfies OnScreen);
     return () => {
       off();
@@ -903,6 +961,10 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
   // Up is towards the start: of the conversation, or of the panel when it is open.
   const scrollBy = useRef((_: number) => {});
   scrollBy.current = (up) => {
+    if (!panelRef.current && asideRef.current && !talk.state.permit) {
+      const { lines, room } = asideRows(asideRef.current, columns, panelSize(rows - headerRows(s.isRepo) - 1).height);
+      return setAsideScroll((n) => Math.min(Math.max(0, lines.length - room), Math.max(0, n - up)));
+    }
     if (!panelRef.current) return setScroll((s) => Math.max(0, s + up));
     setPanel((p) => {
       if (!p) return p;
@@ -1086,6 +1148,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
     if (themes) return dress({ state: themesPaste(themes, text) });
     if (settings) return setSettings(settingsPaste(settings, text));
     if (providers) return setProviders(providersPaste(providers, text));
+    if (aside && !panel) return;
     if (asked && !panel) return onAnswer({ state: paste(asked.asked, asked.state, text) });
     if (search) setSearch((s) => s && { query: s.query + text.replace(/\s+/g, " "), back: 0 });
     else setEditor((s) => insert(s, text.replace(/\r\n?/g, "\n")));
@@ -1127,6 +1190,17 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
         return picked === no ? setPermit({ ...permit, picked }) : settlePermit({ ...permit, picked });
       }
       return setPermit({ ...permit, picked: no, note: permit.note + ch.replace(/[\r\n]+/g, " ") });
+    }
+    if (aside && !panel) {
+      if (key.ctrl && ch === "o") return talk.setVerbose(!verbose);
+      if (key.escape || key.return || ch === " " || (key.ctrl && ch === "c")) return talk.showAside(null);
+      if (key.upArrow || key.downArrow) return scrollBy.current(key.upArrow ? 1 : -1);
+      if (ch === "[" || ch === "]") return talk.showAside(aside.at + (ch === "[" ? -1 : 1));
+      if (ch === "c" && aside.answer) {
+        copy(aside.answer, (s) => process.stdout.write(s));
+        setNotice("Copied");
+      }
+      return;
     }
     if (asked && !panel) {
       if (key.ctrl && ch === "o") return talk.setVerbose(!verbose);
@@ -1173,6 +1247,13 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       else if (ch && !key.ctrl && !key.meta) setSearch({ query: search.query + ch, back: 0 });
       return;
     }
+    const inChord = chord.current;
+    chord.current = key.ctrl && ch === "x";
+    if (chord.current) return;
+    if ((inChord && key.ctrl && ch === "s") || ch === "\n") {
+      if (editor.text.trim()) submit(editor.text);
+      return talk.sendNow();
+    }
     if (key.ctrl && ch === "r") return setSearch({ query: "", back: 0 });
     if (key.ctrl && ch === "o") return talk.setVerbose(!verbose);
     if (key.ctrl && ch === "g") return talk.showGraph(!s.graphShown);
@@ -1216,6 +1297,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       setMenuIdx((i) => (i + (key.upArrow ? menu.length - 1 : 1)) % menu.length);
       return;
     }
+    if (key.upArrow && !editor.text && s.queued.length) return talk.takeBack();
     if (key.upArrow || key.downArrow) {
       const moved = verticalMove(editor, key.upArrow, inputWidth(columns));
       if (moved) setEditor(moved);
@@ -1257,6 +1339,8 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       thought={s.thought}
       todo={s.todo}
       queued={s.queued}
+      hurries={s.hurries}
+      aside={aside}
       asked={asked}
       status={s.status}
       mode={s.mode}

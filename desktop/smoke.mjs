@@ -82,6 +82,7 @@ try {
   await page.locator("[aria-live=polite] strong", { hasText: "price.ts" }).waitFor();
   await say("by a lot");
   await page.locator(".waits", { hasText: "by a lot" }).waitFor();
+  await page.locator(".queued", { hasText: "Queued" }).getByRole("button", { name: "Send now" }).waitFor();
   release();
   await page.locator(".tool", { hasText: "Update(price.ts)" }).locator("[data-mark='+']", { hasText: "= 9;" }).waitFor();
   await page.locator(".todo [data-status=now]", { hasText: "raise it" }).waitFor();
@@ -105,6 +106,29 @@ try {
   await page.getByText("Raised to 9.").waitFor();
   await page.getByRole("button", { name: "Stop" }).waitFor({ state: "detached" });
   assert.match(readFileSync(path.join(repo, "price.ts"), "utf8"), /= 9;/);
+  // Beside the work: a side question. And what waits is taken back, or sent at once.
+  replies.push({ text: "Thinking it over.", hold: true }, { text: "It was **price.ts**." }, { text: "Now that." });
+  await say("Look again");
+  await page.locator("[aria-live=polite]", { hasText: "Thinking it over." }).waitFor();
+  await say("/btw which file was it?");
+  await page.locator(".aside[data-state=done] strong", { hasText: "price.ts" }).waitFor();
+  await say("later");
+  await page.locator(".waits", { hasText: "later" }).waitFor();
+  if (process.env.MANDRILL_BTW_SHOT) await page.screenshot({ path: process.env.MANDRILL_BTW_SHOT });
+  await page.locator(".aside").getByRole("button", { name: "Close" }).click();
+  await input.press("ArrowUp");
+  await page.locator(".waits").waitFor({ state: "detached" });
+  assert.equal(await input.inputValue(), "later");
+  await say("this first");
+  await page.getByRole("button", { name: "Send now" }).click();
+  await page.getByText("Now that.").waitFor();
+  assert.equal(await page.getByText("which file was it?").count(), 0);
+  await page.getByRole("button", { name: "Stop" }).waitFor({ state: "detached" });
+  for (const back of ["this first", "Look again"]) {
+    await say("/undo");
+    await page.waitForFunction((t) => document.querySelector("textarea").value === t, back);
+    await input.fill("");
+  }
   await say("/undo");
   await page.getByText("as they were before: price.ts").waitFor();
   assert.equal(await input.inputValue(), "Raise the price");
@@ -133,7 +157,7 @@ try {
     const node = (s) => ({ status: s, reason: null, runRecord: null, commit: null, costUsd: 0, startedAt: null, finishedAt: null });
     const nodes = ["store", "page"].map((id, i) => ({ id, kind: "work", goal: id, dependsOn: i ? ["store"] : [], writes: [], reads: [], gates: { commands: null, review: null } }));
     send("project", {
-      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", bar: null, todo: [], queued: [], mode: "build", model: "m", verbose: false, busy: phase ? { label: "run", since: 0 } : null, working: phase ? [phase] : null, crew: [], steers: false, graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
+      root: "/x", name: "shop", standIn: { model: null, chosen: false }, writing: "", bar: null, todo: [], queued: [], hurries: false, asides: [], aside: null, mode: "build", model: "m", verbose: false, busy: phase ? { label: "run", since: 0 } : null, working: phase ? [phase] : null, crew: [], steers: false, graphShown: true, permit: null, isRepo: true, session: "s", plans: [], sessions: [], asking: null, stage: null, branch: null,
       graph: { graph: { version: 1, id: "add-cart", goal: "Add a cart", summary: "", createdAt: "", model: "m", costUsd: 0, expansions: [], nodes }, state: { nodes: { store: node(status), page: node("pending") } }, steps: false, workers: {} },
     });
   }, [status, phase]);

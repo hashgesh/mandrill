@@ -6,7 +6,7 @@ import { effortNote } from "../agents/openai.js";
 import { recallTool } from "../agents/recall.js";
 import { tool } from "../agents/sdk.js";
 import { skillList, skillTool } from "../agents/skill.js";
-import { PLAN_MODE, TALK_SYSTEM_PROMPT, type TalkRunner } from "../agents/talk.js";
+import { ASIDE, PLAN_MODE, TALK_SYSTEM_PROMPT, type TalkRunner } from "../agents/talk.js";
 import type { LookRunner } from "../agents/vervet.js";
 import { shellTool } from "../agents/worker.js";
 import { effortOf, type MandrillConfig } from "../core/config.js";
@@ -26,7 +26,7 @@ import { newRunId, snapshotDirty } from "../work/run.js";
 import type { Permissions } from "../work/shell.js";
 import type { ChatEvent, Meter, TurnAsked } from "./events.js";
 import { callingShown, callShown, resultShown } from "./shown.js";
-import { loadChat, printOf, saveChat, type ChatState } from "./store.js";
+import { keepCall, loadChat, printOf, saveChat, type ChatState } from "./store.js";
 import { crewTools, type CrewDeps } from "./tools.js";
 
 /**
@@ -119,7 +119,7 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
   const checks = !paths.plain && !asked.planMode && gates.length > 0;
   const snapshot = () => (checks ? snapshotDirty(root) : new Map<string, string>());
   const print = (s: Map<string, string>) => JSON.stringify([...s].sort());
-  const start = o.ahead ? new Map<string, string>() : snapshot();
+  const start = o.ahead || asked.aside ? new Map<string, string>() : snapshot();
   /** The files as they were when the checks last passed. */
   let good = print(start);
   let repairs = 0;
@@ -201,19 +201,64 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
   const effort = effortOf(config);
   const learned = state.effort?.model === model && state.effort.asked === effort ? state.effort : null;
   let calling = "";
+  let wrote = 0;
+  let waited = 0;
   const calls = new Map<string, { name: string; input: Record<string, unknown> }>();
+  const agent = {
+    cwd: root,
+    systemPrompt,
+    guard,
+    model,
+    effort: learned ? (learned.got ?? undefined) : effort,
+    largeFileBytes: config.work.largeFileBytes,
+    maxRangeLines: config.work.maxRangeLines,
+    tools,
+    signal,
+  };
+  /** A side question: answered from the past as it stands, of which nothing is changed or kept. */
+  const beside = async (earlier: NonNullable<TurnAsked["aside"]>): Promise<{ stopped: boolean }> => {
+    let said = false;
+    const ask = (from: ChatState["past"]) =>
+      d.talk({
+        ...agent,
+        prompt: [
+          ...(from ? [] : [...section("project_memory", memory?.brief(asked.text)), ...section("conversation", asked.talk)]),
+          ...section("happening_now", asked.situation),
+          ...section("earlier_side_questions", earlier.map((e) => `Q: ${e.question}\nA: ${e.answer}`).join("\n\n")),
+          ASIDE,
+          "",
+          asked.text,
+        ].join("\n"),
+        talk: {
+          ...(from ? { past: from } : {}),
+          aside: true,
+          heard: () => [],
+          next: async () => null,
+          onText: (text, start) => d.tell({ kind: "text", text, ...(start ? { start } : {}) }),
+          onSaid: (text) => {
+            said = true;
+            d.tell({ kind: "said", text });
+          },
+          onCall: () => {},
+          onResult: () => {},
+          onPast: () => {},
+          onCompacted: () => {},
+        },
+      });
+    try {
+      return await ask(past);
+    } catch (err) {
+      if (signal?.aborted) return { stopped: true };
+      if (said) return { stopped: false }; // it wanted to go on with a tool; what it said stands
+      // A past in the middle of a step is not taken by every provider: the transcript then does.
+      if (!past) throw err;
+      return ask(null);
+    }
+  };
   const go = (from: ChatState["past"]) =>
     d.talk({
-      cwd: root,
-      systemPrompt,
+      ...agent,
       prompt: compose(from === null),
-      guard,
-      model,
-      effort: learned ? (learned.got ?? undefined) : effort,
-      largeFileBytes: config.work.largeFileBytes,
-      maxRangeLines: config.work.maxRangeLines,
-      tools,
-      signal,
       talk: {
         ...(from ? { past: from } : {}),
         compact: asked.compact,
@@ -261,6 +306,12 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
         },
         onUsed: (u) => {
           if (u.usage) meter.usage = u.usage;
+          if (u.reply) {
+            wrote += u.reply.usage.output;
+            waited += u.reply.ms;
+            if (wrote && waited) meter.speed = Math.round((wrote / waited) * 10_000) / 10;
+            keepCall(root, o.session, model, u.reply);
+          }
           if (u.window) meter.window = u.window;
           if (u.apiMs) meter.apiMs = apiBefore + u.apiMs;
           if (u.limit) meter.limits = { ...meter.limits, [u.limit.of]: { used_percentage: u.limit.percent, ...(u.limit.resetsAt ? { resets_at: u.limit.resetsAt } : {}) } };
@@ -281,6 +332,7 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
       },
     });
   if (o.ahead) return go(past);
+  if (asked.aside) return beside(asked.aside);
   try {
     if (asked.compact && !past) {
       d.tell({ kind: "info", text: "There is nothing to sum up yet." });

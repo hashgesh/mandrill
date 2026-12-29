@@ -41,7 +41,7 @@ const PAGE = path.join(import.meta.dirname, "window", "index.html");
 /** Commands of the terminal's: the app comes with an installer, and has a status bar instead of the status line. */
 const NOT_HERE = ["update", "statusline"];
 const HELP = helpText([
-  "Keys: enter sends, shift+enter starts a new line · ↑↓ history · ctrl+g plan · ctrl+d changes · ctrl+o more or less detail · shift+tab plan mode · esc interrupts",
+  "Keys: enter sends, shift+enter starts a new line · ctrl+enter sends at once while Mandrill works · ↑↓ history · ctrl+g plan · ctrl+d changes · ctrl+o more or less detail · shift+tab plan mode · esc interrupts",
 ], NOT_HERE);
 
 /** How long changes gather before a window is told. */
@@ -204,6 +204,9 @@ class Desk {
       thought: s.thought,
       todo: s.todo,
       queued: s.queued,
+      hurries: s.hurries,
+      asides: s.asides,
+      aside: s.aside,
       mode: s.mode,
       stage: planning?.stage === "reviewing" || planning?.stage === "following" ? planning.stage : null,
       apart: planning?.stage === "following" && !!planning.apart,
@@ -465,6 +468,9 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
   submit: (d, v) => d.talk?.submit(text(v)),
   answer: (d, v) => d.talk?.answer(Array.isArray(v) ? v.slice(0, 10).map(text) : []),
   interrupt: (d) => d.talk?.interrupt(),
+  sendNow: (d) => d.talk?.sendNow(),
+  takeBack: (d) => d.talk?.takeBack(),
+  showAside: (d, v) => d.talk?.showAside(Number.isInteger(v) ? (v as number) : null),
   leave: (d) => d.talk?.leave(),
   settle: (d, v) => d.talk?.settlePermit(answer(v)),
   setMode: (d, v) => d.talk?.setMode(v === "plan" ? "plan" : "build"),

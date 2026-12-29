@@ -28,6 +28,8 @@ export interface Meter {
   /** How much the model can hold at once, when that is known. */
   window: number | null;
   apiMs: number;
+  /** Tokens a second in the last turn: what the model wrote, over the time it was waited for. */
+  speed?: number;
   /** Lines Mandrill's own edits put in and took out. */
   added: number;
   removed: number;
@@ -59,6 +61,8 @@ export type ChatEvent =
   | { kind: "meter"; meter: Meter }
   /** Carries out a setting the user agreed to that belongs to the screen. */
   | { kind: "perform"; command: string }
+  /** So many of the messages typed meanwhile had not, and will not now: the user took them back. */
+  | { kind: "unsaid"; count: number }
   /** What the user typed meanwhile has reached the agent. */
   | { kind: "heard"; count: number }
   | { kind: "info"; text: string }
@@ -71,6 +75,8 @@ export interface ChatMessage {
 /** The other way. The first "say" starts the turn. */
 export type ToChat =
   | { type: "say"; text: string }
+  /** Takes back what was said and not heard yet. */
+  | { type: "unsay" }
   | { type: "start"; turn: TurnAsked }
   /** One answer for each question. */
   | { type: "answer"; id: number; answers: string[] }
@@ -88,4 +94,6 @@ export interface TurnAsked {
   /** Look and think, change nothing. */
   planMode?: boolean;
   compact?: boolean;
+  /** A question beside the conversation, with the ones before it. */
+  aside?: { question: string; answer: string }[];
 }

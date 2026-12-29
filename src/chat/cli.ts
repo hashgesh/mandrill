@@ -80,6 +80,7 @@ export async function chatThroughScreen(paths: MandrillPaths, config: MandrillCo
     process.on("message", (m: ToChat) => {
       if (m?.type === "start") begin(m.turn);
       else if (m?.type === "say") heard.push(m.text);
+      else if (m?.type === "unsay") tell({ kind: "unsaid", count: heard.splice(0).length });
       else if (m?.type === "interrupt") ac.abort();
       else if (m?.type === "answer") waiting.get(m.id)?.(m.answers);
     });

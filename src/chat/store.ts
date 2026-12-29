@@ -1,9 +1,10 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { Talk } from "../agents/sdk.js";
 import type { Effort } from "../core/config.js";
 import { sessionsDir } from "../core/paths.js";
+import type { Usage } from "../obs/ledger.js";
 import type { Meter } from "./events.js";
 
 /**
@@ -53,6 +54,22 @@ export function saveChat(root: string, session: string, state: ChatState): void 
   const file = fileOf(root, session);
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify({ ...state, turns: state.turns.slice(-TURNS_KEPT) }), { mode: 0o600 });
+}
+
+/**
+ * What each reply took, in the lines Claude Code's transcripts have. A status line's command reads there how fast the
+ * model is; of a model that is not Claude, Claude Code keeps none.
+ */
+export const callsFile = (root: string, session: string) => path.join(sessionsDir(root), `${path.basename(session)}.transcript`);
+export function keepCall(root: string, session: string, model: string, { usage: u, ms }: { usage: Usage; ms: number }, now = Date.now()): void {
+  const line = (type: string, at: number, message: object) => JSON.stringify({ type, timestamp: new Date(at).toISOString(), sessionId: session, message }) + "\n";
+  const usage = { input_tokens: u.input, output_tokens: u.output, cache_read_input_tokens: u.cacheRead, cache_creation_input_tokens: u.cacheWrite };
+  try {
+    mkdirSync(sessionsDir(root), { recursive: true });
+    appendFileSync(callsFile(root, session), line("user", now - ms, { role: "user" }) + line("assistant", now, { id: `${session}-${now}`, role: "assistant", model, usage }), { mode: 0o600 });
+  } catch {
+    // Only the status line does without it.
+  }
 }
 
 export const printOf = (file: string): string | null => (existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : null);

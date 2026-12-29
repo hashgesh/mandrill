@@ -121,6 +121,9 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - A turn is made ready while the user types (`Conversation.typing`, `mandrill chat --ahead`, `startAhead` in `sdk.ts`), since starting its process and Claude Code
   takes longer than reaching the model. What was made ready is only used if the turn would start the very same (`startedWith`); else it is dropped and the turn starts afresh.
   It must do nothing but wait: no model call, no lock, no write. What the screens start beside their work is `unref`ed, so that quitting never waits for it.
+- A side question (`/btw`, `TurnAsked.aside`) is a process of its own beside the turn: it reads the conversation's past, may use no tool (a hook refuses all),
+  and writes nothing into the past, the session or the files. What waits in `queued` is sent at once with `sendNow`, which interrupts the turn, but never the crew.
+- `keepCall` (`src/chat/store.ts`) writes what each reply took as Claude Code's transcripts do, tokens and times only: status line commands measure speed there.
 - `runTalk` (`src/agents/sdk.ts`) is the one call that is a conversation rather than single-use; what the user types meanwhile goes in after a tool call.
 - Bonobo (`mandrill ask`) only picks among the intents it is offered; it starts nothing.
 - Several Mandrills may work in one project. `src/core/lock.ts` says who holds what (`.mandrill/cache/locks/`): the checkout, a plan or

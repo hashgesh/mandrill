@@ -2,11 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TOPIC_WORDS } from "../../../src/core/topics.js";
 import type { MenuItem, PermissionAnswer, Project } from "../shared.js";
 import { AtWork } from "./graph.js";
+import { Writing } from "./talk.js";
 
 const { mandrill } = window;
 
 /** What starts no agent, and so does without Claude Code. */
-const free = (t: string) => /^[!/]/.test(t.trim()) && !/^\/(?:run|plan|do|review|describe|index|skill|setup|compact)(?:\s|$)/.test(t.trim());
+const free = (t: string) => /^[!/]/.test(t.trim()) && !/^\/(?:btw|run|plan|do|review|describe|index|skill|setup|compact)(?:\s|$)/.test(t.trim());
 
 /** Where the user types: a message, a /command with its menu, an @file, a !shell line. */
 export function Composer({ project, waiting, text, setText, onChanges }: { project: Project; waiting: boolean; text: string; setText: (t: string) => void; /** Shows what was just changed, when it is not shown already. */ onChanges: (() => void) | null }) {
@@ -66,6 +67,10 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
       }
       const el = e.currentTarget;
       const edge = up ? !el.value.slice(0, el.selectionStart).includes("\n") : !el.value.slice(el.selectionEnd).includes("\n");
+      if (up && !text && project.queued.length) {
+        e.preventDefault();
+        return void mandrill.takeBack();
+      }
       if (edge && (up || recall.current)) {
         e.preventDefault();
         void step(up ? -1 : 1);
@@ -82,6 +87,10 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      if (e.ctrlKey || e.metaKey) {
+        send(text);
+        return void mandrill.sendNow();
+      }
       if (picked) take(picked);
       else send(text);
     }
@@ -117,6 +126,28 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
         )}
       </div>
     </div>
+  );
+}
+
+/** A side question (/btw) over the composer; the work and the conversation go on without it. */
+export function AsideCard({ asides, at }: { asides: Project["asides"]; at: number }) {
+  const a = asides[at];
+  if (!a) return null;
+  return (
+    <section className="aside" aria-label="Side question" data-state={a.state}>
+      <header>
+        <b>/btw</b>
+        <span>{a.question}</span>
+        {asides.length > 1 && (
+          <>
+            <button aria-label="Earlier" disabled={at === 0} onClick={() => void mandrill.showAside(at - 1)}>‹</button>
+            <button aria-label="Later" disabled={at === asides.length - 1} onClick={() => void mandrill.showAside(at + 1)}>›</button>
+          </>
+        )}
+        <button aria-label="Close" title="Close (esc)" onClick={() => void mandrill.showAside(null)}>×</button>
+      </header>
+      <div className="answer">{a.answer ? <Writing text={a.answer} /> : "…"}</div>
+    </section>
   );
 }
 

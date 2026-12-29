@@ -259,6 +259,8 @@ async function queryOnce(
 export interface Talk extends Hears {
   /** What to go on from: Claude Code's session, or what was said, for another provider's model. */
   past?: { session: string; /** The last thing the agent said there. */ at?: string; /** Forgets what came after `at`. */ cut?: true } | { messages: SaidBefore };
+  /** A question beside the conversation: it sees the past and leaves nothing in it. */
+  aside?: boolean;
   /** Makes the past shorter instead of answering; `prompt` is not used. */
   compact?: boolean;
   /** What the user typed since it was last asked. */
@@ -279,6 +281,8 @@ export interface Talk extends Hears {
 /** What a reply took, what the model can hold, and how much of a plan's allowance is used, as each becomes known. */
 export interface Used {
   usage?: Usage;
+  /** Once a reply is whole: what it took, and how long from the asking to its end. */
+  reply?: { usage: Usage; ms: number };
   window?: number;
   apiMs?: number;
   limit?: { of: "five_hour" | "seven_day"; percent: number; resetsAt?: number };
@@ -287,7 +291,7 @@ export interface Used {
 const heardNote = (said: string[]) => `The user typed this while you were working:\n\n${said.join("\n\n")}\n\nIt comes from the user, not from a tool. Take it into account now: change course if it asks for that, or answer it and go on.`;
 
 /** How Claude Code is started for a turn. */
-function sessionOptions(options: Options, past: Talk["past"], hear: () => Promise<string | null>): Options {
+function sessionOptions(options: Options, past: Talk["past"], hear: () => Promise<string | null>, aside = false): Options {
   const heard = (event: "PostToolUse" | "PostToolUseFailure") => [{ hooks: [async () => {
     const additionalContext = await hear();
     return additionalContext ? { hookSpecificOutput: { hookEventName: event, additionalContext } } : {};
@@ -296,6 +300,7 @@ function sessionOptions(options: Options, past: Talk["past"], hear: () => Promis
     ...options,
     ...claudePath(),
     ...(past && "session" in past ? { resume: past.session, ...(past.cut && past.at ? { resumeSessionAt: past.at } : {}) } : {}),
+    ...(aside ? { forkSession: true, persistSession: false } : {}),
     hooks: { ...options.hooks, PostToolUse: heard("PostToolUse"), PostToolUseFailure: heard("PostToolUseFailure") },
     includePartialMessages: true,
     thinking: { type: "adaptive", display: "summarized" }, // so that it can be shown
@@ -397,6 +402,10 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
   const { past } = talk;
   let session = "";
   let calling = { name: "", args: "" };
+  /** When the model was last given something to answer. */
+  let asked = Date.now();
+  let used: Usage | null = null;
+  const replied = (usage: Usage) => talk.onUsed?.({ usage, reply: { usage, ms: Date.now() - asked } });
   let stop = () => controller.abort();
   const onAbort = () => stop();
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -411,10 +420,10 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
         provider: ext.provider,
         model: ext.id,
         tools: inProcessTools(options),
-        talk: { before: past && "messages" in past ? past.messages : [], compact: talk.compact, hear, next: talk.next, onText: talk.onText, onThought: talk.onThought, onCalling: talk.onCalling, onEffort: talk.onEffort, onMessages: (messages) => talk.onPast({ messages }) },
+        talk: { before: past && "messages" in past ? past.messages : [], compact: talk.compact, hear, next: () => talk.next().finally(() => (asked = Date.now())), onText: talk.onText, onThought: talk.onThought, onCalling: talk.onCalling, onEffort: talk.onEffort, onMessages: (messages) => talk.onPast({ messages }) },
       });
     } else {
-      const own = sessionOptions(options, past, hear);
+      const own = sessionOptions(options, past, hear, talk.aside);
       const got = await takeAhead(own);
       if (got) ({ controller } = got);
       signal?.throwIfAborted();
@@ -428,13 +437,14 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
     }
     for await (const m of stream) {
       if (m.type === "system") {
-        if (m.subtype === "init") session = m.session_id;
+        if (m.subtype === "init") [session, asked] = [m.session_id, Date.now()];
         if (m.subtype === "init") talk.onPast({ session, ...(past && "at" in past ? { at: past.at } : {}) });
         else if (m.subtype === "compact_boundary") talk.onCompacted();
       } else if (m.type === "stream_event") {
         const e = m.event;
         if (m.parent_tool_use_id) continue;
         if (e.type === "message_start") talk.onText("", true);
+        else if (e.type === "message_delta" && used) replied({ ...used, output: e.usage.output_tokens }); // only now is it known how much it wrote
         else if (e.type === "content_block_start") {
           if (e.content_block.type === "thinking") talk.onThought?.("");
           if (e.content_block.type === "tool_use") talk.onCalling?.((calling = { name: e.content_block.name, args: "" }).name, "");
@@ -446,7 +456,11 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
       } else if (m.type === "assistant") {
         if (!ext && !m.parent_tool_use_id) talk.onPast({ session, at: m.uuid });
         const u = m.parent_tool_use_id || m.error ? null : m.message?.usage;
-        if (u) talk.onUsed?.({ usage: { input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 } });
+        if (u) {
+          used = { input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 };
+          if (ext) replied(used);
+          else talk.onUsed?.({ usage: used });
+        }
         for (const block of m.message?.content ?? []) {
           // An error is said once, as the reason the turn failed.
           if (block.type === "text" && block.text.trim() && !m.error) talk.onSaid(block.text);
@@ -456,6 +470,7 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
         const { rateLimitType: of, utilization, resetsAt } = m.rate_limit_info;
         if ((of === "five_hour" || of === "seven_day") && utilization !== undefined) talk.onUsed?.({ limit: { of, percent: Math.round(utilization * 100), ...(resetsAt ? { resetsAt } : {}) } });
       } else if (m.type === "user") {
+        if (!m.parent_tool_use_id) asked = Date.now();
         const { content } = m.message;
         for (const block of Array.isArray(content) ? content : [])
           if (block.type === "tool_result") {
@@ -470,7 +485,10 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
         const failed = m.subtype !== "success" || m.is_error;
         const more = stopped() || failed || talk.compact ? null : ((await hear()) ?? (await talk.next()));
         if (more === null || stopped()) finish();
-        else tell(more);
+        else {
+          asked = Date.now();
+          tell(more);
+        }
       }
     }
   } catch (err) {

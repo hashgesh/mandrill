@@ -37,6 +37,11 @@ describe("the status line", () => {
     expect(statusInput({ ...facts, meter: null })).toMatchObject({ session_id: "s1", context_window: { used_percentage: null, current_usage: null } });
   });
 
+  it("says how fast the model wrote", () => {
+    expect(ownStatus({ ...facts, meter: { ...facts.meter!, speed: 41.7 } })).toContain("context 25% · 42 tok/s · ");
+    expect(ownStatus({ ...facts, meter: { ...facts.meter!, speed: 4.2 } })).toContain("4.2 tok/s");
+  });
+
   it("says the effort in its own line only when the user set it", () => {
     expect(ownStatus(facts)).not.toContain("effort");
     expect(ownStatus({ ...facts, effortSet: true })).toContain("Opus 5.5 · high effort · ");

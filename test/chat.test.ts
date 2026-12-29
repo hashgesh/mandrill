@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 vi.mock("node:timers/promises", () => ({ setTimeout: async (_ms: number, _v: unknown, o: { signal?: AbortSignal }) => o.signal?.throwIfAborted() }));
 
 const { talkWith } = await import("../src/agents/talk.js");
-const { loadChat, undoTurn } = await import("../src/chat/store.js");
+const { callsFile, loadChat, undoTurn } = await import("../src/chat/store.js");
 const { crewTools } = await import("../src/chat/tools.js");
 const { instructions, runTurn } = await import("../src/chat/turn.js");
 const { ConfigSchema } = await import("../src/core/config.js");
@@ -191,6 +191,33 @@ describe("a turn of the conversation", () => {
     await t.turn({ text: "second", since: "User ran: ls", situation: "The plan failed" });
     expect(sent().slice(0, 2)).toEqual([expect.stringMatching(/first$/), "assistant: one"]);
     expect(sent()[2]).toMatch(/User ran: ls[^]*The plan failed[^]*second$/);
+  });
+
+  it("answers a side question from what was said, without tools and without a trace", async () => {
+    const t = setup();
+    script = [says("one"), says("It was app.ts."), calls(["Read", { file_path: "app.ts" }]), says("I do not know."), says("two")];
+    await t.turn("first");
+    const before = loadChat(t.root, "s");
+    await t.turn({ text: "which file?", aside: [{ question: "q0", answer: "a0" }], situation: "You are at work: x." });
+    expect(sent().slice(0, 2)).toEqual(["user: first", "assistant: one"]);
+    expect(sent()[2]).toMatch(/You are at work: x\.[^]*Q: q0\nA: a0[^]*<side_question>[^]*which file\?$/);
+    await t.turn({ text: "and?", aside: [] });
+    expect(sent().at(-1)).toMatch(/^tool: Error: .*without tools/);
+    expect(t.of("said").map((e) => e.text)).toEqual(["one", "It was app.ts.", "I do not know."]);
+    expect(loadChat(t.root, "s")).toEqual(before);
+    await t.turn("second");
+    expect(sent()).toEqual(["user: first", "assistant: one", "user: second"]);
+  });
+
+  it("keeps how long each reply took, in the words of Claude Code's transcripts", async () => {
+    const t = setup();
+    script = [calls(["Read", { file_path: "app.ts" }]), says("done")];
+    await t.turn("go");
+    const lines = readFileSync(callsFile(t.root, "s"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Json);
+    expect(lines.map((l) => l.type)).toEqual(["user", "assistant"]); // the first reply said nothing of its tokens
+    expect(lines[1]!.message).toMatchObject({ model: "fake/m", usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 0 } });
+    expect(Date.parse(lines[1]!.timestamp)).toBeGreaterThanOrEqual(Date.parse(lines[0]!.timestamp));
+    expect(t.of("meter").at(-1)!.meter.apiMs).toBeGreaterThan(0);
   });
 
   it("hears the user after a tool call, or when it is done", async () => {

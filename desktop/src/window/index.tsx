@@ -5,7 +5,7 @@ import { atWork } from "../../../src/tui/agents.js";
 import { quietLabel, quietWorking, runningTool } from "../../../src/tui/condense.js";
 import type { Bridge, Claude, Entry, PanelRow, Project, Tab, Update } from "../shared.js";
 import { CHANGES, ChangesView } from "./changes.js";
-import { Composer, Permit } from "./composer.js";
+import { AsideCard, Composer, Permit } from "./composer.js";
 import { ago, took } from "./format.js";
 import { AtWork, PLAN, PlanView } from "./graph.js";
 import { Providers } from "./providers.js";
@@ -251,7 +251,7 @@ function App() {
     mandrill.onProject((news) => setProject((p) => ({ ...p, ...news }) as Project));
     mandrill.onSaid((s) => setEntries((all) => [...all.slice(0, s.from), ...s.entries]));
     mandrill.onPanel(setTab);
-    mandrill.onDraft(setText);
+    mandrill.onDraft((draft) => setText((t) => (t.trim() ? `${draft}\n${t}` : draft)));
     mandrill.onProviders(() => setProviders(true));
     mandrill.onUpdate(setUpdate);
     mandrill.onClaude(setClaude);
@@ -276,7 +276,8 @@ function App() {
       const { project: p, tab, text } = latest.current;
       if (!p || tab) return;
       if (e.key === "Escape") {
-        if (p.busy) void mandrill.interrupt();
+        if (p.aside !== null) void mandrill.showAside(null);
+        else if (p.busy) void mandrill.interrupt();
         else if (text) setText("");
         else void mandrill.leave();
       } else if (e.ctrlKey && e.key === "g") void mandrill.showGraph(!p.graphShown);
@@ -364,6 +365,13 @@ function App() {
               {project.writing.trim() && <Writing text={project.writing} />}
               {project.busy && !running && !project.writing.trim() && project.thought.trim() && <Thought text={project.thought} verbose={project.verbose} />}
               {project.queued.map((q, i) => <div key={i} className="said user waits" title={project.steers ? "Mandrill takes this up after its next step" : "This waits until the work is done"}>{q}</div>)}
+              {project.queued.length > 0 && project.busy && (
+                <div className="queued">
+                  <span>{project.hurries ? "Queued" : "Queued until this is done"}</span>
+                  {project.hurries && <button title="Stop what Mandrill is at and send it (ctrl+enter)" onClick={() => void mandrill.sendNow()}>Send now</button>}
+                  <button title="Take it back into the input (↑)" onClick={() => void mandrill.takeBack()}>Edit</button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="empty">
@@ -391,6 +399,7 @@ function App() {
             </div>
           )}
           {project.todo.length > 0 && !project.permit && <Todo items={project.todo} />}
+          {project.aside !== null && <AsideCard asides={project.asides} at={project.aside} />}
           {project.permit ? <Permit key={project.permit.since} permit={project.permit} /> : project.asking ? <Question key={project.asking.id} asked={project.asking} working={project.busy !== null} /> : <Composer project={project} waiting={waiting} text={text} setText={setText} onChanges={changed > 0 && !changes ? () => setChanges({ plan: null }) : null} />}
           <StatusBar bar={project.bar} />
         </div>

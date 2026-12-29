@@ -256,6 +256,21 @@ describe("runTalk", () => {
     expect(t.onCalling.mock.calls).toEqual([["Write", ""], ["Write", '{"file_'], ["Write", '{"file_path":"a"}']]);
   });
 
+  it("tells what a reply took once it is whole, and how long it was waited for", async () => {
+    const usage = { input_tokens: 3, output_tokens: 1, cache_read_input_tokens: 7, cache_creation_input_tokens: 0 };
+    messages = [init, { ...reply, message: { ...reply.message, usage } }, { type: "stream_event", parent_tool_use_id: null, event: { type: "message_delta", usage: { output_tokens: 90 } } }, result()];
+    const t = talk({ onUsed: vi.fn() });
+    await runTalk("mandrill", "hi", { model: "m" }, t);
+    const whole = { input: 3, output: 90, cacheRead: 7, cacheWrite: 0 };
+    expect((t as any).onUsed.mock.calls.map((c: any) => c[0]).filter((u: any) => u.reply)).toEqual([{ usage: whole, reply: { usage: whole, ms: expect.any(Number) } }]);
+  });
+
+  it("asks beside a session without adding to it", async () => {
+    messages = [init, reply, result()];
+    await runTalk("mandrill", "hi", { model: "m" }, talk({ aside: true, past: { session: "s0" } }));
+    expect(lastOptions).toMatchObject({ resume: "s0", forkSession: true, persistSession: false });
+  });
+
   it("goes back to an earlier place once the last turn was taken back", async () => {
     messages = [init, reply, result()];
     await runTalk("mandrill", "hi", { model: "m" }, talk({ past: { session: "s0", at: "u1", cut: true } }));
