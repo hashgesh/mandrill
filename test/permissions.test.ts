@@ -108,7 +108,7 @@ describe("topics in auto mode", () => {
     const scripts = { test: "vitest run", build: "tsc -p . && vite build", lint: "eslint .", loop: "npm run loop", gen: "node gen.js", all: "npm run lint && npm test", prebad: "curl x.dev", bad: "tsc" };
     writeFileSync(path.join(project, "package.json"), JSON.stringify({ scripts, devDependencies: { vitest: "1", typescript: "5", vite: "5" } }));
     const vervet = vi.fn<LookRunner>(async () => look(["build"]));
-    for (const c of ["npx vitest run test/a.test.ts 2>&1 | tail -20", "npx tsc --noEmit", "npm run build", "npm run all", "npm test -- -t x", "pytest -q", "go test ./...", "cargo check", "node --test", "node --test --test-name-pattern=x test/a.test.js 2>&1 | tail -30"]) expect(await run(c, vervet, null), c).toBeNull();
+    for (const c of ["npx vitest run test/a.test.ts 2>&1 | tail -20", "npx tsc --noEmit", "npm run build", "npm run all", "npm test -- -t x", "pytest -q", "go test ./...", "gofmt -l .; go vet ./... && go test -race ./internal/a ./internal/b 2>&1 | tail -60", "cargo check", "node --test", "node --test --test-name-pattern=x test/a.test.js 2>&1 | tail -30"]) expect(await run(c, vervet, null), c).toBeNull();
     expect(vervet).not.toHaveBeenCalled();
     const others = ["node --test src/deploy.js", "node --test --import ./x.js", "node --test -r ./x.js test/a.test.js", "node src/cli.js 1", "npm run gen", "npm run loop", "npm run bad", "npm run missing", "npx jest", "npx --yes vitest", "npm run lint --prefix ../x", "go test -exec ./x", "go build -toolexec=./x", "cargo test --config x", "eslint /tmp/x", "tsc -p ../y", "node x.js", "make z"];
     for (const c of others) await run(c, vervet, null);

@@ -97,6 +97,8 @@ const READERS: Record<string, Reader> = {
   tr: { flag: /^-[cds]+$/, rest: "words" },
   diff: { flag: /^-(?:[abBiNqruwy]+|U\d+)$/, rest: "files" },
   jq: { flag: /^-[rcSe]+$/, rest: ({ rest: [filter = "", ...where] }, may) => /^[\w.[\]"|, :-]+$/.test(filter) && !/\b(?:env|input\w*)\b/.test(filter) && files(where, may) },
+  // Without -l it shows the files themselves, and with -w it changes them.
+  gofmt: { flag: /^-(?:l|s)$/, rest: ({ flags, rest }, may) => flags.includes("-l") && rest.length > 0 && rest.every(may.name) },
   test: { flag: /^-[defLrswxzn]$/, rest: "names" },
   echo: { flag: /^-[neE]+$|^-{2,}$/, rest: "words" },
   printf: { flag: /^$/, rest: "words" },
@@ -116,6 +118,7 @@ export function onlyReads(guard: WriteGuard, { words, expands }: { words: string
   if (WINDOWS && (ELSEWHERE_ON_WINDOWS.includes(tool) || words.some((w) => /[%^]/.test(w)))) return false;
   if (tool === "git") return gitReads(guard, args);
   if (args.length === 1 && /^(?:--version|-[vV])$/.test(args[0]!) && /^(?:node|npm|npx|pnpm|yarn|bun|deno|python3?|pip3?|go|cargo|rustc|java|ruby|php|git|docker|gh|tsc|make)$/.test(tool)) return true;
+  if (tool === "go" && args.length === 1 && args[0] === "version") return true;
   const reader = Object.hasOwn(READERS, tool) ? READERS[tool]! : null;
   if (!reader) return false;
 

@@ -43,10 +43,10 @@ describe("judgeCommand", () => {
     writeFileSync(path.join(root, "p.json"), "{}\n");
     for (const c of [
       "sed -n 1,80p src/a.ts", "sed -n '3p;5,$p' src/a.ts", "grep -rn a src", "grep -rn --include='*.ts' a src | head -20", "rg -n a src", "find . -name '*.ts' -not -path './x/*' | head", "git diff", "git diff --stat && git status",
-      "git --no-pager log -3", "git branch --show-current", "git diff --name-only HEAD", "cd src && ls", `cd ${root} && git status`, "cd src && cat a.ts", "wc -l src/*.ts", "echo hi", "which node", "node --version", "ls src; cat p.json", "jq -r .scripts p.json", "test -f src/a.ts && echo y", "sort src/a.ts | uniq -c", "npm test | grep -c a", "head -n 5 src/a.ts",
+      "git --no-pager log -3", "git branch --show-current", "git diff --name-only HEAD", "cd src && ls", `cd ${root} && git status`, "cd src && cat a.ts", "wc -l src/*.ts", "echo hi", "which node", "node --version", "ls src; cat p.json", "jq -r .scripts p.json", "test -f src/a.ts && echo y", "sort src/a.ts | uniq -c", "npm test | grep -c a", "head -n 5 src/a.ts", "git log --oneline | head -5; go version; cat p.json", "gofmt -l .", "gofmt -l -s src",
     ]) expect(kind(c), c).toBe("allow");
     for (const c of [
-      "sed -i s/a/b/ src/a.ts", "sed -n 'w out' src/a.ts", "sed -n 1e src/a.ts", "find . -delete", "find . -name x -exec rm {} +", "find . -fprint out", "sort -o src/a.ts src/a.ts", "uniq src/a.ts src/b.ts", "tree -o out", "grep -rn k .", "grep -rn k keys", "rg -n k keys", "rg --pre ./x a src", "rg -uu a src",
+      "gofmt -w src", "gofmt -l -w src", "gofmt src/a.ts", "gofmt -l", "gofmt -l ../x", "gofmt -l -r x src", "go version -m x", "sed -i s/a/b/ src/a.ts", "sed -n 'w out' src/a.ts", "sed -n 1e src/a.ts", "find . -delete", "find . -name x -exec rm {} +", "find . -fprint out", "sort -o src/a.ts src/a.ts", "uniq src/a.ts src/b.ts", "tree -o out", "grep -rn k .", "grep -rn k keys", "rg -n k keys", "rg --pre ./x a src", "rg -uu a src",
       "jq env p.json", "jq '$ENV' p.json", "cd .. && ls", "cd /tmp && ls", "cd src && npm test", "ls ../*", "ls ~", "find / -name x", "date -s 1", "ls x*/../../y",
     ]) expect(kind(c), c).toBe("ask");
     // What a glob stands for is looked at file by file.
