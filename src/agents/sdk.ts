@@ -76,13 +76,16 @@ export function traceTools(sink: ((line: string) => void) | null): void {
   toolSink = sink;
 }
 
+/** A file as it is shown: from the folder worked in, with "/" on every system, as the agents write it. */
+export const shownPath = (file: string, cwd: string): string => path.relative(cwd, path.resolve(cwd, file)).split(path.sep).join("/");
+
 /** One tool call as a line: the tool and what it works on, e.g. "Read src/a.ts" or "Bash npm test". */
 export function toolLine(name: string, input: Record<string, unknown>, cwd = process.cwd()): string {
   const own = name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
   const tool = own === "bash" ? "Bash" : own;
   const raw = input.file_path ?? input.notebook_path ?? input.command ?? input.pattern ?? input.url ?? input.description;
   if (typeof raw !== "string") return tool;
-  const arg = path.isAbsolute(raw) && raw.startsWith(cwd) ? path.relative(cwd, raw) : raw;
+  const arg = path.isAbsolute(raw) && raw.startsWith(cwd) ? shownPath(raw, cwd) : raw;
   const line = arg.split("\n")[0]!;
   return `${tool} ${line.length > 100 ? `${line.slice(0, 99)}…` : line}`;
 }

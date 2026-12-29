@@ -1,5 +1,4 @@
-import path from "node:path";
-import { toolLine } from "../agents/sdk.js";
+import { shownPath, toolLine } from "../agents/sdk.js";
 import type { ChatEvent, ToolShown } from "./events.js";
 
 /** How a tool call of Mandrill's looks in the conversation. */
@@ -38,7 +37,7 @@ export function callShown(name: string, input: Record<string, unknown>, cwd: str
 export function callingShown(name: string, args: string, cwd: string): string {
   const tool = own(name);
   const file = /"file_path"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(args)?.[1];
-  const on = file ? path.relative(cwd, path.resolve(cwd, JSON.parse(file) as string)) : "a file";
+  const on = file ? shownPath(JSON.parse(file) as string, cwd) : "a file";
   if (tool === "Write") return `writing ${on}`;
   if (tool === "Edit") return `writing the change to ${on}`;
   if (tool === "bash") return "writing a command";
@@ -51,7 +50,7 @@ export function callingShown(name: string, args: string, cwd: string): string {
 /** When it is done: what changed, or what came out. */
 export function resultShown(name: string, input: Record<string, unknown>, result: { text: string; isError: boolean }, cwd: string): ToolShown | null {
   const tool = own(name);
-  const file = typeof input.file_path === "string" ? path.relative(cwd, path.resolve(cwd, input.file_path)) : "";
+  const file = typeof input.file_path === "string" ? shownPath(input.file_path, cwd) : "";
   const reason = result.text.replace(/^Error: /, "").replace(/<\/?tool_use_error>/g, "").replace(/^(?:PreToolUse:\S+ hook error: )?Refused by the node contract: /, "").trim();
   if (tool === "bash") {
     const [head = "", ...rest] = result.text.split("\n");
