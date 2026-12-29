@@ -1,3 +1,4 @@
+import { facts, formatFact } from "./facts.js";
 import picomatch from "picomatch";
 import type { Recall } from "../agents/recall.js";
 import type { MandrillConfig } from "../core/config.js";
@@ -97,7 +98,12 @@ export function memoryAccess(paths: MandrillPaths, config: MandrillConfig): Memo
   const notes = loadNotes(paths);
   const project = loadProject(paths);
   const description = loadDescription(paths);
-  if (!notes.length && !project && !description) return undefined;
+  const saved = facts(paths);
+  const relevant = (query = "") => {
+    const words = query.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
+    return saved.filter((f) => !words.length || words.some((w) => formatFact(f).toLowerCase().includes(w))).slice(0, 5).map(formatFact).join("\n");
+  };
+  if (!saved.length && !notes.length && !project && !description) return undefined;
   const clip = (s: string) => (s.length > config.memory.maxChars ? `${s.slice(0, config.memory.maxChars)}\n… (cut)` : s);
   const render = (found: Note[]) => found.map((n) => renderNote(paths.root, n)).join("\n\n");
   return {
@@ -109,6 +115,7 @@ export function memoryAccess(paths: MandrillPaths, config: MandrillConfig): Memo
       const day = describedOn(paths);
       return clip(
         [
+          saved.length ? "# User notes (verify against current code)\n" + (relevant(query) || relevant()).slice(0, half) : "",
           description && `${description.length > half ? `${description.slice(0, half)}\n… (cut)` : description}${day ? `\n(Described on ${day}; the code wins where it has changed since.)` : ""}`,
           project,
           list("Open plans", openPlans(paths)),
@@ -121,11 +128,11 @@ export function memoryAccess(paths: MandrillPaths, config: MandrillConfig): Memo
     },
     related: (q) => {
       const found = searchNotes(notes, q, 3);
-      return found.length ? clip(render(found)) : undefined;
+      return clip([relevant(q.query), render(found)].filter(Boolean).join("\n\n")) || undefined;
     },
     recall: (query) => {
       const found = searchNotes(notes, { query });
-      return found.length ? clip(render(found)) : "No note matches. Try other words, or an empty query for the latest notes.";
+      return clip([relevant(query), render(found)].filter(Boolean).join("\n\n")) || "No note matches. Try other words, or an empty query for the latest notes.";
     },
   };
 }

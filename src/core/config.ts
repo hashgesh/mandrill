@@ -1,3 +1,4 @@
+import { Routing } from "./routing.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -28,6 +29,7 @@ export type Effort = (typeof EFFORT_LEVELS)[number];
 export const EFFORTS = ["auto", ...EFFORT_LEVELS] as const;
 
 export const ConfigSchema = z.object({
+  routing: Routing.optional(),
   /** Model used by agents unless an agent overrides it: a Claude model, or "<provider>/<model id>" (src/core/providers.ts). */
   model: z.string().default("claude-opus-5-5"),
   /** How much agents think, set with /effort. auto: as each kind of work needs (effortOf). */

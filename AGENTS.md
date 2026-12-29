@@ -139,7 +139,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   without an agent must still run, as Capuchin.
 - Kept agents (`src/graph/kept.ts`, `.mandrill/agents/`): code measures results and decides who
   may be kept; Mandrill only picks among those.
-- Project memory (`src/memory/`): only Chimp's output is written there, through `redact`;
+- Project memory (`src/memory/`): Chimp's output and explicit user notes go through `redact`;
   reading it (`access.ts`, the `recall` tool) never calls a model. It is the one part of
   `.mandrill/` agents are given, and always as data.
 - Index summaries are versioned by `SUMMARY_VERSION` (`src/index/store.ts`); bump it when

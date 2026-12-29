@@ -1,3 +1,5 @@
+import { route } from "./core/routing.js";
+import { changeFact, facts, formatFact } from "./memory/facts.js";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline/promises";
 import { homedir } from "node:os";
@@ -183,6 +185,7 @@ program
   .action(async (flags: ReviewFlags) => {
     const paths = repoPaths("review");
     const config = loadConfig(paths.config);
+    route(config, paths.ledger);
     await readyModels(config, "review", (l) => console.error(l));
     const source = diffSourceFrom(flags);
 
@@ -222,6 +225,7 @@ program
   .action(async (flags: { dryRun?: boolean; force?: boolean; json?: boolean }) => {
     const paths = repoPaths("index");
     const config = loadConfig(paths.config);
+    route(config, paths.ledger);
     if (!flags.dryRun) await readyModels(config, "index", (l) => console.error(l));
     // First Ctrl-C: start no new batches, let running ones finish. Second: cancel those too.
     const stop = new AbortController();
@@ -281,6 +285,7 @@ program
     if (!text) throw new UsageError("Give a question or a request.");
     const paths = repoPaths("ask", { folder: true });
     const config = loadConfig(paths.config);
+    route(config, paths.ledger);
     await readyModels(config, "ask", (l) => console.error(l));
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
@@ -335,7 +340,23 @@ program
   });
 
 program
+  .command("route")
+  .description("Preview the configured models for a task before network checks. No model calls.")
+  .argument("<task...>", "the task you would give mandrill do")
+  .option("--model <name>", "worker model or auto for task routing")
+  .action((task: string[], flags: { model?: string }) => {
+    const paths = repoPaths();
+    const config = loadConfig(paths.config);
+    if (flags.model !== undefined && !flags.model.trim()) throw new UsageError("Name a model.");
+    route(config, paths.ledger, task.join(" "), flags.model?.trim());
+    for (const role of ["work", "review", "memory", "plan", "index", "ask"] as const) {
+      console.log(role.padEnd(8) + (role === "memory" && !config.memory.enabled ? "off" : config[role].model ?? config.model));
+    }
+  });
+
+program
   .command("do")
+  .option("--model <name>", "worker model or auto for task routing")
   .description("Run one work node: Capuchin implements the task, gates check it, Macaque repairs failures.")
   .argument("<task...>", "what to do, in plain words")
   .option("-w, --writes <glob>", "file glob the agents may create or modify; repeatable (default: config work.writes)", collect)
@@ -359,12 +380,14 @@ program
   .action(
     async (
       task: string[],
-      flags: { writes?: string[]; gate?: string[]; reads?: string[]; review: boolean; maxRepairs?: number; allowDirty?: boolean; worktree?: boolean; on?: string; home?: boolean; conversation?: string; questions?: boolean; json?: boolean },
+      flags: { model?: string; writes?: string[]; gate?: string[]; reads?: string[]; review: boolean; maxRepairs?: number; allowDirty?: boolean; worktree?: boolean; on?: string; home?: boolean; conversation?: string; questions?: boolean; json?: boolean },
       cmd: Command,
     ) => {
       if (flags.home) process.chdir(homedir()); // before anything of the project is read: this is not about it
       const paths = repoPaths("do", { folder: true });
       const config = loadConfig(paths.config);
+      if (flags.model !== undefined && !flags.model.trim()) throw new UsageError("Name a model.");
+      route(config, paths.ledger, task.join(" "), flags.model?.trim());
       await readyModels(config, "do", (l) => console.error(l));
       const ac = new AbortController();
       process.once("SIGINT", () => ac.abort());
@@ -437,6 +460,7 @@ program
   .action(async (words: string[], flags: { json?: boolean; questions?: boolean; revise?: string; save?: string; review: boolean; yes?: boolean }) => {
     const paths = repoPaths("plan");
     const config = loadConfig(paths.config);
+    route(config, paths.ledger);
     if (flags.save) {
       const graph = loadDraft(paths, flags.save);
       savePlan(paths, graph);
@@ -517,6 +541,7 @@ program
   .action(async (planId: string | undefined, flags: { yes?: boolean; allowDirty?: boolean; concurrency?: number; json?: boolean }) => {
     const paths = repoPaths("run");
     const config = loadConfig(paths.config);
+    route(config, paths.ledger);
     await readyModels(config, "run", (l) => console.error(l));
     const id = planId ?? listGraphs(paths)[0];
     if (!id) throw new UsageError('No plans yet. Create one with mandrill plan "<goal>".');
@@ -575,6 +600,7 @@ program
   .action(async (about: string[]) => {
     const paths = repoPaths("describe");
     const config = loadConfig(paths.config);
+    route(config, paths.ledger);
     await readyModels(config, "describe", (l) => console.error(l));
     const ac = new AbortController();
     process.once("SIGINT", () => ac.abort());
@@ -585,9 +611,27 @@ program
   .command("memory")
   .description("What the project remembers: where it stands, or the notes that match some words. Asks no model.")
   .argument("[words...]", "what to look for (default: the description, the project page, open plans, newer commits and the latest notes)")
-  .action((words: string[]) => {
+  .option("--source <source>", "origin of a user note")
+  .addHelpText("after", "\nUser notes: list | search <words> | add <category> <text> | edit <id> <text> | forget <id>\nCategories: architecture, decision, convention, mistake, preference, solution")
+  .action(async (words: string[], flags: { source?: string }) => {
     const paths = repoPaths();
-    const memory = memoryAccess(paths, loadConfig(paths.config));
+    const config = loadConfig(paths.config);
+    const [action, ...args] = words;
+    if (action === "add" || action === "edit" || action === "forget") {
+      if (!config.memory.enabled && action !== "forget") throw new UsageError("Project memory is off.");
+      await inTurn(paths, MEMORY, "mandrill memory", async () => {
+        try { console.log(changeFact(paths, action, args, flags.source)); }
+        catch (err) { throw new UsageError((err as Error).message); }
+      });
+      return;
+    }
+    if (action === "list" || action === "search") {
+      if (!config.memory.enabled) throw new UsageError("Project memory is off.");
+      const matches = facts(paths, args.join(" "));
+      console.log(matches.map((f) => f.id + " " + formatFact(f)).join("\n") || "No matching user notes.");
+      return;
+    }
+    const memory = memoryAccess(paths, config);
     if (!memory) console.log("Nothing remembered yet. mandrill describe writes what the project is; mandrill do and mandrill run add what was done.");
     else console.log(words.length ? memory.recall(words.join(" ")) : memory.brief(""));
   });
