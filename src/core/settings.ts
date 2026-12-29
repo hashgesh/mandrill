@@ -148,6 +148,16 @@ const WORDS: [string, [string, string, string][]][] = [
     ["skills.enabled", "Use skills", ""],
     ["skills.off", "Not these", "By name, or a whole plugin"],
   ]],
+  ["Smart routing", [
+    ["routing.work", "Implementation", "Ordered worker candidates for do and run"],
+    ["routing.docs", "Documentation", "Candidates for documentation and typo tasks in do"],
+    ["routing.complex", "Complex changes", "Candidates for migration, refactoring and architecture tasks in do"],
+    ["routing.plan", "Planning", "Ordered models for planning"],
+    ["routing.review", "Review", "Ordered models for reviewing changes"],
+    ["routing.index", "Indexing", "Ordered models for file summaries"],
+    ["routing.memory", "Project memory", "Ordered models for Chimp"],
+    ["routing.ask", "Questions", "Ordered models for Bonobo"],
+  ]],
 ];
 
 interface Leaf {
