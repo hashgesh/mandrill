@@ -255,9 +255,21 @@ try {
   await page.locator(".out", { hasText: "from-the-shell" }).waitFor();
 
   assert.deepEqual(errors, []);
-  console.log("the app works");
-} finally {
+  const stuck = setTimeout(() => {
+    console.error("the app did not quit within 30 s");
+    app.process().kill("SIGKILL");
+    process.exit(1);
+  }, 30_000);
   await app.close();
+  clearTimeout(stuck);
+  console.log("the app works");
+} catch (e) {
+  // Told first, and not closed as a person would: in the middle of a turn the app asks whether to stop it, and waits.
+  console.error(e);
+  console.error(await Promise.race([app.windows()[0]?.locator("body").innerText().catch(String), new Promise((r) => setTimeout(r, 5000))]));
+  process.exitCode = 1;
+  app.process().kill("SIGKILL");
+} finally {
   provider.closeAllConnections();
   provider.close();
   rmSync(temp, { recursive: true, force: true });

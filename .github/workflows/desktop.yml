@@ -54,6 +54,7 @@ jobs:
         working-directory: desktop
       - run: xvfb-run -a npm test
         working-directory: desktop
+        timeout-minutes: 10
 
   installer:
     needs: check
