@@ -75,7 +75,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: |
           git config --global core.autocrlf false
-          npx vitest run test/apart.test.ts test/direct.test.ts test/chat.test.ts test/conversation.test.ts test/settings.test.ts
+          npx vitest run test/apart.test.ts test/direct.test.ts test/chat.test.ts test/conversation.test.ts test/settings.test.ts test/ahead.test.ts test/sessions.test.ts test/theme.test.ts test/update.test.ts
       # Each system gets only its own credentials. One that is not set reads as empty, and the installer stays unsigned.
       - if: runner.os == 'macOS'
         working-directory: desktop
