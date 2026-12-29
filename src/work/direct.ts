@@ -2,7 +2,7 @@ import { shellNote, section } from "../agents/capuchin.js";
 import { skillList } from "../agents/skill.js";
 import type { Shell, WorkerRunner } from "../agents/worker.js";
 import type { LookRunner } from "../agents/vervet.js";
-import type { MandrillConfig } from "../core/config.js";
+import { effortOf, type MandrillConfig } from "../core/config.js";
 import { beforeDir, type MandrillPaths } from "../core/paths.js";
 import { withCtx } from "../obs/ledger.js";
 import { loadSkills, type Skill } from "../skills/store.js";
@@ -147,7 +147,7 @@ export async function runDirect(paths: MandrillPaths, config: MandrillConfig, ag
       ].join("\n"),
       guard,
       model: config.work.model ?? config.model,
-      effort: config.work.effort,
+      effort: effortOf(config),
       maxTurns: config.work.maxTurns,
       largeFileBytes: config.work.largeFileBytes,
       maxRangeLines: config.work.maxRangeLines,

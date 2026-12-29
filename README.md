@@ -64,7 +64,9 @@ reads, changes files in your folder and runs commands, much as Claude Code and O
 - When something is open it asks, as Claude Code does: numbered answers with what each means, a row for an answer of your own, several
   questions on tabs with a look over them before they are sent. A number, `↑↓` and `enter`, or just typing answers; `space` ticks where
   several may be picked; `esc` stops. Silverback's questions before a plan and every yes or no look the same.
-- `chat.model` and `chat.effort` in the settings are its own.
+- `chat.model` in the settings is its own.
+- `/effort` sets how much all agents think: `low`, `medium`, `high`, `xhigh`, `max`, or `auto`, which is `high`, or what Mandrill chooses for an
+  agent it writes for a plan. More is slower and costs more. Notes, summaries of files and `mandrill ask` always stay at `low`.
 
 ### Status line
 
@@ -84,6 +86,7 @@ Mandrill's defaults, then yours for every project in `~/.config/mandrill/config.
 A project's value that equals Mandrill's default counts as not set, since `mandrill init` used to write all of them out.
 What a project says never loosens your own `work.shell` mode and refusals, nor redirects a provider of yours.
 `/model` keeps its pick for the project it was made in, for the plain CLI as well, and makes it your default for projects that choose none.
+`/effort` holds for all your projects, also over what a project's file says in the project it was typed in.
 
 `/settings` shows every one of them, for you or for the project: a screen in the TUI, a window of its own in the desktop app
 (also ctrl+, or `Settings` in the corner). `mandrill config` does the same on the command line:

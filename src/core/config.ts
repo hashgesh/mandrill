@@ -22,10 +22,14 @@ export const DEFAULT_INDEX_EXCLUDE = [
 ];
 
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORT_LEVELS)[number];
+export const EFFORTS = ["auto", ...EFFORT_LEVELS] as const;
 
 export const ConfigSchema = z.object({
   /** Model used by agents unless an agent overrides it: a Claude model, or "<provider>/<model id>" (src/core/providers.ts). */
   model: z.string().default("claude-opus-5-5"),
+  /** How much agents think, set with /effort. auto: as each kind of work needs (effortOf). */
+  effort: z.enum(EFFORTS).default("auto"),
   /** Model providers beside the built-in ones, and prices. */
   providers: ProvidersSchema.default({}),
   /** Certificates, proxy, and work without the internet; the user's own config only. */
@@ -47,13 +51,11 @@ export const ConfigSchema = z.object({
   chat: z
     .object({
       model: z.string().optional(),
-      effort: z.enum(EFFORT_LEVELS).default("high"),
     })
     .prefault({}),
   ask: z
     .object({
       model: z.string().optional(),
-      effort: z.enum(EFFORT_LEVELS).default("low"),
       maxTurns: z.number().int().positive().default(30),
       /** Size cap for the repository map it gets; smaller than the planner's, since it goes with every message. */
       mapBytes: z.number().int().positive().default(20_000),
@@ -62,7 +64,6 @@ export const ConfigSchema = z.object({
   review: z
     .object({
       model: z.string().optional(),
-      effort: z.enum(EFFORT_LEVELS).default("high"),
       maxTurns: z.number().int().positive().default(30),
       /** Findings at or above this severity fail the gate. */
       failOn: z.enum(SEVERITIES).default("major"),
@@ -77,7 +78,6 @@ export const ConfigSchema = z.object({
   index: z
     .object({
       model: z.string().optional(),
-      effort: z.enum(EFFORT_LEVELS).default("low"),
       /**
        * Globs (repository-relative) never sent to the model. Setting this replaces these
        * defaults; secret-looking files (SECRET_EXCLUDE in src/index/files.ts) are always excluded.
@@ -94,7 +94,6 @@ export const ConfigSchema = z.object({
   work: z
     .object({
       model: z.string().optional(),
-      effort: z.enum(EFFORT_LEVELS).default("high"),
       maxTurns: z.number().int().positive().default(80),
       /** Macaque attempts after the first failed gate run. */
       maxRepairs: z.number().int().min(0).max(10).default(2),
@@ -140,7 +139,6 @@ export const ConfigSchema = z.object({
   plan: z
     .object({
       model: z.string().optional(),
-      effort: z.enum(EFFORT_LEVELS).default("high"),
       maxTurns: z.number().int().positive().default(40),
       maxNodes: z.number().int().positive().max(50).default(8),
       /** Size cap for the repository map Silverback gets. */
@@ -156,7 +154,6 @@ export const ConfigSchema = z.object({
       enabled: z.boolean().default(true),
       /** Mandrill's own model. */
       model: z.string().optional(),
-      effort: z.enum(EFFORT_LEVELS).default("high"),
       maxTurns: z.number().int().positive().default(30),
       /** Models Mandrill may give an agent instead of the work model; empty = none. */
       models: z.array(z.string()).default([]),
@@ -172,7 +169,6 @@ export const ConfigSchema = z.object({
       /** false = nothing is remembered, and agents are not given what was. */
       enabled: z.boolean().default(true),
       model: z.string().optional(),
-      effort: z.enum(EFFORT_LEVELS).default("low"),
       /** Upper bound on the memory put into one prompt or returned by one recall. */
       maxChars: z.number().int().positive().default(16_000),
       /** Turns Chimp may take to read the repository in mandrill describe. */
@@ -190,7 +186,6 @@ export const ConfigSchema = z.object({
   explore: z
     .object({
       model: z.string().optional(),
-      effort: z.enum(EFFORT_LEVELS).default("high"),
       maxTurns: z.number().int().positive().default(40),
       /** Nodes one explore node may add. */
       maxNewNodes: z.number().int().positive().max(20).default(6),
@@ -230,6 +225,13 @@ function crossFieldProblems(c: MandrillConfig): string[] {
   }
   return problems;
 }
+
+/**
+ * How much an agent thinks. Small jobs, such as notes and summaries of files, never take more than "low". On auto
+ * the rest takes `own`, what Mandrill chose for an agent it wrote, or else "high"; a level the user set goes before both.
+ */
+export const effortOf = (c: MandrillConfig, work: "main" | "small" = "main", own?: Effort): Effort =>
+  work === "small" ? "low" : c.effort !== "auto" ? c.effort : (own ?? "high");
 
 export class ConfigError extends Error {}
 
@@ -283,18 +285,19 @@ function together(user: Json, project: Json): Json {
   return all;
 }
 
-/** The model picked with /model in this project; kept outside the repository, as it is this user's choice. */
-function pickedModel(root: string): string | undefined {
+/** What was picked with /model and /effort in this project; kept outside the repository, as it is this user's choice. */
+function picked(root: string): { model?: string; effort?: MandrillConfig["effort"] } {
   try {
-    const { model } = JSON.parse(readFileSync(path.join(sessionsDir(root), "settings.json"), "utf8")) as { model?: unknown };
-    return typeof model === "string" && model ? model : undefined;
+    const { model, effort } = JSON.parse(readFileSync(path.join(sessionsDir(root), "settings.json"), "utf8")) as { model?: unknown; effort?: unknown };
+    const level = EFFORTS.find((e) => e === effort);
+    return { ...(typeof model === "string" && model ? { model } : {}), ...(level ? { effort: level } : {}) };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
-/** Makes a model the user's own default, for the projects that choose none. */
-export const saveUserModel = (model: string): void => updateUserConfig((c) => ({ ...c, model }));
+/** Makes a model or an effort the user's own default, for the projects that choose none. */
+export const saveUserDefault = (set: { model: string } | { effort: MandrillConfig["effort"] }): void => updateUserConfig((c) => ({ ...c, ...set }));
 
 /** Changes a config file, which stays as it is when it cannot be read or the change would break it. */
 export function updateConfigFile(file: string, change: (config: Json) => Json): void {
@@ -374,7 +377,7 @@ function refuseProblems(where: string, config: MandrillConfig): void {
 
 /**
  * The settings for a project, whose own file is `file`: Mandrill's defaults, under the user's config, under the
- * project's. The model is MANDRILL_MODEL, else the one picked with /model there, else what those say. Every way into Mandrill reads
+ * project's. The model is MANDRILL_MODEL, else the one picked with /model there, else what those say; the effort goes the same way. Every way into Mandrill reads
  * them here, so the CLI, the TUI and the desktop app agree.
  */
 export function loadConfig(file: string): MandrillConfig {
@@ -390,6 +393,6 @@ export function loadConfig(file: string): MandrillConfig {
   const own = readPermissions(root);
   const { shell } = config.work;
   config.work.shell = { ...shell, mode: own.mode ?? shell.mode, ...(own.model ? { model: own.model } : {}), ask: [...new Set([...shell.ask, ...own.ask])], deny: [...new Set([...shell.deny, ...own.deny])] };
-  const model = process.env[MODEL_ENV] || pickedModel(root);
-  return model ? { ...config, model } : config;
+  const model = process.env[MODEL_ENV];
+  return { ...config, ...picked(root), ...(model ? { model } : {}) };
 }

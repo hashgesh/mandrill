@@ -28,4 +28,5 @@
 - [x] Status line olsun, ccstatusline kullanabilsin (CLI için)
 - [x] Masaüstünde status bar olsun
 - [x] Çalışan ajanların ismi ve ne yaptıkları doğru görünsün
+- [x] Effort tek yerde olsun, `/effort` komutuyla Claude Code'daki gibi ayarlansın
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

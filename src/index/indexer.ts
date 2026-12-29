@@ -1,5 +1,5 @@
 import type { SummarizeRunner } from "../agents/tarsier.js";
-import type { MandrillConfig } from "../core/config.js";
+import { effortOf, type MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { scanFiles, type FileScan, type SourceFile } from "./files.js";
 import { packBatches, planIndex, type IndexPlan } from "./plan.js";
@@ -104,7 +104,7 @@ export async function runIndex(
     : (opts.stopSignal ?? opts.cancelSignal);
   await pool(batches, config.index.concurrency, stop, async (batch) => {
     try {
-      const run = await runner({ files: batch, model, effort: config.index.effort, signal: opts.cancelSignal });
+      const run = await runner({ files: batch, model, effort: effortOf(config, "small"), signal: opts.cancelSignal });
       result.costUsd += run.costUsd;
       record(batch, run.summaries);
     } catch (err) {

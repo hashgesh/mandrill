@@ -3,9 +3,10 @@ import type { Project } from "../shared.js";
 /** Along the bottom: the branch, how full the context is, what the conversation cost and changed. The model stands beside it, under the list. */
 export function StatusBar({ bar }: { bar: Project["bar"] }) {
   if (!bar) return null;
-  const { branch, context, used, cost, added, removed } = bar;
+  const { effort, branch, context, used, cost, added, removed } = bar;
   return (
     <div className="statusbar" role="group" aria-label="Status bar">
+      {effort && <span title="How much the agents think; /effort changes it">{effort} effort</span>}
       {branch && <span title="Branch checked out">⎇ {branch}</span>}
       {context && (
         <span title={used === null ? "Tokens the model has before it" : "How full the model's context is; /compact makes room"}>

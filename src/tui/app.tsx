@@ -58,6 +58,7 @@ export interface ViewProps {
   crew: string[];
   /** What is typed now reaches the one at work. */
   steers: boolean;
+  effort?: string;
   plans: PlanRow[];
   sessions: SessionInfo[];
   session: string | null;
@@ -552,7 +553,7 @@ export function View(p: ViewProps) {
   const asked = p.asked && !p.permit && !p.panel && !p.providers && !p.settings ? p.asked : null;
   const menu = p.search || p.panel || p.providers || p.settings || p.permit || asked
     ? []
-    : menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins });
+    : menuItems(p.editor.text, { plans: p.plans, sessions: p.sessions, shownPlan: p.snap?.graph.id ?? null, session: p.session, model: p.model, effort: p.effort, models: p.models, files: p.files, skills: p.skills, plugins: p.plugins });
   const ghost = menu.length || p.search || p.editor.cursor !== p.editor.text.length ? "" : ghostFor(p.editor.text, p.history);
   const sugg = Math.min(MAX_SUGGESTIONS, menu.length) + (menu.length > MAX_SUGGESTIONS ? 1 : 0); // and how many there are
   const inputRows = (p.search ? 1 : p.editor.text.split("\n").length) + 2;
@@ -643,7 +644,7 @@ const HELP = helpText([
   "/status opens a panel over the input: ←→ its tabs, esc closes it.",
   "/settings holds every setting, such as a certificate, a proxy or a model for work offline.",
   "/providers adds model providers and their keys; /skills add <owner/repo> adds skills; /permissions says which commands run unasked.",
-  "/run, /open, /resume, /model and /skill list what to pick from; type to narrow the list.",
+  "/run, /open, /resume, /model, /effort and /skill list what to pick from; type to narrow the list.",
   "Editing: ←→ move · alt+b/f by word · ctrl+a/e line start/end · ctrl+w/u/k delete · \\ then enter or alt+enter for a new line",
   "Keys: ↑↓ history · ctrl+g graph or conversation · ctrl+o more or less detail · ctrl+r search history · PgUp/PgDn or the wheel scroll · select with the mouse to copy · shift+tab or tab plan mode · esc interrupt · ctrl+c clear, twice to quit",
   "Start with mandrill -c to continue the last conversation.",
@@ -958,7 +959,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
         setPanel(null);
         if (set.id === "providers") return onProviders.current();
         if (set.id === "settings") return onSettings.current();
-        setEditor(at("/model "));
+        setEditor(at(`/${set.id} `));
       }
       return;
     }
@@ -988,7 +989,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       }
       return;
     }
-    const menu = menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, models, files: mentionFiles(), skills: typedSkills(), plugins: typedPlugins() });
+    const menu = menuItems(editor.text, { plans: s.plans, sessions, shownPlan: snap?.graph.id ?? null, session: s.session, model, effort: s.effort, models, files: mentionFiles(), skills: typedSkills(), plugins: typedPlugins() });
     const picked = menu[Math.min(menuIdx, menu.length - 1)];
     const ghost = menu.length || editor.cursor !== editor.text.length ? "" : ghostFor(editor.text, history);
     if (key.tab) {
@@ -1042,6 +1043,7 @@ function Live({ paths, packageName, version, model: configModel, initialPlan, co
       working={s.working}
       crew={s.crew}
       steers={s.steers}
+      effort={s.effort}
       plans={s.plans}
       sessions={sessions}
       session={s.session}

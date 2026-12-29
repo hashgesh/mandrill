@@ -68,7 +68,7 @@ describe("config defaults", () => {
     const cfg = ConfigSchema.parse({});
     expect(cfg.review.useIndex).toBe(true);
     expect(cfg.review.indexMapBytes).toBe(40_000);
-    expect(cfg.index).toMatchObject({ effort: "low", maxFileBytes: 100_000, batchBytes: 60_000, concurrency: 4 });
+    expect(cfg.index).toMatchObject({ maxFileBytes: 100_000, batchBytes: 60_000, concurrency: 4 });
     expect(cfg.index.exclude).toContain("**/node_modules/**");
     expect(ConfigSchema.safeParse({ index: { concurrency: 17 } }).success).toBe(false);
   });
@@ -109,7 +109,7 @@ describe("runReview", () => {
     writeFileSync(path.join(paths.root, "app.ts"), "export const answer = 42;\n");
 
     const runner = fakeRunner([finding("nit"), finding("critical")]);
-    const outcome = await runReview(paths, ConfigSchema.parse({ review: { effort: "xhigh" } }), runner, {
+    const outcome = await runReview(paths, ConfigSchema.parse({ effort: "xhigh" }), runner, {
       source: { kind: "worktree", includeUntracked: true },
       now: () => new Date("2026-11-16T10:00:00.000Z"),
     });

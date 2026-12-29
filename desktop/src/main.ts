@@ -400,7 +400,7 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
     const { plans, snap, session: current, model, models } = d.talk.state;
     const typed = text(v);
     const mention = /(?:^|\s)@\S*$/.test(typed);
-    const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, models, files: mention ? d.talk.mentionFiles() : [], skills: typed.startsWith("/skill ") ? d.talk.skills() : [], plugins: PICKS_PLUGIN.test(typed) ? d.talk.plugins() : [] });
+    const items = menuItems(typed, { plans, sessions: typed.startsWith("/resume ") ? d.talk.sessions() : [], shownPlan: snap?.graph.id ?? null, session: current, model, effort: d.talk.state.effort, models, files: mention ? d.talk.mentionFiles() : [], skills: typed.startsWith("/skill ") ? d.talk.skills() : [], plugins: PICKS_PLUGIN.test(typed) ? d.talk.plugins() : [] });
     return items.filter((i) => !NOT_HERE.includes(i.key)).slice(0, picksModel(typed) ? 1000 : 50);
   },
   history: (d) => d.talk?.history ?? [],

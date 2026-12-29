@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ReviewRunner } from "../agents/howler.js";
-import type { MandrillConfig } from "../core/config.js";
+import { effortOf, type MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { buildRepoMap } from "../index/map.js";
 import { record } from "../obs/ledger.js";
@@ -94,7 +94,7 @@ export async function runReview(
     checks: opts.checks,
     notes: opts.notes,
     model,
-    effort: config.review.effort,
+    effort: effortOf(config),
     maxTurns: config.review.maxTurns,
     signal: opts.signal,
   });

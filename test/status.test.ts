@@ -37,6 +37,11 @@ describe("the status line", () => {
     expect(statusInput({ ...facts, meter: null })).toMatchObject({ session_id: "s1", context_window: { used_percentage: null, current_usage: null } });
   });
 
+  it("says the effort in its own line only when the user set it", () => {
+    expect(ownStatus(facts)).not.toContain("effort");
+    expect(ownStatus({ ...facts, effortSet: true })).toContain("Opus 5.5 · high effort · ");
+  });
+
   it("names the transcript Claude Code keeps, where there is one", () => {
     const dir = temp();
     vi.stubEnv("CLAUDE_CONFIG_DIR", dir);

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { StaffRequest, StaffRunner } from "../agents/mandrill.js";
 import { ROSTER } from "../agents/roster.js";
 import type { Recall } from "../agents/recall.js";
-import type { MandrillConfig } from "../core/config.js";
+import { effortOf, type MandrillConfig } from "../core/config.js";
 import type { AgentSpec, Crew, Graph, TaskNode } from "./schema.js";
 
 /**
@@ -102,7 +102,7 @@ export async function staffNodes(
         previousErrors,
         previous,
         model: config.crew.model ?? config.model,
-        effort: config.crew.effort,
+        effort: effortOf(config),
         maxTurns: config.crew.maxTurns,
         signal: opts.signal,
       });

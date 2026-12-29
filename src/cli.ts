@@ -27,7 +27,7 @@ import { runSkill } from "./skills/run.js";
 import { addMarket, loadMarkets, removeMarket, type Market } from "./skills/market.js";
 import { SkillError } from "./skills/source.js";
 import { addedSources, addSkills, findSkill, installPlugin, loadSkills, removeSkills } from "./skills/store.js";
-import { ConfigError, loadConfig, readyModels } from "./core/config.js";
+import { effortOf, ConfigError, loadConfig, readyModels } from "./core/config.js";
 import { CHECKOUT, holderOf, inTurn, MEMORY, sayHolder, takeLock } from "./core/lock.js";
 import { ignoreState, initProject } from "./core/init.js";
 import { memoryAccess } from "./memory/access.js";
@@ -295,7 +295,7 @@ program
       memory: memory?.brief(text),
       recall: memory?.recall,
       model: config.ask.model ?? config.model,
-      effort: config.ask.effort,
+      effort: effortOf(config, "small"),
       maxTurns: config.ask.maxTurns,
       signal: ac.signal,
     });
@@ -693,7 +693,7 @@ program
     const paths = workPaths(process.cwd());
     const views = settingViews(paths);
     const found = views.filter((v) => !setting || v.path === setting || v.path.startsWith(`${setting}.`));
-    if (!found.length) throw new UsageError(`There is no setting ${setting}. mandrill config lists them.`);
+    if (!found.length) throw new UsageError(setting?.endsWith(".effort") ? "Effort is one setting for all agents now: mandrill config effort <level>." : `There is no setting ${setting}. mandrill config lists them.`);
     if (!value.length && !flags.unset) {
       if (flags.json) return console.log(JSON.stringify(found, null, 2));
       const from = { usual: "", user: "  (you)", project: "  (this project)", picked: "  (picked in this project)" };

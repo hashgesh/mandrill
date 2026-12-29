@@ -24,6 +24,8 @@ export interface StatusFacts {
   transcript: string;
   model: string;
   effort: string;
+  /** The user set it, so Mandrill's own line says it. */
+  effortSet?: boolean;
   version: string;
   startedAt: number;
   now: number;
@@ -94,6 +96,8 @@ const thousands = (n: number) => (n < 1000 ? `${n}` : `${(n / 1000).toFixed(n < 
 /** What Mandrill shows of itself: a line in the terminal, a bar in the desktop app. */
 export interface OwnStatus {
   model: string;
+  /** Null when left to Mandrill. */
+  effort: string | null;
   branch: string | null;
   /** "25%", or how much it is when nobody knows what the model can hold; null before anything was said. */
   context: string | null;
@@ -107,6 +111,7 @@ export function statusParts(f: StatusFacts): OwnStatus {
   const used = usedPercent(f.meter);
   return {
     model: modelName(f.model),
+    effort: f.effortSet ? f.effort : null,
     branch: f.branch,
     context: used !== null ? `${used}%` : held(f.meter) > 0 ? thousands(held(f.meter)) : null,
     used,
@@ -119,7 +124,7 @@ export function statusParts(f: StatusFacts): OwnStatus {
 /** Mandrill's own line. */
 export function ownStatus(f: StatusFacts): string {
   const s = statusParts(f);
-  return [s.model, s.branch && `⎇ ${s.branch}`, s.context && `context ${s.context}`, s.cost, s.added + s.removed > 0 && `+${s.added} -${s.removed}`].filter(Boolean).join(" · ");
+  return [s.model, s.effort && `${s.effort} effort`, s.branch && `⎇ ${s.branch}`, s.context && `context ${s.context}`, s.cost, s.added + s.removed > 0 && `+${s.added} -${s.removed}`].filter(Boolean).join(" · ");
 }
 
 /** Colours and links are kept; whatever else would move the cursor or change the terminal is not. */

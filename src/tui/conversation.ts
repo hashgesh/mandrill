@@ -5,7 +5,7 @@ import { ASK_ENV, type ApartMessage, type PermissionMessage, type PermissionRepl
 import type { ChatEvent, ChatMessage, Meter, TodoItem, ToChat, TurnAsked } from "../chat/events.js";
 import { loadChat, undoTurn } from "../chat/store.js";
 import { CHECKOUT, holderOf, sayHolder } from "../core/lock.js";
-import { loadConfig, MODEL_ENV, saveUserModel, type MandrillConfig } from "../core/config.js";
+import { effortOf, loadConfig, MODEL_ENV, saveUserDefault, type MandrillConfig } from "../core/config.js";
 import { providerViews, removeProvider, saveProvider, type ProviderEdit, type ProviderView } from "../core/provider-edit.js";
 import { modelProblems } from "../core/providers.js";
 import { loadMarkets } from "../skills/market.js";
@@ -27,7 +27,7 @@ import { duration, loadPlans, loadSnapshot, planMark, planTime, repoFiles, type 
 import type { DoStep } from "./graph.js";
 import { panelRows, type PanelRow, type Tab } from "./panel.js";
 import { NOT_ANSWERED } from "./question.js";
-import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loadSettings, newSessionId, rewriteSession, saveSettings, sessionsDir, type SessionEntry, type SessionInfo } from "./session.js";
+import { appendEntry, appendHistory, listSessions, loadHistory, loadSession, loadSettings, newSessionId, rewriteSession, saveSettings, sessionsDir, type SessionEntry, type SessionInfo, type Settings } from "./session.js";
 import { CCSTATUSLINE, claudeStatusLine, ownStatus, runStatus, statusInput, statusParts, type OwnStatus, type StatusFacts } from "./status.js";
 
 /**
@@ -151,6 +151,8 @@ export interface ConversationState {
   /** For the /model list, source by source as each answers; undefined until asked for. */
   models?: ModelGroup[];
   busy: Busy | null;
+  /** As set with /effort, "auto" included. */
+  effort: MandrillConfig["effort"];
   /** What is typed now reaches the one at work; otherwise it waits until the work is done. */
   steers: boolean;
   snap: Snapshot | null;
@@ -237,6 +239,14 @@ export async function testProvider(name: string, sources: ModelSource[]): Promis
 /** Whether it has to wait until nothing is at work; what only shows or sets something does not. */
 const waits = (a: Action | null): boolean => !!a && ["ask", "shell", "cli", "skill", "compact"].includes(a.kind);
 
+const effortHere = (paths: MandrillPaths): MandrillConfig["effort"] => {
+  try {
+    return loadConfig(paths.config).effort;
+  } catch {
+    return "auto"; // told where the config is used
+  }
+};
+
 export class Conversation {
   readonly dir: string;
   readonly startedAt = Date.now();
@@ -273,6 +283,7 @@ export class Conversation {
       verbose: settings.verbose ?? false,
       busy: null,
       snap: null,
+      effort: effortHere(o.paths),
       steers: false,
       working: null,
       crew: [],
@@ -355,6 +366,7 @@ export class Conversation {
     } catch {
       return; // told where the config is used
     }
+    if (this.state.effort !== config.effort) this.set({ effort: config.effort }); // another window may have changed it
     const { enabled, command, padding, refreshInterval } = config.statusLine;
     const show = (lines: string[], own: boolean) => !drawing.signal.aborted && !same(this.state.status, { lines, own, padding }) && this.set({ status: { lines, own, padding } });
     const facts: StatusFacts = {
@@ -362,7 +374,8 @@ export class Conversation {
       title: entries.find((e) => e.kind === "user")?.text.split("\n")[0]!.slice(0, 80) ?? null,
       transcript: path.join(this.dir, `${session}.jsonl`),
       model: config.chat.model ?? model,
-      effort: config.chat.effort,
+      effort: effortOf(config),
+      effortSet: config.effort !== "auto",
       startedAt: this.startedAt, now: Date.now(),
       branch: isRepo ? currentBranch(paths.root) : null,
       meter: this.meter, costUsd: this.costUsd,
@@ -502,15 +515,17 @@ export class Conversation {
   saveSetting(scope: Scope, path: string, value: Value | null): { ok: boolean; said: string } {
     let said = "";
     const wrong = this.change(() => {
-      if (path === "model" && value !== null) this.keep({ model: undefined }); // else /model's pick here would hide it
+      if ((path === "model" || path === "effort") && value !== null) this.keep({ [path]: undefined }); // else the pick made here would hide it
       said = saveSetting(this.o.paths, scope, path, value);
     });
+    if (path === "effort" && !wrong) this.set({ effort: effortHere(this.o.paths) });
     if (path === "model" && !wrong) this.set({ model: process.env[MODEL_ENV] || loadConfig(this.o.paths.config).model });
     return wrong ? { ok: false, said: wrong } : { ok: true, said };
   }
   /** The user's settings were changed from elsewhere. */
   refresh(): void {
     this.change(() => {});
+    this.set({ effort: effortHere(this.o.paths) });
     try {
       this.set({ model: process.env[MODEL_ENV] || loadConfig(this.o.paths.config).model });
     } catch {
@@ -612,7 +627,7 @@ export class Conversation {
     this.set({ verbose });
     this.keep({ verbose });
   }
-  private keep(change: { verbose?: boolean; model?: string }): void {
+  private keep(change: Settings): void {
     try {
       saveSettings(this.dir, { ...loadSettings(this.dir), ...change });
     } catch {
@@ -1100,11 +1115,24 @@ export class Conversation {
         const problems = modelProblems([action.target]);
         if (problems.length) return this.bad(problems.join("\n"));
         try {
-          saveUserModel(action.target);
+          saveUserDefault({ model: action.target });
         } catch (err) {
           this.bad(`Kept for this project only: ${(err as Error).message}`);
         }
         return;
+      }
+      case "effort": {
+        const { level } = action;
+        if (!level) return this.info(`Effort: ${this.state.effort}. Type /effort and a space to pick another.`);
+        // Kept for this project only where that is needed: the project's file asks for another one.
+        const wrong = this.change(() => {
+          this.keep({ effort: undefined });
+          saveUserDefault({ effort: level });
+          if (loadConfig(this.o.paths.config).effort !== level) this.keep({ effort: level });
+        });
+        if (wrong) return this.bad(wrong);
+        this.set({ effort: level });
+        return this.info(`Effort: ${level}, for every agent from the next command on.`);
       }
       case "verbose": {
         const on = action.on ?? !this.state.verbose;

@@ -4,7 +4,7 @@ import picomatch from "picomatch";
 import type { ExploreRunner } from "../agents/gibbon.js";
 import type { RescueRunner, StaffRunner } from "../agents/mandrill.js";
 import { asJob } from "../agents/working.js";
-import type { MandrillConfig } from "../core/config.js";
+import { effortOf, type MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { buildRepoMap } from "../index/map.js";
 import { memoryAccess } from "../memory/access.js";
@@ -251,7 +251,7 @@ export async function runGraph(
       maxNewNodes: limits.maxNewNodes,
       allowExplore: nodeDepth(current, node.id) + 1 < limits.maxDepth,
       model: config.explore.model ?? config.model,
-      effort: config.explore.effort,
+      effort: effortOf(config),
       maxTurns: config.explore.maxTurns,
       signal,
     };
@@ -372,7 +372,7 @@ export async function runGraph(
         models: config.crew.models,
         recall: memoryAccess(paths, config)?.recall,
         model: config.crew.model ?? config.model,
-        effort: config.crew.effort,
+        effort: effortOf(config),
         maxTurns: config.crew.maxTurns,
         signal,
       }));

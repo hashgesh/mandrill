@@ -55,7 +55,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - `desktop/` — Electron app over the same `Conversation`. `src/main.ts` holds it, `src/window/` only draws what it is sent, `src/changes.ts` reads and commits changes with git; `src/shared.ts` is all
   that passes between them. `build.mjs` puts the app and the packed CLI together in `desktop/app/`. The window's code may import from `src/tui/` only files free of Node (`question.ts` is one).
 - Defaults live in the zod schema in `src/core/config.ts`; `.mandrill/config.json` is
-  this repo's own snapshot, not the definition. `loadConfig` puts the user's file (`userConfigFile`) under the project's and applies the `/model` pick;
+  this repo's own snapshot, not the definition. `loadConfig` puts the user's file (`userConfigFile`) under the project's and applies the `/model` and `/effort` picks; effort is one setting, read through `effortOf`;
   read settings only through it. `mandrill init` writes no defaults: they would outlive a change of ours.
 - `.mandrill/` mixes tracked files (`config.json`, `review-rules.md`, `.gitignore`) with
   generated state (`reviews/ index/ graphs/ ledger/ cache/`) ignored by

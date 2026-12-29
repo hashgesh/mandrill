@@ -718,6 +718,17 @@ describe("View", () => {
   });
 });
 
+describe("/effort", () => {
+  it("lists the levels, the one set marked, and is a setting Mandrill may name", () => {
+    const items = menuItems("/effort ", [], null, { effort: "high" });
+    expect(items.map((m) => m.label)).toEqual(["  auto", "  low", "  medium", "● high", "  xhigh", "  max"]);
+    expect(menuItems("/effort x", [], null).map((m) => m.submit)).toEqual(["/effort xhigh"]);
+    expect(settingOf("/effort max")).toMatchObject({ looks: false, action: { kind: "effort", level: "max" } });
+    expect(settingOf("/effort")?.looks).toBe(true);
+    expect(settingOf("/effort lots")).toBeNull();
+  });
+});
+
 describe("/model", () => {
   it("lists the models the SDK offers, marks the one in use, and sets one from the list or typed", () => {
     const models = [

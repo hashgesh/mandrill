@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { DescribeRunner } from "../agents/describe.js";
 import { asJob } from "../agents/working.js";
-import { ConfigError, type MandrillConfig } from "../core/config.js";
+import { effortOf, ConfigError, type MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { planningMap } from "../graph/plan.js";
 import { loadDescription, loadProject, redact, saveDescription } from "./store.js";
@@ -22,7 +22,7 @@ export async function describe(
     project: redact(loadProject(paths)) || undefined,
     repoMap: planningMap(paths, config.plan.mapBytes, opts.onEvent),
     model: config.memory.model ?? config.model,
-    effort: config.memory.effort,
+    effort: effortOf(config, "small"),
     maxTurns: config.memory.describeTurns,
     signal: opts.signal,
   }));

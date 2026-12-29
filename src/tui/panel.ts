@@ -25,7 +25,7 @@ export type PanelRow =
   | { kind: "head" | "text" | "warn"; text: string }
   | { kind: "fact"; label: string; value: string }
   /** A setting that enter changes. */
-  | { kind: "set"; id: "verbose" | "model" | "providers" | "settings"; label: string; value: string }
+  | { kind: "set"; id: "verbose" | "model" | "effort" | "providers" | "settings"; label: string; value: string }
   | { kind: "bar"; label: string; share: number; value: string };
 
 export interface PanelInput {
@@ -114,6 +114,7 @@ function configRows(p: PanelInput, config: MandrillConfig | null, problem: strin
   return [
     { kind: "set", id: "verbose", label: "Verbose", value: p.verbose ? "on" : "off" },
     { kind: "set", id: "model", label: "Model", value: p.model },
+    { kind: "set", id: "effort", label: "Effort", value: config?.effort ?? "auto" },
     { kind: "set", id: "providers", label: "Providers", value: "addresses and API keys" },
     { kind: "set", id: "settings", label: "All settings", value: "certificates, working offline, checks, agents, models" },
     { kind: "gap" },
@@ -138,7 +139,7 @@ function configRows(p: PanelInput, config: MandrillConfig | null, problem: strin
           fact("Memory", config.memory.enabled ? "on" : "off"),
           { kind: "gap" } as const,
           { kind: "head", text: "Agents" } as const,
-          ...AGENTS_BY_SECTION.map(([s, name]) => fact(name, `${config[s].model ?? "the model above"} · ${config[s].effort} effort`)),
+          ...AGENTS_BY_SECTION.map(([s, name]) => fact(name, config[s].model ?? "the model above")),
         ]),
   ];
 }

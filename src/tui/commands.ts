@@ -1,6 +1,7 @@
 import { planMark, planTime, type PlanRow } from "./data.js";
 import { TABS, type Tab } from "./panel.js";
 import type { SessionEntry, SessionInfo } from "./session.js";
+import { EFFORTS, type MandrillConfig } from "../core/config.js";
 import type { Skill } from "../skills/store.js";
 
 /**
@@ -77,6 +78,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "open", args: "<n|id>", description: "show another plan (n from /plans)" },
   { name: "follow", description: "show the newest plan again" },
   { name: "model", args: "[model]", description: "choose the model the agents use" },
+  { name: "effort", args: "[auto|low|medium|high|xhigh|max]", description: "how much the agents think" },
   { name: "settings", description: "every setting: the connection, checks, agents, models; for you or for this project" },
   { name: "providers", description: "add model providers and their API keys, and see whether they answer" },
   { name: "skill", args: "[skill] [request]", description: "have Mandrill carry out a skill, such as a commit or a release" },
@@ -101,6 +103,7 @@ export type Action =
   | { kind: "open"; target: string }
   | { kind: "resume"; target: string }
   | { kind: "model"; target: string | null }
+  | { kind: "effort"; level: MandrillConfig["effort"] | null }
   | { kind: "panel"; tab: Tab }
   | { kind: "settings" }
   | { kind: "verbose"; on: boolean | null }
@@ -142,6 +145,8 @@ export interface MenuContext {
   session: string | null;
   /** The model in use, marked in the /model list. */
   model?: string;
+  /** The effort set, marked in the /effort list. */
+  effort?: string;
   /** The models to offer; undefined before they are read. */
   models?: ModelGroup[];
   /** The repository's files, for "@" mentions. */
@@ -222,6 +227,15 @@ const PARTS: Record<string, { word: string; detail: string; more: boolean }[]> =
   ],
 };
 
+const EFFORT_WORDS: Record<MandrillConfig["effort"], string> = {
+  auto: "as the work needs: high, or what Mandrill chooses for an agent it writes",
+  low: "quick and cheap, for simple work",
+  medium: "less thinking than usual",
+  high: "thorough",
+  xhigh: "more, for hard work; slower and costs more",
+  max: "the most there is; slowest and costs the most",
+};
+
 /** Whether a plugin is being picked, for which the marketplaces are read. */
 export const PICKS_PLUGIN = /^\/(?:skills|plugin) install /i;
 
@@ -261,6 +275,9 @@ export function menuItems(text: string, ctx: MenuContext, now = Date.now()): Men
       ...notes.map((g) => ({ key: `about ${g.name}`, label: `  ${g.loading ? `reading ${g.name}…` : g.name}`, detail: g.problem ?? "", complete: text, submit: q ? text.trim() : null })),
     ];
   }
+  const effort = /^\/effort (.*)$/i.exec(text);
+  if (effort)
+    return EFFORTS.filter((e) => e.startsWith(effort[1]!.trim().toLowerCase())).map((e) => ({ key: e, label: `${e === ctx.effort ? "●" : " "} ${e}`, detail: EFFORT_WORDS[e], complete: `/effort ${e}`, submit: `/effort ${e}` }));
   const install = /^\/(skills|plugin) install (--project )?(\S*)$/i.exec(text);
   if (install) {
     const command = `/${install[1]!.toLowerCase()} install ${install[2] ?? ""}`;
@@ -321,8 +338,8 @@ export function menuItems(text: string, ctx: MenuContext, now = Date.now()): Men
     label: `/${c.name}${c.args ? ` ${c.args}` : ""}`,
     detail: c.description,
     complete: completion(c),
-    // /run, /resume and /model open their pickers instead of acting unasked.
-    submit: c.args?.startsWith("<") || ["run", "resume", "model", "skill"].includes(c.name) ? null : `/${c.name}`,
+    // /run, /resume, /model and /effort open their pickers instead of acting unasked.
+    submit: c.args?.startsWith("<") || ["run", "resume", "model", "effort", "skill"].includes(c.name) ? null : `/${c.name}`,
   }));
 }
 
@@ -376,6 +393,10 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
       return arg ? { kind: "open", target: arg } : { kind: "error", message: "/open needs a plan number or id; see /plans." };
     case "model":
       return { kind: "model", target: arg || null };
+    case "effort": {
+      const level = EFFORTS.find((e) => e === arg.toLowerCase());
+      return arg && !level ? { kind: "error", message: `/effort takes ${EFFORTS.join(", ")}.` } : { kind: "effort", level: level ?? null };
+    }
     case "settings":
       return { kind: "settings" };
     case "providers":
@@ -441,9 +462,9 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
 export function settingOf(command: string | null | undefined): { command: string; /** It changes nothing, so it needs no yes. */ looks: boolean; action: Action } | null {
   const line = (command ?? "").trim();
   // Nothing may hide a part of it from the user, who is asked about it
-  if (/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(line) || !/^\/(?:skills|plugin|model|providers|permissions|settings|config|update|statusline)(?: |$)/.test(line)) return null;
+  if (/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(line) || !/^\/(?:skills|plugin|model|effort|providers|permissions|settings|config|update|statusline)(?: |$)/.test(line)) return null;
   const action = parseInput(line, null);
-  return action && action.kind !== "error" ? { command: line, looks: /^\/(?:skills(?: marketplace)?|model|providers|permissions|settings|config|statusline)$/.test(line), action } : null;
+  return action && action.kind !== "error" ? { command: line, looks: /^\/(?:skills(?: marketplace)?|model|effort|providers|permissions|settings|config|statusline)$/.test(line), action } : null;
 }
 
 const TALK_CHARS = 6000;

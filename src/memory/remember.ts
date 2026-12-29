@@ -1,7 +1,7 @@
 import path from "node:path";
 import picomatch from "picomatch";
 import type { RememberRunner } from "../agents/chimp.js";
-import type { MandrillConfig } from "../core/config.js";
+import { effortOf, type MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { branchExists, git, headCommit } from "../graph/git.js";
 import { nodeRecords } from "../graph/kept.js";
@@ -119,7 +119,7 @@ export async function remember(
       previousNote: previous && JSON.stringify({ ...previous, files: undefined }, null, 1),
       commits: commitsSince(paths.root, notes[0]?.head).map(redact),
       model: config.memory.model ?? config.model,
-      effort: config.memory.effort,
+      effort: effortOf(config, "small"),
       signal: opts.signal,
     });
     const note: Note = {

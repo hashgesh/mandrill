@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { MandrillConfig } from "../core/config.js";
 
 export { sessionsDir } from "../core/paths.js";
 
@@ -83,6 +84,7 @@ export function listSessions(dir: string): SessionInfo[] {
 /** Per-folder choices kept between sessions, such as the /model pick. */
 export interface Settings {
   model?: string;
+  effort?: MandrillConfig["effort"];
   /** Show every tool call and the commands behind the steps. */
   verbose?: boolean;
 }

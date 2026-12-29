@@ -8,7 +8,7 @@ import type { ReviewRunner } from "../agents/howler.js";
 import { buildRepairPrompt, MACAQUE_SYSTEM_PROMPT } from "../agents/macaque.js";
 import type { Shell, WorkerRole, WorkerRunner } from "../agents/worker.js";
 import type { LookRunner } from "../agents/vervet.js";
-import type { MandrillConfig } from "../core/config.js";
+import { effortOf, type MandrillConfig } from "../core/config.js";
 import { isStatePath, type MandrillPaths } from "../core/paths.js";
 import type { AgentSpec } from "../graph/schema.js";
 import { asJob, during } from "../agents/working.js";
@@ -434,7 +434,7 @@ async function runWorkInner(
       prompt,
       guard,
       model,
-      effort: opts.agent?.effort ?? config.work.effort,
+      effort: effortOf(config, "main", opts.agent?.effort),
       maxTurns: config.work.maxTurns,
       largeFileBytes: config.work.largeFileBytes,
       maxRangeLines: config.work.maxRangeLines,

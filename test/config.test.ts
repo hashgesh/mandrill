@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { ConfigError, ConfigSchema, loadConfig, saveUserModel } from "../src/core/config.js";
+import { ConfigError, ConfigSchema, effortOf, loadConfig, saveUserDefault } from "../src/core/config.js";
 import { ignoreState, initProject } from "../src/core/init.js";
 import { mandrillPaths, userConfigFile } from "../src/core/paths.js";
 import { externalModel } from "../src/core/providers.js";
@@ -23,16 +23,23 @@ describe("the user's config under the project's", () => {
   beforeEach(() => user({}));
 
   it("fills in what the project does not set", () => {
-    user({ model: "mine", work: { gates: ["npm test"], maxRepairs: 4 }, review: { effort: "low" } });
+    user({ model: "mine", work: { gates: ["npm test"], maxRepairs: 4 }, effort: "low" });
     const config = loadConfig(project({ work: { gates: ["make check"] } }).config);
-    expect([config.model, config.work.gates, config.work.maxRepairs, config.review.effort, config.work.maxTurns]).toEqual(["mine", ["make check"], 4, "low", 80]);
+    expect([config.model, config.work.gates, config.work.maxRepairs, config.effort, config.work.maxTurns]).toEqual(["mine", ["make check"], 4, "low", 80]);
+  });
+
+  it("has one effort: the user's for all but small jobs, and on auto what Mandrill chose for an agent", () => {
+    const set = ConfigSchema.parse({ effort: "max" });
+    expect([effortOf(set), effortOf(set, "main", "low"), effortOf(set, "small")]).toEqual(["max", "max", "low"]);
+    const auto = ConfigSchema.parse({ work: { effort: "max" } }); // as older versions had it; read, and no longer used
+    expect([effortOf(auto), effortOf(auto, "main", "medium"), effortOf(auto, "small")]).toEqual(["high", "medium", "low"]);
   });
 
   it("is not hidden by the defaults that init once wrote into every project", () => {
-    user({ model: "mine", review: { effort: "low" } });
+    user({ model: "mine", effort: "low" });
     const { model, ...rest } = ConfigSchema.parse({});
     const config = loadConfig(project({ model, ...rest, work: { ...rest.work, gates: ["npm test"] } }).config);
-    expect([config.model, config.review.effort, config.work.gates]).toEqual(["mine", "low", ["npm test"]]);
+    expect([config.model, config.effort, config.work.gates]).toEqual(["mine", "low", ["npm test"]]);
   });
 
   it("writes no defaults into a new project, so they follow Mandrill's version", () => {
@@ -51,10 +58,10 @@ describe("the user's config under the project's", () => {
   it("names the file that is wrong, and never overwrites it", () => {
     writeFileSync(userConfigFile(), "{ not json");
     expect(() => loadConfig(project().config)).toThrow(userConfigFile());
-    expect(() => saveUserModel("m")).toThrow(ConfigError);
+    expect(() => saveUserDefault({ model: "m" })).toThrow(ConfigError);
     expect(readFileSync(userConfigFile(), "utf8")).toBe("{ not json");
     writeFileSync(userConfigFile(), '\uFEFF{ "work": { "maxRepairs": 1 } }'); // as Notepad saves it
-    saveUserModel("m");
+    saveUserDefault({ model: "m" });
     expect(JSON.parse(readFileSync(userConfigFile(), "utf8"))).toEqual({ work: { maxRepairs: 1 }, model: "m" });
   });
 });

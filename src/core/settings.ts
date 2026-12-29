@@ -25,7 +25,7 @@ export interface SettingView {
   max?: number;
   /** What it is when nobody sets it; null = nothing. */
   usual: Value | null;
-  /** What counts now, and who said so. "picked": /model or /permissions, in this project. */
+  /** What counts now, and who said so. "picked": /model, /effort or /permissions, in this project. */
   value: Value | null;
   from: "usual" | "user" | "project" | "picked";
   user: Value | null;
@@ -34,13 +34,15 @@ export interface SettingView {
   userOnly: boolean;
 }
 
-const EFFORT = "How much it thinks: more is slower and costs more";
 const TURNS = "Steps it may take before it is stopped";
 const OWN_MODEL = "Empty = the model for every agent";
 
 /** Section, then each of its settings: path, name, what it does. In the order they are shown. */
 const WORDS: [string, [string, string, string][]][] = [
-  ["General", [["model", "Model", "What the agents use, unless one has its own below"]]],
+  ["General", [
+    ["model", "Model", "What the agents use, unless one has its own below"],
+    ["effort", "Effort", "How much they think: more is slower and costs more · auto: as the work needs; small jobs always think little"],
+  ]],
   ["Connection", [
     ["network.mode", "Internet", "auto: goes over to the offline model when the internet does not answer · offline: never tries it"],
     ["network.offlineModel", "Offline model", "A model on this computer or network that does the work without internet, e.g. ollama/qwen3-coder"],
@@ -50,7 +52,6 @@ const WORDS: [string, [string, string, string][]][] = [
   ]],
   ["Work", [
     ["work.model", "Model", OWN_MODEL],
-    ["work.effort", "Effort", EFFORT],
     ["work.gates", "Checks", "Commands that must pass after each change, in order, e.g. npm test"],
     ["work.review", "Review", "Howler looks at each change after the checks"],
     ["work.maxRepairs", "Repairs", "Times Macaque may fix a change that failed a check"],
@@ -73,7 +74,6 @@ const WORDS: [string, [string, string, string][]][] = [
   ]],
   ["Review", [
     ["review.model", "Model", OWN_MODEL],
-    ["review.effort", "Effort", EFFORT],
     ["review.failOn", "Fails on", "This and worse"],
     ["review.maxDiffBytes", "Largest change", "Bytes; a larger one is refused, not cut"],
     ["review.useIndex", "Use the index", "Give Howler a map of the repository"],
@@ -82,7 +82,6 @@ const WORDS: [string, [string, string, string][]][] = [
   ]],
   ["Plans", [
     ["plan.model", "Model", OWN_MODEL],
-    ["plan.effort", "Effort", EFFORT],
     ["plan.reviewRounds", "Review rounds", "Before a plan is offered to you; 0 = none"],
     ["plan.maxNodes", "Parts at most", "Of one plan"],
     ["plan.mapBytes", "Size of the repository map", "Bytes"],
@@ -99,7 +98,6 @@ const WORDS: [string, [string, string, string][]][] = [
   ["Agents for a plan", [
     ["crew.enabled", "Agents made for the plan", "Mandrill writes one for each part; off = Capuchin does them all"],
     ["crew.model", "Mandrill's model", OWN_MODEL],
-    ["crew.effort", "Effort", EFFORT],
     ["crew.models", "Models it may give them", "Empty = the one for work"],
     ["crew.rescues", "Tries with another agent", "When a part is stuck; 0 = none"],
     ["crew.maxKept", "Agents kept", "For later plans; 0 = none"],
@@ -107,7 +105,6 @@ const WORDS: [string, [string, string, string][]][] = [
   ]],
   ["Exploring", [
     ["explore.model", "Model", OWN_MODEL],
-    ["explore.effort", "Effort", EFFORT],
     ["explore.maxNewNodes", "Parts one may add", ""],
     ["explore.maxTotalNodes", "Parts in all", "However a plan grows"],
     ["explore.maxDepth", "Depth", "How far exploring may lead to more of it"],
@@ -115,9 +112,7 @@ const WORDS: [string, [string, string, string][]][] = [
   ]],
   ["Conversation", [
     ["chat.model", "Model", "Mandrill, whom you talk with. Empty = the model for every agent"],
-    ["chat.effort", "Effort", EFFORT],
     ["ask.model", "Model of mandrill ask", "Bonobo, who answers there. Empty = the model for every agent"],
-    ["ask.effort", "Effort of mandrill ask", EFFORT],
     ["ask.mapBytes", "Size of the repository map", "Bytes, for mandrill ask"],
     ["ask.maxTurns", "Steps", TURNS],
   ]],
@@ -130,13 +125,11 @@ const WORDS: [string, [string, string, string][]][] = [
   ["Memory", [
     ["memory.enabled", "Remember", "What was done in the project, for later work"],
     ["memory.model", "Model", OWN_MODEL],
-    ["memory.effort", "Effort", EFFORT],
     ["memory.maxChars", "Given at once", "Characters at most"],
     ["memory.describeTurns", "Steps to describe the project", ""],
   ]],
   ["Index", [
     ["index.model", "Model", OWN_MODEL],
-    ["index.effort", "Effort", EFFORT],
     ["index.exclude", "Left out", "Patterns of files never read; secret-looking ones never are"],
     ["index.maxFileBytes", "Largest file", "Bytes; larger ones are left out"],
     ["index.batchBytes", "Read at once", "Bytes"],
@@ -235,7 +228,7 @@ export function saveSetting(paths: MandrillPaths, scope: Scope, path: string, va
   if (value === null) return "";
   const now = settingViews(paths).find((s) => s.path === path)!;
   if (isDeepStrictEqual(now.value, value) || (kind === "list" && Array.isArray(value) && Array.isArray(now.value) && value.every((v) => (now.value as string[]).includes(v)))) return "";
-  if (now.from === "picked") return `Saved, but in this project ${path === "model" ? "/model" : "/permissions"} picked something else, which counts.`;
+  if (now.from === "picked") return `Saved, but in this project ${path === "model" || path === "effort" ? `/${path}` : "/permissions"} picked something else, which counts.`;
   return scope === "user" ? "Saved for your other projects; this one has a value of its own." : "Saved, but your own setting for every project counts: a project cannot loosen it or set it back to the usual value.";
 }
 

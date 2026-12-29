@@ -8,7 +8,7 @@ import { skillList, skillTool } from "../agents/skill.js";
 import { PLAN_MODE, TALK_SYSTEM_PROMPT, type TalkRunner } from "../agents/talk.js";
 import type { LookRunner } from "../agents/vervet.js";
 import { shellTool } from "../agents/worker.js";
-import type { MandrillConfig } from "../core/config.js";
+import { effortOf, type MandrillConfig } from "../core/config.js";
 import { userConfigFile } from "../core/paths.js";
 import { CHECKOUT, sayHolder, takeLock } from "../core/lock.js";
 import { modelNow } from "../core/network.js";
@@ -205,7 +205,7 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
       prompt: compose(from === null),
       guard,
       model,
-      effort: config.chat.effort,
+      effort: effortOf(config),
       largeFileBytes: config.work.largeFileBytes,
       maxRangeLines: config.work.maxRangeLines,
       tools,

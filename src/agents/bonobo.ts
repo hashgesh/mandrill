@@ -35,6 +35,7 @@ const SETTINGS_HELP = `/skills add <owner/repo, git address or folder>: adds the
 /skills marketplace, /skills marketplace update, /skills marketplace remove <name>
 /skills remove <name> · /skills update · /skills lists them
 /model <model>, or /model alone to say which one is used
+/effort auto|low|medium|high|xhigh|max: how much all agents think; /effort alone says what is set
 /providers: the screen where model providers and API keys are entered. Never put a key into a command
 /permissions allow|ask|deny|remove <a command, or its start and " *">
 /permissions mode ask|auto|allow|off|config

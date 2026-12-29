@@ -3,7 +3,7 @@ import type { StaffRunner } from "../agents/mandrill.js";
 import type { PlanReviewer } from "../agents/plan-reviewers.js";
 import type { Interview, PlanOutput, PlanRunner, QuestionsRunner } from "../agents/silverback.js";
 import { asJob } from "../agents/working.js";
-import type { MandrillConfig } from "../core/config.js";
+import { effortOf, type MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { buildRepoMap } from "../index/map.js";
 import { IndexStoreError, loadIndex } from "../index/store.js";
@@ -58,7 +58,7 @@ export async function planQuestions(
     memory: memory?.brief(goal),
     recall: memory?.recall,
     model: config.plan.model ?? config.model,
-    effort: config.plan.effort,
+    effort: effortOf(config),
     maxTurns: config.plan.maxTurns,
     signal: opts.signal,
   }));
@@ -145,7 +145,7 @@ export async function runPlan(
         // The changes asked for stay in the retry too, else fixing a check would drop them.
         ...(feedback ? { feedback: previousErrors ? `${feedback}\n\nAlso fix these problems Mandrill's checks found: ${previousErrors.join("; ")}` : feedback } : {}),
         model,
-        effort: config.plan.effort,
+        effort: effortOf(config),
         maxTurns: config.plan.maxTurns,
         signal: opts.signal,
       }));
@@ -164,7 +164,7 @@ export async function runPlan(
   for (let round = 1; round <= rounds; round++) {
     opts.onEvent?.(`Orangutan and Baboon are reviewing the plan (round ${round} of at most ${rounds})…`);
     const results = await Promise.all(
-      opts.reviewers!.map((r) => r({ cwd: paths.root, goal, plan: output, repoMap, defaultGates, model, effort: config.plan.effort, maxTurns: config.plan.maxTurns, signal: opts.signal })),
+      opts.reviewers!.map((r) => r({ cwd: paths.root, goal, plan: output, repoMap, defaultGates, model, effort: effortOf(config), maxTurns: config.plan.maxTurns, signal: opts.signal })),
     );
     costUsd += results.reduce((sum, r) => sum + r.costUsd, 0);
     const verdicts = results.map((r) => r.verdict);

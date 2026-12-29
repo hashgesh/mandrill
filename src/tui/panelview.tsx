@@ -42,7 +42,7 @@ function Row({ row, label, on }: { row: PanelRow; label: number; on: boolean }) 
         <Text color={on ? ACCENT : undefined} wrap="truncate-end">
           <Text bold>{`${row.label}:`.padEnd(label)}</Text>
           {row.value}
-          {on && <Text color={MUTED}>  enter {{ model: "picks another", verbose: "switches", providers: "opens them", settings: "opens them" }[row.id]}</Text>}
+          {on && <Text color={MUTED}>  enter {{ model: "picks another", effort: "picks another", verbose: "switches", providers: "opens them", settings: "opens them" }[row.id]}</Text>}
         </Text>
       );
     case "bar": {

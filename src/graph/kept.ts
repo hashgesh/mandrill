@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { KeepRunner } from "../agents/mandrill.js";
 import { asJob } from "../agents/working.js";
-import type { MandrillConfig } from "../core/config.js";
+import { effortOf, type MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import { redact } from "../memory/store.js";
 import type { RunRecord } from "../work/run.js";
@@ -151,7 +151,7 @@ export async function updateKept(
       kept: keptForStaffing(paths),
       limit: config.crew.maxKept,
       model: config.crew.model ?? config.model,
-      effort: config.crew.effort,
+      effort: effortOf(config),
       maxTurns: config.crew.maxTurns,
       signal: opts.signal,
     }));

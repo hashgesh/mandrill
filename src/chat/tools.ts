@@ -38,6 +38,7 @@ const SETTINGS = `/skills add <owner/repo, git address or folder>: the skills of
 /skills marketplace add <owner/repo, git address or folder>, then /skills install <plugin>@<marketplace>; /skills marketplace [update|remove <name>]
 /skills remove <name> · /skills update · /skills
 /model <model> · /model
+/effort auto|low|medium|high|xhigh|max: how much all agents think · /effort
 /providers: the screen where providers and API keys are entered; never put a key into a command
 /permissions allow|ask|deny|remove <a command, or its start and " *"> · /permissions mode ask|auto|allow|off|config · /permissions model <model>
 /settings: the screen with every setting, such as certificate, proxy, working offline, checks, models

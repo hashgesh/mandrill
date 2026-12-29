@@ -263,6 +263,26 @@ describe("Conversation", () => {
     expect(loadConfig(mandrillPaths(elsewhere).config).model).toBe("theirs");
   });
 
+  it("sets one effort for every project, also over what a project's file says where it was typed", () => {
+    const talk = talkTo("");
+    const { paths } = talk.o;
+    const other = mandrillPaths(tempRepo());
+    talk.submit("/effort");
+    talk.submit("/effort lots");
+    expect([said(talk.state, "info")[0], said(talk.state, "bad")[0]]).toEqual([expect.stringContaining("Effort: auto"), expect.stringContaining("/effort takes auto, low")]);
+    talk.submit("/effort xhigh");
+    expect([talk.state.effort, loadConfig(paths.config).effort, loadConfig(other.config).effort]).toEqual(["xhigh", "xhigh", "xhigh"]);
+    mkdirSync(paths.dir, { recursive: true });
+    writeFileSync(paths.config, JSON.stringify({ effort: "max" }));
+    expect(loadConfig(paths.config).effort).toBe("max");
+    talk.submit("/effort low");
+    expect([loadConfig(paths.config).effort, loadConfig(other.config).effort]).toEqual(["low", "low"]);
+    expect(talk.saveSetting("project", "effort", "medium").ok).toBe(true); // the settings screen goes over the pick
+    expect([talk.state.effort, loadConfig(paths.config).effort]).toEqual(["medium", "medium"]);
+    talk.submit("/effort auto");
+    expect(loadConfig(paths.config).effort).toBe("auto");
+  });
+
   it("lists each source's models as it answers, and why one has none", async () => {
     let answer = (_: { value: string; displayName: string; description: string }[]) => {};
     const source = (name: string, list: ModelSource["list"], missing: string | null = null): ModelSource => ({ name, list, missing });

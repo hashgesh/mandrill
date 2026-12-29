@@ -1,7 +1,6 @@
 {
   "model": "claude-opus-5-5",
   "review": {
-    "effort": "high",
     "maxTurns": 30,
     "failOn": "major",
     "maxDiffBytes": 400000,
@@ -9,7 +8,6 @@
     "indexMapBytes": 40000
   },
   "index": {
-    "effort": "low",
     "exclude": [
       ".mandrill/**",
       "**/node_modules/**",
@@ -27,7 +25,6 @@
     "concurrency": 4
   },
   "work": {
-    "effort": "high",
     "maxTurns": 80,
     "maxRepairs": 2,
     "writes": [
@@ -41,7 +38,6 @@
     "review": true
   },
   "plan": {
-    "effort": "high",
     "maxTurns": 40,
     "maxNodes": 8,
     "mapBytes": 60000
