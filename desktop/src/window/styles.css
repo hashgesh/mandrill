@@ -144,6 +144,8 @@ code, .mono { font-family: var(--mono); font-size: .9em; }
 .log { display: flex; gap: 8px; }
 .log .agent { flex: none; }
 .log span:last-child { min-width: 0; }
+.log.at { padding-left: 12px; font-family: var(--mono); font-size: 12px; }
+.tool[data-now] { opacity: .7; }
 .line { font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; min-height: 1.2em; }
 .line[data-mark="✔"] { color: var(--pass); }
 .line[data-mark="✘"] { color: var(--fail); }

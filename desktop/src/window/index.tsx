@@ -2,6 +2,7 @@ import "./styles.css";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { atWork } from "../../../src/tui/agents.js";
+import { quietLabel, quietWorking, runningTool } from "../../../src/tui/condense.js";
 import type { Bridge, Claude, Entry, PanelRow, Project, Tab, Update } from "../shared.js";
 import { ChangesView } from "./changes.js";
 import { Composer, Permit } from "./composer.js";
@@ -314,12 +315,15 @@ function App() {
     setTab(null);
     setText("/model ");
   };
-  const at = atWork(project.working, project.crew);
   // Other providers' models, named <provider>/<id>, do without it.
   // Nor does work without the internet, with a model at hand.
   const offline = project.standIn.model !== null && (project.standIn.chosen || claude.state === "failed");
   const waiting = claude.state !== "ready" && !project.model.includes("/") && !offline;
   const showPlan = project.graphShown && project.graph !== null && !changes;
+  // With verbose off the conversation itself shows the file or command an agent is at.
+  const quiet = !project.verbose && !showPlan;
+  const at = atWork(quiet ? quietWorking(project.working) : project.working, project.crew);
+  const running = project.busy && project.steers && !project.writing.trim() ? runningTool(project.busy.label, project.permit !== null) : null;
   const mention = async (files: File[]) => {
     const found = await mandrill.dropped(files);
     setProblem(found.length ? "" : "Only files in this project can be mentioned.");
@@ -337,7 +341,8 @@ function App() {
         <div className="scroll" ref={scroller} onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; setAway(!atEnd.current); }}>
           {entries.length ? (
             <div className="column">
-              <Transcript entries={entries} verbose={project.verbose} />
+              <Transcript entries={entries} verbose={project.verbose} atWork={project.busy && !project.writing.trim() && !running ? at.names.map((n) => n.name).join("\n") : ""} />
+              {running && <Transcript entries={[running]} verbose={project.verbose} />}
               {project.writing.trim() && <Writing text={project.writing} />}
               {project.queued.map((q, i) => <div key={i} className="said user waits" title={project.steers ? "Mandrill takes this up after its next step" : "This waits until the work is done"}>{q}</div>)}
             </div>
@@ -362,7 +367,7 @@ function App() {
             <div className="work" role="status">
               {!at.names.length && <i className="pulse" />}
               <AtWork names={at.names} />
-              <span>{at.doing ?? (project.busy.label === "run" ? "running the plan" : project.busy.label)}</span>
+              <span>{at.doing ?? (project.busy.label === "run" ? "running the plan" : quiet ? quietLabel(project.busy.label) : project.busy.label)}</span>
               <time>{took(now - project.busy.since)}</time>
             </div>
           )}

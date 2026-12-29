@@ -15,7 +15,7 @@ export interface SessionEntry {
   kind: "user" | "step" | "out" | "ok" | "bad" | "info" | "ask" | "answer" | "tool";
   text: string;
   /** What one tool call of Mandrill's did; `text` is its title. */
-  tool?: { detail: string; diff?: boolean; bad?: boolean };
+  tool?: { detail: string; diff?: boolean; bad?: boolean; /** Still going on; never kept. */ now?: boolean };
   /** Part of Mandrill's own turn, so it knows of it already. */
   own?: boolean;
   shell?: boolean;

@@ -222,15 +222,28 @@ describe("commands", () => {
     expect(parseInput("/verbose loud", null)).toMatchObject({ kind: "error" });
   });
 
-  it("condenses tool calls to a line per agent, and keeps every other line", () => {
+  it("condenses each agent's tool calls to one row that stays in place, and keeps every other line", () => {
     const text = (...lines: string[]) => condense([{ kind: "out", text: lines.join("\n") }])[0]!.text.split("\n");
-    expect(text("Bonobo › Read a.ts")).toEqual(["Bonobo › read a.ts"]);
-    expect(text("Orangutan › Read a.ts", "Baboon › Grep x", "Orangutan › Read a.ts", "Baboon › Glob *.ts")).toEqual(["Orangutan › read a.ts", "Baboon › searched 2 times"]);
-    expect(text("Capuchin › Write n.ts", "Capuchin › Edit n.ts", "Capuchin › run_gates")).toEqual(["Capuchin › wrote n.ts · ran the gates"]);
-    expect(text("Howler › Read a.ts", "Howler › connection failed, trying again in 2s", "Howler › Read b.ts")).toEqual(["Howler › read a.ts", "Howler › connection failed, trying again in 2s", "Howler › read b.ts"]);
+    expect(text("Bonobo › Read a.ts")).toEqual(["Bonobo › Read a.ts"]);
+    expect(text("Orangutan › Read a.ts", "Baboon › Grep x", "Orangutan › Read a.ts", "Baboon › Glob *.ts")).toEqual(["Orangutan › Read a.ts", "Baboon › Searched for 2 patterns"]);
+    expect(text("Capuchin › Write n.ts", "Capuchin › Edit n.ts", "Capuchin › run_gates", "Capuchin › Bash npm test", "Capuchin › Bash npm run lint")).toEqual(["Capuchin › Wrote n.ts, ran 2 commands, ran the checks"]);
+    expect(text("Howler › Read a.ts", "Howler › connection failed, trying again in 2s", "Howler › Read b.ts")).toEqual(["Howler › Read 2 files", "Howler › connection failed, trying again in 2s"]);
+    // A node's end takes the place of its start; who is at work shows above the input.
+    expect(text("  ▶ a", "  ▶ b", "    [a] colobus-css is repairing (attempt 1 of 2)…", "Howler is reviewing… (m)", "  ✘ b: failed — no", "  ✔ a: passed")).toEqual(["  ✔ a: passed", "  ✘ b: failed — no"]);
     // Output on both sides of another entry stays apart.
     expect(condense([{ kind: "out", text: "a" }, { kind: "ok", text: "done" }, { kind: "out", text: "b" }]).map((e) => e.text)).toEqual(["a", "done", "b"]);
   });
+
+  it("says what is still going on in the same row, with the file or command under it", () => {
+    const read = (f: string) => ({ kind: "out" as const, text: `Capuchin › ${f}` });
+    const howler = { kind: "out" as const, text: "Howler › Read z.ts" };
+    const at = (entries: Parameters<typeof condense>[0], who: string[]) => condense(entries, who).map((e) => e.text.split("\n")).flat();
+    expect(at([howler, read("Read a.ts")], ["Capuchin"])).toEqual(["Howler › Read z.ts", "Capuchin › Reading 1 file…", "  ⎿ a.ts"]);
+    expect(at([howler, read("Read a.ts"), read("Read b.ts"), read("Bash npm test")], ["Capuchin"])).toEqual(["Howler › Read z.ts", "Capuchin › Reading 2 files, running 1 command…", "  ⎿ $ npm test"]);
+    expect(at([howler, read("Read a.ts"), read("Read b.ts")], [])).toEqual(["Howler › Read z.ts", "Capuchin › Read 2 files"]);
+    expect(at([read("Read a.ts"), { kind: "answer", text: "So." }], ["Capuchin"])).toEqual(["Capuchin › Read a.ts", "So."]); // over once something follows
+  });
+
 
   it("says what a command does in words", () => {
     expect(stepLabel(["do", "--questions", "--json", "--", "x"])).toBe("One change: seeing what to ask first");
@@ -534,6 +547,19 @@ describe("View", () => {
     ...over,
   });
   const draw = (p: ViewProps) => renderToString(createElement(View, p), { columns: p.width });
+  const view = (over: Partial<ViewProps>) => draw(props(over));
+  it("shows Mandrill's reads and commands in place, and does not say them twice", () => {
+    const own = (text: string) => ({ kind: "out" as const, text: `Mandrill › ${text}`, own: true });
+    const busy = (label: string) => ({ busy: { label, since: 0 }, crew: ["Mandrill"], entries: [own("Read a.ts"), own("Read b.ts")] });
+    const reading = view(busy("Read b.ts"));
+    expect(reading).toContain("● Reading 2 files…");
+    expect(reading.match(/b\.ts/g)).toHaveLength(1);
+    const running = view(busy("Bash npm test"));
+    expect(running).toContain("● Read 2 files");
+    expect(running).toMatch(/● Bash\(npm test\)\s+⎿ {2}Running…/);
+    expect(running).toMatch(/Mandrill +working/);
+    expect(view({ ...busy("Read b.ts"), verbose: true })).toContain("Mandrill Read a.ts"); // every call
+  });
 
   it("shows the header, the conversation and the input; the graph only when switched to", () => {
     const out = draw(props());
@@ -580,7 +606,7 @@ describe("View", () => {
       { kind: "out", text: "gate: npm test" },
     ];
     const off = draw(props({ entries }));
-    expect(off).toContain("    Capuchin read 2 files · edited src/a.ts\n    gate: npm test");
+    expect(off).toContain("    Capuchin Read 2 files, edited src/a.ts\n    gate: npm test");
     expect(off).not.toContain("mandrill do");
     expect(off).toContain("ctrl+o more detail");
     const on = draw(props({ entries, verbose: true }));
@@ -682,7 +708,8 @@ describe("View", () => {
   it("shows executing while a plan runs, and the planning stage while planning", () => {
     expect(draw(props({ busy: { label: "run", since: Date.parse(at(50)) } }))).toContain("executing the plan · 10s");
     const running = draw(props({ width: 180, busy: { label: "run", since: Date.parse(at(50)) }, working: [{ name: "Capuchin", node: "docs", job: "working", tool: "editing a.ts" }] }));
-    expect(running).toContain("⠋ Capuchin  editing a.ts · 10s");
+    expect(running).toContain("⠋ Capuchin  working · 10s"); // the file stands in the conversation
+    expect(draw(props({ width: 180, verbose: true, busy: { label: "run", since: Date.parse(at(50)) }, working: [{ name: "Capuchin", job: "working", tool: "editing a.ts" }] }))).toContain("⠋ Capuchin  editing a.ts · 10s");
     expect(running).not.toContain("Orangutan"); // only the ones at work
     const planning = draw(props({ width: 180, busy: { label: "planning", since: Date.parse(at(50)) }, crew: ["Orangutan", "Baboon"] }));
     expect(planning).toContain("⠋ Orangutan  ⠋ Baboon  planning");
@@ -804,10 +831,6 @@ describe("a command to allow", () => {
     expect(long.height).toBe(20);
     expect(long.text).toMatch(/3\d more row\(s\) that do not fit/);
     expect(long.text).toContain("3. No");
-  });
-
-  it("names an agent's commands in its line", () => {
-    expect(condense([{ kind: "out", text: "  Capuchin › Bash npm test\n  Capuchin › Bash npm run lint" }])[0]!.text).toBe("Capuchin › shell: npm test, npm run lint");
   });
 });
 

@@ -64,6 +64,8 @@ reads, changes files in your folder and runs commands, much as Claude Code and O
 - When something is open it asks, as Claude Code does: numbered answers with what each means, a row for an answer of your own, several
   questions on tabs with a look over them before they are sent. A number, `↑↓` and `enter`, or just typing answers; `space` ticks where
   several may be picked; `esc` stops. Silverback's questions before a plan and every yes or no look the same.
+- With verbose off (`ctrl+o` switches) what an agent reads, searches and runs is one row that changes in place, as in Claude Code:
+  "Reading 3 files…" with the file under it, then "Read 3 files".
 - `chat.model` in the settings is its own.
 - `/effort` sets how much all agents think: `low`, `medium`, `high`, `xhigh`, `max`, or `auto`, which is `high`, or what Mandrill chooses for an
   agent it writes for a plan. More is slower and costs more. Notes, summaries of files and `mandrill ask` always stay at `low`.

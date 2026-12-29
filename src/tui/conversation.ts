@@ -1137,7 +1137,7 @@ export class Conversation {
       case "verbose": {
         const on = action.on ?? !this.state.verbose;
         this.setVerbose(on);
-        return this.info(on ? "Verbose on: every tool call and the commands behind the steps are shown." : "Verbose off: a line for each agent.");
+        return this.info(on ? "Verbose on: every tool call and the commands behind the steps are shown." : "Verbose off: a row for each agent, changing in place as it works.");
       }
       case "help":
         return this.info(this.o.help);

@@ -215,6 +215,18 @@ try {
   await page.getByRole("option", { name: /no skills yet/ }).waitFor();
   await input.fill("");
 
+  // One row for what it reads, which changes in place; and one effort for all agents.
+  await say("/effort high");
+  await page.locator(".statusbar", { hasText: "high effort" }).waitFor();
+  replies.push({ calls: [["Read", { file_path: "price.ts" }]] }, { hold: true, text: "", calls: [["Glob", { pattern: "*.ts" }]] }, { text: "Two files." });
+  await say("Look around");
+  const reads = page.locator(".out").last();
+  await reads.filter({ hasText: /Reading 1 file…\s*⎿ price\.ts/ }).waitFor();
+  if (process.env.MANDRILL_ROW_SHOT) await page.screenshot({ path: process.env.MANDRILL_ROW_SHOT });
+  release();
+  await reads.filter({ hasText: /Searched for \*\.ts, read price\.ts$/ }).waitFor();
+  await page.locator(".answer", { hasText: "Two files." }).waitFor();
+
   await page.getByRole("button", { name: "New conversation" }).click();
   await page.getByText("What should happen in shop?").waitFor();
   await page.locator(".row", { hasText: "echo from-the-shell" }).click();

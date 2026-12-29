@@ -15,7 +15,7 @@ import { at, edit, EMPTY, insert, verticalMove, type EditorState } from "./edito
 import { Gradient, Header, headerRows, Welcome } from "./banner.js";
 import { doSnapshot, FAST_DO_ID, graphLines, SPINNER, type DoStep, type Segment } from "./graph.js";
 import type { SessionInfo } from "./session.js";
-import { condense } from "./condense.js";
+import { condense, quietLabel, quietWorking, runningTool } from "./condense.js";
 import { layRows, panelSize, TABS, type Tab } from "./panel.js";
 import { Panel, type PanelState } from "./panelview.js";
 import { openSettings, Settings, settingsKey, settingsPaste, type SettingsState, type SettingsWish } from "./settings.js";
@@ -269,8 +269,8 @@ function markdownRows(line: string, width: number, fenced: boolean): ReactNode[]
 }
 
 /** The conversation as screen lines: what was typed on a filled row, ● a step, its output indented under it. */
-function transcriptLines(all: Entry[], width: number, verbose: boolean): ReactNode[] {
-  const entries = verbose ? all : condense(all);
+function transcriptLines(all: Entry[], width: number, verbose: boolean, atWork: string[] = []): ReactNode[] {
+  const entries = verbose ? all : condense(all, atWork);
   const lines: ReactNode[] = [];
   const gap = (key: string) => lines.length > 0 && lines.push(<Text key={`${key}-gap`}> </Text>);
   entries.forEach((e, i) => {
@@ -289,7 +289,7 @@ function transcriptLines(all: Entry[], width: number, verbose: boolean): ReactNo
       gap(`${i}`);
       lines.push(
         <Text key={`${i}-title`} wrap="truncate-end">
-          <Text color={e.tool?.bad ? STATUS_COLOR.failed : STATUS_COLOR.passed}>● </Text>
+          <Text color={e.tool?.now ? MUTED : e.tool?.bad ? STATUS_COLOR.failed : STATUS_COLOR.passed}>● </Text>
           <Text bold>{e.text}</Text>
         </Text>,
       );
@@ -314,7 +314,7 @@ function transcriptLines(all: Entry[], width: number, verbose: boolean): ReactNo
     }
     // Long rows wrap beside their mark; an agent's tool call stays one row, so results stand out.
     const rows = e.text.split("\n").flatMap((row) => (/ › /.test(row) ? [row] : wrapRow(row, Math.max(20, width - 5))));
-    if (e.kind === "user" || e.kind === "ask" || e.kind === "step" || entries[i - 1]?.kind === "user") gap(`${i}`);
+    if (e.kind === "user" || e.kind === "ask" || e.kind === "step" || entries[i - 1]?.kind === "user" || (!verbose && e.own && e.kind === "out")) gap(`${i}`);
     rows.forEach((row, j) => {
       const key = `${i}-${j}`;
       const first = j === 0;
@@ -358,7 +358,11 @@ function transcriptLines(all: Entry[], width: number, verbose: boolean): ReactNo
       } else {
         const call = /^\s*(\S+) › (.*)$/.exec(row);
         lines.push(
-          call ? (
+          call && e.own && !verbose ? (
+            <Text key={key} color={MUTED} wrap="truncate-end">{`● ${call[2]} (ctrl+o to expand)`}</Text>
+          ) : /^ {2}⎿ /.test(row) ? (
+            <Text key={key} color={MUTED} wrap="truncate-end">{`${e.own ? "" : "    "}${row}`}</Text>
+          ) : call ? (
             <Text key={key} color={MUTED} wrap="truncate-end">
               {"    "}
               <Text color={gradient(0.5, stopsOf(call[1]!))}>{call[1]}</Text> {call[2]}
@@ -567,7 +571,9 @@ export function View(p: ViewProps) {
   const fixed = 1 + steps.length + (p.permit ? permitRows : p.panel || p.providers || p.settings ? size.height : asked ? questions.length : inputRows + status.length + 1 + sugg); // activity, then the panel, or input box, status line and menu
   const rows = Math.max(0, body - fixed);
   // What is being written reads as what was said; what waits stands under it, greyed.
-  const all = transcriptLines(p.writing?.trim() ? [...p.entries, { kind: "answer", text: p.writing }] : p.entries, p.width, p.verbose);
+  const running = p.busy && p.steers && !p.writing?.trim() ? runningTool(p.busy.label, !!p.permit) : null;
+  const live = p.writing?.trim() ? { kind: "answer" as const, text: p.writing } : running;
+  const all = transcriptLines(live ? [...p.entries, live] : p.entries, p.width, p.verbose, p.busy ? atWork(p.working, p.crew).names.map((n) => n.name) : []);
   (p.queued ?? []).forEach((q, i) => all.push(<Text key={`queued-${i}`} color={MUTED} wrap="truncate-end">{` ❯ ${q.split("\n")[0]}`}</Text>));
   const scroll = Math.min(p.scroll, Math.max(0, all.length - rows));
   // When scrolled up, the last row says how much is below.
@@ -600,7 +606,7 @@ export function View(p: ViewProps) {
           <Welcome width={p.width} height={rows} plan={last ?? undefined} />
         )}
         {steps}
-        <Activity busy={p.busy} at={atWork(p.working, p.crew)} now={p.now} frame={p.frame} width={p.width} />
+        <Activity busy={p.busy && !graphOn && !p.verbose ? { ...p.busy, label: quietLabel(p.busy.label) } : p.busy} at={atWork(graphOn || p.verbose ? p.working : quietWorking(p.working), p.crew)} now={p.now} frame={p.frame} width={p.width} />
         {p.permit ? (
           <Permit permit={p.permit} width={p.width} height={permitRows} />
         ) : p.settings ? (

@@ -42,6 +42,7 @@ function LogLine({ line }: { line: string }) {
   if (m) return <div className="log"><Agent name={m[1]!} /><span>{m[2]}</span></div>;
   const named = agentsIn(line)?.[0] ?? AGENTS.find((a) => line.startsWith(`${a}: `));
   if (named && line.trimStart().startsWith(named)) return <div className="log"><Agent name={named} /><span>{line.trimStart().slice(named.length).replace(/^: /, "").trimStart()}</span></div>;
+  if (/^ {2}⎿ /.test(line)) return <div className="log at">{line.trim()}</div>;
   const mark = /^\s*(✔|✘)/.exec(line)?.[1];
   return <div className="line" data-mark={mark}>{line || " "}</div>;
 }
@@ -57,7 +58,7 @@ function Tool({ title, tool, verbose }: { title: string; tool: NonNullable<Entry
   const most = verbose || all ? Infinity : tool.diff ? DIFF_ROWS : OUTPUT_ROWS;
   const shown = lines.length <= most ? lines : tool.diff ? lines.slice(0, most) : lines.slice(-most);
   return (
-    <div className="tool" data-bad={tool.bad || undefined}>
+    <div className="tool" data-now={tool.now || undefined} data-bad={tool.bad || undefined}>
       <b>{title}</b>
       {shown.length > 0 && <pre>{shown.map((l, i) => <span key={i} data-mark={tool.diff ? l[0] : undefined}>{l || " "}</span>)}</pre>}
       {shown.length < lines.length && <button onClick={() => setAll(true)}>Show {lines.length - shown.length} more lines</button>}
@@ -99,6 +100,6 @@ const One = memo(function One({ entry: e, verbose }: { entry: Entry; verbose: bo
   }
 });
 
-export const Transcript = memo(function Transcript({ entries, verbose }: { entries: Entry[]; verbose: boolean }) {
-  return <>{(verbose ? entries : condense(entries)).map((e, i) => <One key={i} entry={e} verbose={verbose} />)}</>;
+export const Transcript = memo(function Transcript({ entries, verbose, atWork = "" }: { entries: Entry[]; verbose: boolean; /** Names, one a line: a new list each time would draw it all again. */ atWork?: string }) {
+  return <>{(verbose ? entries : condense(entries, atWork.split("\n"))).map((e, i) => <One key={i} entry={e} verbose={verbose} />)}</>;
 });

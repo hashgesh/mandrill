@@ -88,7 +88,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "undo", description: "take back your last message: the files Mandrill edited for it, and the conversation since" },
   { name: "compact", description: "sum up the conversation so far, to make room" },
   { name: "mode", args: "[plan|build]", description: "plan: look and propose, change nothing; build: do the work (shift+tab)" },
-  { name: "verbose", args: "[on|off]", description: "show every tool call and the commands run, or a line for each agent (ctrl+o)" },
+  { name: "verbose", args: "[on|off]", description: "show every tool call and the commands run, or a row for each agent that changes in place (ctrl+o)" },
   { name: "resume", args: "[session]", description: "go back to an earlier conversation" },
   { name: "clear", description: "start a new conversation; this one stays in /resume" },
   { name: "update", description: "install the latest version of Mandrill" },
