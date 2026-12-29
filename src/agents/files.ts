@@ -77,6 +77,19 @@ export function fileTools(cwd: string, signal?: AbortSignal): AgentTool[] {
     if (body.includes(0)) throw new Error(`${p} is a binary file.`);
     return body.toString("utf8");
   };
+  /** Which files the globs name, "a" or "!a" each, the last that fits deciding, as ripgrep has it. */
+  const globs = (given = ""): ((f: string) => boolean) => {
+    const all = given.split(/\s+/).flatMap((g) => g.split(/,(?![^{]*\})/)).filter(Boolean).map((g) => {
+      const not = g.startsWith("!");
+      const glob = (not ? g.slice(1) : g).replace(/^\//, "");
+      return { not, fits: picomatch(glob, { dot: true, basename: !glob.includes("/") }) };
+    });
+    const some = all.some((g) => !g.not);
+    return (f) => {
+      const last = all.findLast((g) => g.fits(f));
+      return last ? !last.not : !some;
+    };
+  };
   const capped = (lines: string[], max: number) => (lines.length > max ? [...lines.slice(0, max), `(${lines.length - max} more; narrow the search)`] : lines).join("\n");
 
   return [
@@ -111,11 +124,11 @@ export function fileTools(cwd: string, signal?: AbortSignal): AgentTool[] {
     ),
     define(
       "Grep",
-      'Searches file contents with a regular expression. In a directory (default: the whole repository) it lists the files that match; output_mode "content" shows the matching lines, and works only with `path` set to one file.',
+      'Searches file contents with a regular expression. In a directory (default: the whole repository) it lists the files that match; output_mode "content" shows the matching lines, of all files at once.',
       z.object({
         pattern: z.string(),
         path: z.string().optional(),
-        glob: z.string().optional().describe('Only files matching this, e.g. "*.ts"'),
+        glob: z.string().optional().describe('Only files matching this, e.g. "*.ts"; "!*.ts" leaves them out; several with spaces between'),
         output_mode: z.enum(["files_with_matches", "content", "count"]).optional(),
         "-i": z.boolean().optional().describe("Ignore case"),
         "-n": z.boolean().optional().describe("Line numbers with content; on by default"),
@@ -139,7 +152,16 @@ export function fileTools(cwd: string, signal?: AbortSignal): AgentTool[] {
           ...(file && mode === "content" ? ["-h"] : []),
           ...context,
         ];
-        const search = (dialect: string) => git(["grep", dialect, ...flags, "-e", i.pattern, "--", path.relative(root, abs) || "."]);
+        const under = path.relative(root, abs) || ".";
+        const search = async (dialect: string) => {
+          if (file) return git(["grep", dialect, ...flags, "-e", i.pattern, "--", under]);
+          // First which files have it, then the lines of those that are asked for.
+          const [scope, , ...how] = flags;
+          const wanted = globs(i.glob);
+          const hits = (await git(["grep", dialect, scope!, "-I", "-l", "-z", ...(i["-i"] ? ["-i"] : []), "-e", i.pattern, "--", under])).split("\0").filter((f) => f && wanted(f));
+          if (!hits.length || mode === "files_with_matches") return hits.join("\n");
+          return git(["grep", dialect, "--no-index", "-I", "-H", ...how.filter((f) => f !== "-H"), "-e", i.pattern, "--", ...hits.slice(0, i.head_limit || MAX_MATCHES).map((f) => `:(literal)${f}`)]);
+        };
         let out: string;
         try {
           // Not every git is built with Perl-style expressions.
@@ -149,11 +171,7 @@ export function fileTools(cwd: string, signal?: AbortSignal): AgentTool[] {
           if (e.code === 1 && !e.stderr) return "No matches.";
           throw new Error(`Grep failed: ${e.stderr?.trim() || e.message}`);
         }
-        let lines = out.replace(/\n$/, "").split("\n");
-        if (i.glob && !file) {
-          const match = picomatch(i.glob, { dot: true, basename: !i.glob.includes("/") });
-          lines = lines.filter((l) => match(mode === "count" ? l.replace(/:\d+$/, "") : l));
-        }
+        const lines = out.split("\n").filter((l, n, all) => l || n < all.length - 1);
         return lines.length ? capped(lines.map((l) => (l.length > MAX_LINE ? `${l.slice(0, MAX_LINE)}…` : l)), i.head_limit || MAX_MATCHES) : "No matches.";
       },
     ),

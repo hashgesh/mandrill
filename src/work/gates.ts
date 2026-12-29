@@ -29,20 +29,21 @@ export interface ContractGateResult {
 
 export type GateResult = CommandGateResult | ReviewGateResult | ContractGateResult;
 
-export type CommandRunner = (command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, env?: NodeJS.ProcessEnv) => Promise<CommandGateResult>;
+export type CommandRunner = (command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, env?: NodeJS.ProcessEnv, /** Characters of output to keep. */ keep?: number) => Promise<CommandGateResult>;
 
 const TAIL_BYTES = 8_000;
 export const KILL_GRACE_MS = 5_000;
 
 /** `graceMs`: how long a gate gets after SIGTERM before SIGKILL. */
 export function makeCommandRunner(graceMs = KILL_GRACE_MS): CommandRunner {
-  return (command, cwd, timeoutMs, signal, env) => new Promise((resolve) => {
+  return (command, cwd, timeoutMs, signal, env, keep = TAIL_BYTES) => new Promise((resolve) => {
     const started = Date.now();
     const child = spawn(command, { cwd, ...(env ? { env } : {}), shell: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     let out = "";
+    let lost = 0;
     const append = (chunk: Buffer) => {
       out += chunk.toString("utf8");
-      if (out.length > TAIL_BYTES * 2) out = out.slice(-TAIL_BYTES);
+      if (out.length > keep * 2) [lost, out] = [lost + out.length - keep, out.slice(-keep)];
     };
     child.stdout.on("data", append);
     child.stderr.on("data", append);
@@ -84,7 +85,7 @@ export function makeCommandRunner(graceMs = KILL_GRACE_MS): CommandRunner {
         passed: exitCode === 0 && !timedOut,
         exitCode,
         timedOut,
-        outputTail: out.slice(-TAIL_BYTES),
+        outputTail: keep !== TAIL_BYTES && lost + out.length > keep ? `(the first ${lost + out.length - keep} characters are left out)\n${out.slice(-keep)}` : out.slice(-keep),
         durationMs: Date.now() - started,
       });
     };

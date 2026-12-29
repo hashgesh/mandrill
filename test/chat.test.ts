@@ -236,6 +236,24 @@ describe("a turn of the conversation", () => {
     expect(t.of("heard").map((e) => e.count)).toEqual([1, 1]);
   });
 
+  it("runs a check once for the same files: not again when Mandrill ran it, nor when a failure led to no change", async () => {
+    const gate = "node -e \"require('fs').appendFileSync('.git/ran','x')\"";
+    const t = setup({ work: { gates: [gate] } });
+    script = [calls(["Read", { file_path: "app.ts" }]), calls(["Write", { file_path: "app.ts", content: "1" }]), calls(["mcp__mandrill__bash", { command: gate }]), says("done")];
+    await t.turn("go");
+    expect(t.read(".git/ran")).toBe("x");
+    script = [calls(["Read", { file_path: "app.ts" }]), calls(["Write", { file_path: "app.ts", content: "2" }]), says("done")];
+    await t.turn("more");
+    expect(t.read(".git/ran")).toBe("xx");
+
+    const red = setup({ work: { gates: ["node -e \"require('fs').appendFileSync('.git/ran','x');process.exit(1)\""], maxRepairs: 3 } });
+    script = [calls(["Read", { file_path: "app.ts" }]), calls(["Write", { file_path: "app.ts", content: "1" }]), says("done"), says("It failed before my change too.")];
+    await red.turn("go");
+    expect(red.read(".git/ran")).toBe("x");
+    expect(script).toHaveLength(0);
+    expect(red.of("bad").map((e) => e.text)).toEqual([expect.stringMatching(/checks still fail/)]);
+  });
+
   it("runs the project's checks on what changed, and has a failure repaired, so often and no more", async () => {
     const t = setup({ work: { gates: ["node -e \"process.exit(require('fs').readFileSync('app.ts','utf8').includes('GOOD')?0:1)\""], maxRepairs: 1 } });
     const edit = (text: string): Step => calls(["Write", { file_path: "app.ts", content: text }]);

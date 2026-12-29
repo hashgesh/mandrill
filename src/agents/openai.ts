@@ -456,10 +456,10 @@ export async function* externalQuery({ prompt, options, provider, model, tools: 
     const parsed = tool.input.safeParse(raw);
     if (!parsed.success) return { text: `Error: the arguments do not fit the tool's schema:\n${z.prettifyError(parsed.error)}` };
     if (tool.name === report.name) return { text: "Received.", report: parsed.data };
-    const refusal = await refused(options, call.id, tool.name, parsed.data, cwd);
-    if (refusal) return { text: `Error: ${refusal}` };
+    const ruling = await judged(options, call.id, tool.name, parsed.data, cwd);
+    if (typeof ruling === "string") return { text: `Error: ${ruling}` };
     try {
-      const text = await tool.run(parsed.data);
+      const text = await tool.run(ruling.input);
       return { text: text.length > MAX_RESULT ? `${text.slice(0, MAX_RESULT)}\n(cut: ${text.length} characters in all)` : text };
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -559,8 +559,8 @@ export const keyRefused = (model: string): boolean => refusedBy.has(externalMode
 /** A failure that asking again would not change. */
 class Fatal extends Error {}
 
-/** Why the agent's hooks refuse a call; null = allowed. A hook that fails, or none at all, refuses. */
-async function refused(options: Options, id: string, name: string, input: Json, cwd: string): Promise<string | null> {
+/** What the agent's hooks say of a call: why it is refused, or what the tool gets. A hook that fails, or none at all, refuses. */
+async function judged(options: Options, id: string, name: string, input: Json, cwd: string): Promise<string | { input: Json }> {
   const hooks = (options.hooks?.PreToolUse ?? []).flatMap((m) => m.hooks);
   if (!hooks.length) return `${name} is not available to this agent`;
   for (const hook of hooks) {
@@ -572,11 +572,12 @@ async function refused(options: Options, id: string, name: string, input: Json, 
       )) as Json;
       const said = out.hookSpecificOutput;
       if (said?.permissionDecision && said.permissionDecision !== "allow") return said.permissionDecisionReason ?? "refused";
+      if (said?.updatedInput) input = said.updatedInput;
     } catch (err) {
       return `the tool policy failed: ${(err as Error).message}`;
     }
   }
-  return null;
+  return { input };
 }
 
 /** The arguments for the tool trace; {} when they are not an object. */

@@ -122,14 +122,22 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
   const start = o.ahead || asked.aside ? new Map<string, string>() : snapshot();
   /** The files as they were when the checks last passed. */
   let good = print(start);
+  /** And when they last failed: without a change since, they would only fail again. */
+  let bad = "";
+  /** The files as they were when a check passed, whoever ran it. */
+  const passed = new Map<string, string>();
   let repairs = 0;
   /** What failed, or null. */
   const check = async (): Promise<string | null> => {
+    const now = print(snapshot());
     for (const command of gates) {
+      if (passed.get(command) === now) continue;
       d.tell({ kind: "doing", text: `checking: ${command}` });
       const r = await d.command(command, root, config.work.gateTimeoutSec * 1000, signal);
       if (signal?.aborted) return null;
       d.tell({ kind: "tool", tool: { title: `Check(${command})`, detail: r.passed ? "passed" : `${r.timedOut ? "timed out" : `exit code ${r.exitCode}`}\n${r.outputTail.trim()}`, ...(r.passed ? {} : { bad: true }) } });
+      if (r.passed) passed.set(command, print(snapshot()));
+      else bad = print(snapshot());
       if (!r.passed) return `$ ${command}\n${r.timedOut ? "timed out" : `exited with ${r.exitCode}`}. Output (tail):\n${r.outputTail}`;
     }
     good = print(snapshot());
@@ -139,8 +147,14 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
   const skills = loadSkills(paths, config);
   const memory = paths.plain ? undefined : memoryAccess(paths, config);
   const { mode } = config.work.shell;
+  /** A check Mandrill ran itself need not run again at the end. */
+  const command: CommandRunner = async (line, ...rest) => {
+    const r = await d.command(line, ...rest);
+    if (checks && r.passed && gates.includes(line)) passed.set(line, print(snapshot()));
+    return r;
+  };
   const tools = [
-    ...(mode === "off" ? [] : [shellTool(freeShell(paths, config, d, { agent: "Mandrill", guard, task: asked.text, signal, onEvent: (e) => d.tell({ kind: "line", text: e }), hold }))]),
+    ...(mode === "off" ? [] : [shellTool(freeShell(paths, config, { ...d, command }, { agent: "Mandrill", guard, task: asked.text, signal, onEvent: (e) => d.tell({ kind: "line", text: e }), hold }))]),
     ...(checks ? [tool("run_gates", "Runs the project's checks in order, up to the first failure, and returns its output.", {}, async () => {
       const failed = await check();
       return { content: [{ type: "text" as const, text: failed ?? "All passed." }] };
@@ -210,8 +224,8 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
     guard,
     model,
     effort: learned ? (learned.got ?? undefined) : effort,
-    largeFileBytes: config.work.largeFileBytes,
-    maxRangeLines: config.work.maxRangeLines,
+    // One that keeps the whole conversation reads as it sees fit; the tool has limits of its own.
+    largeFileBytes: Infinity,
     tools,
     signal,
   };
@@ -271,6 +285,10 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
           if (!checks) return null;
           const now = print(snapshot());
           if (now === good) return null;
+          if (now === bad) {
+            d.tell({ kind: "bad", text: "The checks still fail; the changes are in your folder as they are." });
+            return null;
+          }
           const failed = await check();
           if (!failed || signal?.aborted) return null;
           if (repairs++ >= config.work.maxRepairs) {

@@ -103,11 +103,14 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - Tool access is enforced in code, not prompts: `decideToolCall` allows Read/Grep/Glob,
   contract-bounded Edit/Write, and the in-process `bash`, `run_gates`, `recall` and `skill`; everything else
   is refused. Add a new tool there and to that agent's `tools` list, or it cannot be used.
+  A Grep over a folder is not refused for the secret-looking files in it: `HIDE_FROM_SEARCH` leaves them out, through the globs the policy adds.
 - `WriteGuard` (`src/work/contract.ts`) owns the writes contract. Gates are fixed commands Mandrill runs, and changed files are measured from git, not
   self-reported.
 - Only Capuchin and Macaque have a shell. `judgeCommand` (`src/work/shell.ts`) decides what runs, asks or is refused;
   what it cannot parse is asked, never guessed. Deny goes before ask, and ask before allow. Git changes are always refused, since snapshots
   depend on HEAD; only `mandrill skill run` may make them, and each is asked about in every mode.
+  Commands that only look (`src/work/reads.ts`, every flag known) run unasked, and in auto mode what only checks or builds the project (`onlyChecks`)
+  without asking Vervet: a detour here is paid in every job. So a new one goes in only when code can be sure of it.
   In `auto` mode `mayRun` (`src/work/permit.ts`) has Vervet sort what the rules leave open into kinds; `decide` (`src/core/topics.ts`) reads off
   level, topics and the user's guide what becomes of it. The model never decides where a topic says allow, ask or deny, never overrules a rule, and when it
   doubts or fails the user is asked. `plainKinds` adds what code sees itself. A project's config may only tighten these (`tightened`) and has no guide.

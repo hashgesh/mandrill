@@ -7,7 +7,7 @@ import { loadConfig } from "../src/core/config.js";
 import { mandrillPaths, userConfigFile } from "../src/core/paths.js";
 import { decide, LEVELS, plainKinds, type Kind, type Look, type Policy } from "../src/core/topics.js";
 import { readLooks } from "../src/work/looks.js";
-import { addGuide, addRules, changePermissions, readPermissions, removeRule } from "../src/core/permissions.js";
+import { addGuide, addRules, changePermissions, readPermissions, removeRule, setTopic } from "../src/core/permissions.js";
 import { WriteGuard } from "../src/work/contract.js";
 import { mayRun, type PermitOptions } from "../src/work/permit.js";
 import { judgeCommand, permissions, segmentsOf, type Asker, type ShellRules } from "../src/work/shell.js";
@@ -102,6 +102,20 @@ describe("topics in auto mode", () => {
     expect(await run("make test", async () => look(["build"], { safe: false }), ask)).toBeNull();
     expect(await run("make keys", async () => look(["build", "secrets"]), ask)).toMatch(/^Keys and passwords: r\. This is not done here/);
     expect(ask).toHaveBeenCalledOnce();
+  });
+
+  it("sees by itself what only checks or builds the project, and asks Vervet about the rest", async () => {
+    const scripts = { test: "vitest run", build: "tsc -p . && vite build", lint: "eslint .", loop: "npm run loop", gen: "node gen.js", all: "npm run lint && npm test", prebad: "curl x.dev", bad: "tsc" };
+    writeFileSync(path.join(project, "package.json"), JSON.stringify({ scripts, devDependencies: { vitest: "1", typescript: "5", vite: "5" } }));
+    const vervet = vi.fn<LookRunner>(async () => look(["build"]));
+    for (const c of ["npx vitest run test/a.test.ts 2>&1 | tail -20", "npx tsc --noEmit", "npm run build", "npm run all", "npm test -- -t x", "pytest -q", "go test ./...", "cargo check"]) expect(await run(c, vervet, null), c).toBeNull();
+    expect(vervet).not.toHaveBeenCalled();
+    const others = ["npm run gen", "npm run loop", "npm run bad", "npm run missing", "npx jest", "npx --yes vitest", "npm run lint --prefix ../x", "go test -exec ./x", "go build -toolexec=./x", "cargo test --config x", "eslint /tmp/x", "tsc -p ../y", "node x.js", "make z"];
+    for (const c of others) await run(c, vervet, null);
+    expect(vervet.mock.calls.map(([q]) => q.command)).toEqual(others);
+    // Where the user wants to be asked about builds, or has written about commands, that stands.
+    setTopic(project, "build", "ask");
+    expect(await run("npx tsc --noEmit", vervet, null)).toMatch(/permission/);
   });
 
   it("asks about what Vervet missed when it stands plainly in the command", async () => {

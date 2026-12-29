@@ -79,7 +79,8 @@ describe("a folder that is no repository", () => {
     expect(guard.checkRead(".config/mandrill/config.json").ok).toBe(true);
     expect(guard.check(".config/other/app.toml").ok).toBe(true);
     const grep = (at: string, g: WriteGuard) => decideToolCall(g, "Grep", { pattern: "KEY", path: at, output_mode: "files_with_matches" }, { allowWrites: false });
-    expect(grep("deep", guard).allow).toBe(false);
+    expect(grep("deep", guard)).toMatchObject({ allow: true, input: { glob: expect.stringContaining("!**/.env") } });
+    expect(grep(".config", guard).allow).toBe(false); // the keys lie there
     expect(grep("code", guard).allow).toBe(true);
     expect(grep(".", new WriteGuard(home, [])).allow).toBe(false); // an agent that only reads
   });

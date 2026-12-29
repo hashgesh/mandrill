@@ -94,32 +94,23 @@ describe("tool policy", () => {
     expect(decideToolCall(guard, "Read", { file_path: path.join(root, "app.ts") }, { allowWrites: false }).allow).toBe(true);
   });
 
-  it("lets Grep show content only within a single readable file", () => {
+  it("lets Grep search any folder, with secret-looking files left out of it", () => {
     const root = tempRepo();
     mkdirSync(path.join(root, "deploy"));
     writeFileSync(path.join(root, "deploy", "server.pem"), "-----BEGIN PRIVATE KEY-----\n");
     const guard = new WriteGuard(root, ["**"]);
-    mkdirSync(path.join(root, "src"));
-    writeFileSync(path.join(root, "src", "a.ts"), "export const a = 1;\n");
-    const d = (input: Record<string, unknown>) => allowed(decideToolCall(guard, "Grep", input, { allowWrites: false }));
-    // Even file names are an oracle over secret contents, so no Grep across a scope holding secrets.
-    expect(d({ pattern: "PRIVATE KEY" })).toBe(false);
-    expect(d({ pattern: "BEGIN", path: "deploy" })).toBe(false);
-    expect(d({ pattern: "export", path: "src" })).toBe(true);
-    expect(d({ pattern: "export", path: "src", output_mode: "content" })).toBe(false);
-    expect(d({ pattern: "PRIVATE KEY", path: ".", output_mode: "content" })).toBe(false);
-    expect(d({ pattern: "PRIVATE KEY", path: "deploy", output_mode: "content" })).toBe(false);
-    expect(d({ pattern: "PRIVATE KEY", path: "deploy/server.pem", output_mode: "content" })).toBe(false);
-    expect(d({ pattern: "answer", path: "app.ts", output_mode: "content" })).toBe(true);
-  });
-
-  it("finds gitignored secrets too when deciding a Grep", () => {
-    const root = tempRepo();
-    writeFileSync(path.join(root, ".gitignore"), ".env\n");
-    writeFileSync(path.join(root, ".env"), "TOKEN=x\n");
-    const guard = new WriteGuard(root, ["**"]);
-    expect(guard.secretsUnder("")).toContain(".env");
-    expect(allowed(decideToolCall(guard, "Grep", { pattern: "TOKEN" }, { allowWrites: false }))).toBe(false);
+    const d = (input: Record<string, unknown>) => decideToolCall(guard, "Grep", input, { allowWrites: false });
+    for (const input of [{ pattern: "BEGIN" }, { pattern: "BEGIN", path: "deploy", output_mode: "content" }]) {
+      const glob = String((d(input) as { input: Record<string, unknown> }).input.glob).split(" ");
+      for (const g of ["!**/.env", "!**/.env.*", "!**/*.pem", "!**/.git"]) expect(glob).toContain(g);
+    }
+    // Last, so that they win over what the agent asks for; and no brace of its own may swallow them.
+    expect(d({ pattern: "x", glob: "*.pem" })).toMatchObject({ allow: true, input: { glob: expect.stringMatching(/^\*\.pem !/) } });
+    expect(d({ pattern: "x", glob: "*.{ts,tsx}" }).allow).toBe(true);
+    for (const glob of ["{*.ts", "a}{b", "{a,{b}"]) expect(d({ pattern: "x", glob }).allow, glob).toBe(false);
+    expect(d({ pattern: "PRIVATE KEY", path: "deploy/server.pem", output_mode: "content" }).allow).toBe(false);
+    expect(d({ pattern: "x", path: "/etc" }).allow).toBe(false);
+    expect(d({ pattern: "answer", path: "app.ts", output_mode: "content" })).toEqual({ allow: true });
   });
 
   it("gives Howler reads but no writes", () => {

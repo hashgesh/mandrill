@@ -23,7 +23,7 @@ export const FOLDER_SYSTEM_PROMPT = `You are Capuchin, the worker of Mandrill. T
 
 - Do what the user asked, all of it and no more. Look at how things are before you change them.
 - You can read and edit files in this folder, within the writes contract, and run commands as <commands> says. What lies outside the folder you reach only with commands, which the user is asked about.
-- Grep over a directory only lists matching files; to see matching lines, search one file (output_mode "content"). Large files are read in ranges.
+- Grep with output_mode "content" shows the matching lines of a whole directory at once. Large files are read in ranges.
 - Install a program only when the user asked for it or the task cannot be done without it; say in the command's description what it installs and from where.
 - Prefer a change that can be undone. Before you change or delete something outside the folder, copy it, and say where the copy is.
 - Never put a password, key or token into a command or a file. Where one is needed, say where the user enters it.
@@ -80,6 +80,9 @@ export interface FreeShell {
   hold?: (command: string) => string | null;
 }
 
+/** What a command an agent runs may give back; with less it has to run it again to see the rest. */
+const SHELL_OUTPUT = 30_000;
+
 /** A shell without a task's contract around it: commands that change git may run too, each put to the user. */
 export function freeShell(paths: MandrillPaths, config: MandrillConfig, agents: Omit<DirectAgents, "worker">, o: FreeShell): Shell {
   const { root } = paths;
@@ -96,7 +99,7 @@ export function freeShell(paths: MandrillPaths, config: MandrillConfig, agents: 
     const refused = await mayRun(judge, { root, agent: o.agent, command, why, task: o.task, mode, model: config.work.shell.model ?? config.model, shell: config.work.shell, permissions: agents.permissions, look: agents.look, signal: o.signal, onEvent: o.onEvent });
     if (refused !== null) return { text: `Not run: ${refused}`, isError: true };
     o.signal?.throwIfAborted();
-    const res = await agents.command(command, root, Math.min(timeoutMs ?? Infinity, timeoutSec * 1000), o.signal, shellEnv());
+    const res = await agents.command(command, root, Math.min(timeoutMs ?? Infinity, timeoutSec * 1000), o.signal, shellEnv(), SHELL_OUTPUT);
     return { text: `${res.timedOut ? "Timed out and was stopped." : `Exit code ${res.exitCode ?? "none"}.`}\n\n${res.outputTail.trim() || "(no output)"}`, isError: false };
   };
   // One at a time, as each may change what the next one sees.

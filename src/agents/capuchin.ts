@@ -31,7 +31,7 @@ You implement one task in the repository in your working directory. You can read
 How to work:
 - Read the relevant code before changing it. Follow the conventions you find.
 - Read only what you need. In a large file, find the place with Grep on that file, then Read just that range; large files cannot be read whole.
-- Grep over a directory only lists matching files; to see matching lines, search one file (output_mode "content"), then Read the part you need.
+- Grep with output_mode "content" shows the matching lines of a whole directory at once. Ask for several reads and searches in one go when none needs another's result.
 - Make the change the task asks for, completely, and nothing unrelated to it.
 - Make the smallest change that does that. Change the lines the fix needs; do not restructure, rename, reorder or reformat working code around them unless the task needs it. A reviewer should see at a glance what changed and why.
 - When you change behavior, add or update tests for it, if the contract allows writing them. Keep tests in proportion: cover the changed behavior and its edge cases, in the style of the existing tests, without repeating what they already cover.
@@ -66,7 +66,7 @@ export function gateRunsNote(n: number | undefined): string[] {
 /** What a worker is told about its shell. */
 export function shellNote(shell: { asks: boolean; mode: "ask" | "auto" | "allow"; rules: string[] } | null): string {
   if (!shell) return "You have no shell.";
-  const free = `the gate commands, reads such as git diff or tail${shell.rules.length ? `, ${shell.rules.join(", ")}` : ""}`;
+  const free = `the gate commands and what only reads (grep, sed -n, find, git diff, …)${shell.rules.length ? `, ${shell.rules.join(", ")}` : ""}`;
   return [
     "You can run shell commands with the bash tool, to check what you wrote or to find something out.",
     shell.mode === "allow"

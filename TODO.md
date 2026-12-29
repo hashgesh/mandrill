@@ -44,4 +44,5 @@
 - [x] İş bitince "Baked for …" yazsın, geri dönünce recap gelsin
 - [x] "Mandrill working" yerine ne yaptığını kısaca anlatan söz
 - [x] Todo listesi plana geçince iç içe girmesin
+- [x] Mandrill işi dolandırmasın, Claude Code gibi çat şut bitirsin
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

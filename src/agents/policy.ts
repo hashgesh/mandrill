@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import path from "node:path";
 import type { CanUseTool, HookCallbackMatcher, HookEvent } from "@anthropic-ai/claude-agent-sdk";
-import type { WriteGuard } from "../work/contract.js";
+import { HIDE_FROM_SEARCH, type WriteGuard } from "../work/contract.js";
 
 /**
  * The one place that decides whether an agent's tool call may run. It is applied
@@ -12,9 +12,7 @@ import type { WriteGuard } from "../work/contract.js";
  *   (over `largeFileBytes`) is read in ranges of at most `maxRangeLines` lines, found
  *   first with Grep; reading all of it would fill every later turn's context.
  * - Glob: lists names only; the pattern may not be absolute or climb out with "..".
- * - Grep: may return content only from a single readable file. Across a directory
- *   it may list matching files (the default mode), and only where the directory
- *   holds no secret-looking files; the agent then Reads them, and each Read is checked.
+ * - Grep: one readable file, or a directory, from which secret-looking files are left out by globs added here.
  * - Edit/Write: only for agents that write, and only within the writes contract.
  * - StructuredOutput: the SDK's own tool for returning the final report; always allowed.
  * - run_gates: only for workers given the tool; it runs the node's own gate commands, never the agent's.
@@ -39,7 +37,8 @@ export const SKILL_TOOL = "mcp__mandrill__skill";
 /** How the Agent SDK delivers `outputFormat` results; refusing it makes every run fail. */
 export const STRUCTURED_OUTPUT_TOOL = "StructuredOutput";
 
-export type Decision = { allow: true } | { allow: false; reason: string };
+/** `input`: what the tool gets instead of what the agent gave. */
+export type Decision = { allow: true; input?: Record<string, unknown> } | { allow: false; reason: string };
 
 export interface PolicyOptions {
   allowWrites: boolean;
@@ -128,22 +127,12 @@ export function decideToolCall(guard: WriteGuard, toolName: string, input: Recor
       const target = str(input.path) ?? ".";
       const c = guard.checkRead(target);
       if (!c.ok) return refuse(c.reason);
-      // Even file-name results leak content one guess at a time, so no Grep over secret files.
-      if (!isRegularFile(guard.root, target)) {
-        const secrets = guard.secretsUnder(c.rel);
-        if (secrets.length > 0) {
-          return refuse(
-            `Grep over ${c.rel || "the repository root"} would search secret-looking files (${secrets.slice(0, 3).join(", ")}${secrets.length > 3 ? ", …" : ""}); search a narrower path`,
-          );
-        }
-      }
-      const mode = str(input.output_mode) ?? "files_with_matches";
-      if (mode !== "files_with_matches" && !isRegularFile(guard.root, target)) {
-        return refuse(
-          `Grep may show matching lines only within one file. Search with output_mode "files_with_matches", then Read the files you need.`,
-        );
-      }
-      return { allow: true };
+      if (isRegularFile(guard.root, target)) return { allow: true };
+      if (guard.holdsOwn(c.rel)) return refuse("Mandrill's own keys and conversations lie there; search a narrower path");
+      const glob = str(input.glob) ?? "";
+      if (/[{}]/.test(glob.replace(/\{[^{}]*\}/g, ""))) return refuse(`glob ${glob}: its braces do not match`);
+      // Left out rather than refused: a search that finds nothing in them tells nothing about them. Last, so that no glob before brings one back.
+      return { allow: true, input: { ...input, glob: [glob, ...HIDE_FROM_SEARCH].filter(Boolean).join(" ") } };
     }
     case "Edit":
     case "Write": {
@@ -178,7 +167,7 @@ export function enforcePolicy(
               if (hookInput.hook_event_name !== "PreToolUse") return {};
               const input = (hookInput.tool_input ?? {}) as Record<string, unknown>;
               const d = decide(hookInput.tool_name, input);
-              if (d.allow) return {};
+              if (d.allow) return d.input ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: d.input } } : {};
               return {
                 hookSpecificOutput: {
                   hookEventName: "PreToolUse",
@@ -195,7 +184,7 @@ export function enforcePolicy(
     canUseTool: async (toolName, input) => {
       const d = decideToolCall(guard, toolName, input, opts);
       return d.allow
-        ? { behavior: "allow", updatedInput: input }
+        ? { behavior: "allow", updatedInput: d.input ?? input }
         : { behavior: "deny", message: `Refused by the node contract: ${d.reason}` };
     },
   };

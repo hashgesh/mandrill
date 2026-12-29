@@ -24,6 +24,9 @@ const MAX_WALK = 20_000;
 /** Never readable: git internals hold remote URLs with tokens and credential-helper data. */
 const READ_PROTECTED = [".git", ".git/**", "**/.git", "**/.git/**"];
 
+/** What a search leaves out, as ripgrep takes it: every secret-looking name, and Mandrill never sees a match in one. */
+export const HIDE_FROM_SEARCH: string[] = [...SECRET_EXCLUDE, "**/.git"].map((g) => `!${g}`);
+
 /** Paths no worker may write, whatever the node's `writes` says. */
 export const PROTECTED_PATHS = ["**/.git", "**/.git/**", ".mandrill/**", ...SECRET_EXCLUDE];
 
@@ -78,6 +81,27 @@ export class WriteGuard {
     if (!this.secretFiles) return this.walk(dirRel === "." ? "" : dirRel.replace(/\/$/, ""));
     const prefix = dirRel === "" || dirRel === "." ? "" : `${dirRel.replace(/\/$/, "")}/`;
     return this.secretFiles.filter((p) => p.startsWith(prefix));
+  }
+
+  /**
+   * Whether nothing that has to stay hidden lies below `dir`: among the files git keeps, those it would show, or all there
+   * are, as a plain recursive search reads them.
+   */
+  clean(dir: string, what: "tracked" | "visible" | "all"): boolean {
+    const rel = this.relative(dir);
+    if (rel === null) return false;
+    if (what !== "all" && (what === "tracked" || rel === "" || !this.isIgnored(rel))) {
+      const res = spawnSync("git", ["ls-files", "-z", "--cached", ...(what === "visible" ? ["--others", "--exclude-standard"] : []), "--", rel || "."], { cwd: this.root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+      if (res.status === 0) return !res.stdout.split("\0").some((p) => p && this.hides(p));
+      if (what === "tracked") return false;
+    }
+    return !existsSync(path.join(this.realRoot, rel, ".git")) && this.walk(rel).length === 0;
+  }
+
+  /** Whether Mandrill's own keys or conversations lie below `rel`. */
+  holdsOwn(rel: string): boolean {
+    const abs = path.join(this.realRoot, rel);
+    return within(this.own.config, abs) || within(this.own.state, abs);
   }
 
   private isOwn(rel: string): boolean {

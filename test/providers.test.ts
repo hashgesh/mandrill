@@ -172,10 +172,10 @@ describe("a worker on a chat-completions provider", () => {
     expect(out[0]).toContain("outside this node's writes");
     expect(out[1]).toContain("looks like a secret");
     expect(out[2]).toContain("outside the repository");
-    expect(out[3]).toContain("secret-looking files");
+    expect(out[3]).toBe("No matches.");
     expect(out[4]).toContain("there is no tool Bash");
     expect(out[5]).toBe("Wrote new/a.ts.");
-    expect(r.denied).toHaveLength(4);
+    expect(r.denied).toHaveLength(3);
     expect(existsSync(path.join(dir, "other.ts"))).toBe(false);
     expect(JSON.stringify(seen)).not.toContain("hunter2");
   });
@@ -359,6 +359,8 @@ describe("file tools", () => {
     expect(await use("Grep", { pattern: "answer", path: "out.ts", output_mode: "content" })).toBe("1:answer");
     expect(await use("Grep", { pattern: "--open-files-in-pager=x" })).toBe("No matches.");
     await expect(use("Grep", { pattern: "(" })).rejects.toThrow("Grep failed");
+    // The lines of a whole folder at once; the last glob that fits decides.
+    expect((await use("Grep", { pattern: "answer", "-i": true, output_mode: "content", glob: "*.{ts,md} !app.ts" })).split("\n").sort()).toEqual([expect.stringMatching(/^src\/n\.md:1:/), expect.stringMatching(/^src\/ü\.ts:1:/)]);
   });
 
   it("Edit wants one exact match, and keeps Windows line ends", async () => {
