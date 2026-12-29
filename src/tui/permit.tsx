@@ -1,4 +1,5 @@
 import { Box, Text } from "ink";
+import { TOPIC_WORDS } from "../core/topics.js";
 import type { PermissionAnswer, PermissionQuestion } from "../work/shell.js";
 import { wrapRow } from "./data.js";
 import { ACCENT, MUTED } from "./theme.js";
@@ -14,18 +15,19 @@ export interface PermitState {
   since: number;
 }
 
-type Choice = { label: string; answer: "once" | "always" | "no" };
+type Choice = { label: string; answer: "once" | "always" | "topic" | "no" };
 
 export const choices = (q: PermissionQuestion): Choice[] => [
   { label: "Yes", answer: "once" },
   ...(q.rules ? [{ label: `Yes, and don't ask again for ${q.rules.join(", ")}`, answer: "always" } as const] : []),
+  ...(q.topic ? [{ label: `Yes, and always allow everything about "${TOPIC_WORDS[q.topic].label}" in this project`, answer: "topic" } as const] : []),
   { label: "No, and say what to do instead:", answer: "no" },
 ];
 
 export function answerOf(p: PermitState): PermissionAnswer {
   const { answer } = choices(p.question)[p.picked]!;
   if (answer === "no") return { allow: false, ...(p.note.trim() ? { note: p.note.trim() } : {}) };
-  return { allow: true, ...(answer === "always" ? { remember: true } : {}) };
+  return { allow: true, ...(answer === "always" ? { remember: true } : answer === "topic" ? { remember: "topic" } : {}) };
 }
 
 /** The whole command, always: what does not fit is said, never silently cut. */

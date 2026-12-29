@@ -9,6 +9,7 @@ import { loadIndex } from "../index/store.js";
 import { describedOn, loadDescription, loadNotes } from "../memory/store.js";
 import { readLedger } from "../obs/ledger.js";
 import { aggregate, renderStats } from "../obs/stats.js";
+import { TOPICS } from "../core/topics.js";
 import { permissions, permissionsFile } from "../work/shell.js";
 import { duration, usd, wrapRow, type Snapshot } from "./data.js";
 
@@ -105,7 +106,7 @@ function statusRows(p: PanelInput, config: MandrillConfig | null, problem: strin
   ];
 }
 
-const SHELL_MODE = { ask: "asks you before a command it does not know", auto: "Vervet looks at a command it does not know, and asks you when not sure", allow: "runs every command without asking", off: "none" };
+const SHELL_MODE = { ask: "asks you before a command it does not know", auto: "Vervet sorts a command it does not know; the level and topics say what becomes of it", allow: "runs every command without asking", off: "none" };
 
 function configRows(p: PanelInput, config: MandrillConfig | null, problem: string | null): PanelRow[] {
   const yes = (on: boolean) => (on ? "yes" : "no");
@@ -125,7 +126,7 @@ function configRows(p: PanelInput, config: MandrillConfig | null, problem: strin
           fact("Gates", list(config.work.gates)),
           fact("Format", list(config.work.format)),
           fact("Agents' shell", SHELL_MODE[config.work.shell.mode]),
-          ...(config.work.shell.mode === "auto" ? [fact("Vervet", `${config.work.shell.model ?? "the model above"}; /permissions model picks another`)] : []),
+          ...(config.work.shell.mode === "auto" ? [fact("Vervet", `${config.work.shell.model ?? "the model above"}; /permissions model picks another`), fact("Runs unasked", `${config.work.shell.level}${TOPICS.filter((t) => config.work.shell.topics[t] !== "usual").map((t) => ` · ${t}: ${config.work.shell.topics[t]}`).join("")}; /permissions shows it all`)] : []),
           ...(["ask", "auto"].includes(config.work.shell.mode) ? [fact("Allowed", list([...config.work.shell.allow, ...own]))] : []),
           ...(config.work.shell.ask.length ? [fact("Always asked", list(config.work.shell.ask))] : []),
           ...(config.work.shell.deny.length ? [fact("Refused", list(config.work.shell.deny))] : []),

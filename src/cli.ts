@@ -22,7 +22,10 @@ import { tarsier } from "./agents/tarsier.js";
 import { runWorker } from "./agents/worker.js";
 import { skillList } from "./agents/skill.js";
 import { vervet } from "./agents/vervet.js";
-import { addRules, changePermissions, readPermissions, removeRule, RULE_KINDS, SHELL_MODES, type RuleKind, type ShellMode } from "./core/permissions.js";
+import { addGuide, addRules, changePermissions, readPermissions, removeRule, RULE_KINDS, SHELL_MODES, type RuleKind, type ShellMode, setTopic } from "./core/permissions.js";
+import { DECISIONS, GUIDE_LINE, LEVELS, TOPICS, topicSays, TOPIC_WORDS } from "./core/topics.js";
+import { readLooks } from "./work/looks.js";
+import { plain } from "./work/plain.js";
 import { runSkill } from "./skills/run.js";
 import { addMarket, loadMarkets, removeMarket, type Market } from "./skills/market.js";
 import { SkillError } from "./skills/source.js";
@@ -903,6 +906,11 @@ skillCommand
 const permissionsCommand = program
   .command("permissions")
   .description("Which commands agents may run here: allowed, asked about or denied. Deny goes before ask, and ask before allow.");
+/** Levels, topics and the guide only count in auto mode. */
+const autoHint = () => {
+  const { mode } = loadConfig(mandrillPaths(permissionsRoot()).config).work.shell;
+  return mode === "auto" ? "" : `; it is used in auto mode, and the mode is ${mode} (mandrill permissions mode auto)`;
+};
 /** In a folder that is no repository the rules wait for the day it is one. */
 const permissionsRoot = () => workPaths(process.cwd()).root;
 
@@ -916,6 +924,12 @@ permissionsCommand
     const own = readPermissions(root);
     console.log(`mode   ${shell.mode}${own.mode ? "" : " (from the config)"}`);
     console.log(`model  ${shell.model ?? config.model}${own.model ? "" : shell.model ? " (from the config)" : " (the one the agents use)"}${shell.mode === "auto" ? "" : ", for auto mode"}`);
+    const policy = { level: shell.level, topics: shell.topics, guide: [...shell.guide, ...(own.guide ?? [])] };
+    console.log(`level  ${shell.level}${own.level ? "" : " (from the config)"}${shell.mode === "auto" ? "" : ", for auto mode (mandrill permissions mode auto)"}`);
+    console.log("");
+    for (const t of TOPICS) console.log(`${t.padEnd(9)} ${topicSays(policy, t).padEnd(42)} ${TOPIC_WORDS[t].label}${shell.topics[t] === "usual" ? "" : `, set ${own.topics?.[t] ? "by you here" : "in the config"}`}`);
+    console.log(`${"".padEnd(9)} ${"deny".padEnd(42)} Keys and passwords, git changes, harmful commands: always\n`);
+    for (const g of policy.guide) console.log(`guide  ${g}${own.guide?.includes(g) ? "" : " (from the config)"}`);
     for (const kind of RULE_KINDS) for (const r of new Set([...shell[kind], ...own[kind]])) console.log(`${kind.padEnd(6)} ${r}${own[kind].includes(r) ? "" : " (from the config)"}`);
     console.log(`\nGates and plain reads always run. "npm test" is that command only, "npm test *" also with anything after it.`);
   });
@@ -942,12 +956,53 @@ permissionsCommand
   });
 permissionsCommand
   .command("mode")
-  .description("ask: you are asked. auto: Vervet looks first and you are asked when it is not sure. allow: everything not denied runs. off: agents have no shell. config: as the config says.")
+  .description("ask: you are asked. auto: Vervet sorts them, and the level and topics say which run, are asked about or refused. allow: everything not denied runs. off: agents have no shell. config: as the config says.")
   .argument("<mode>", [...SHELL_MODES, "config"].join(", "))
   .action((mode: string) => {
     if (mode !== "config" && !(SHELL_MODES as readonly string[]).includes(mode)) throw new UsageError(`Expected one of ${[...SHELL_MODES, "config"].join(", ")}.`);
     changePermissions(permissionsRoot(), ({ mode: _before, ...rules }) => (mode === "config" ? rules : { ...rules, mode: mode as ShellMode }));
     console.log(`mode ${mode}`);
+  });
+permissionsCommand
+  .command("level")
+  .description("How much runs unasked in auto mode. strict: you are asked about most. balanced: tests, builds and declared packages run. relaxed: only what reaches others or the system is asked about. config: as the config says.")
+  .argument("<level>", [...LEVELS, "config"].join(", "))
+  .action((typed: string) => {
+    const level = LEVELS.find((l) => l === typed);
+    if (!level && typed !== "config") throw new UsageError(`Expected one of ${[...LEVELS, "config"].join(", ")}.`);
+    changePermissions(permissionsRoot(), ({ level: _before, ...rest }) => (level ? { ...rest, level } : rest));
+    console.log(`level ${typed}${autoHint()}`);
+  });
+permissionsCommand
+  .command("topic")
+  .description("What becomes of the commands about one thing in auto mode. usual: as the level says.")
+  .argument("<words...>", `one of ${TOPICS.join(", ")}, then ${[...DECISIONS, "usual"].join(", ")}`)
+  .action((words: string[]) => {
+    const [name, typed, ...more] = words.join(" ").trim().split(/\s+/);
+    const topic = TOPICS.find((t) => t === name);
+    const decision = DECISIONS.find((d) => d === typed);
+    if (!topic || (!decision && typed !== "usual") || more.length) throw new UsageError(`Say which topic and what: mandrill permissions topic <${TOPICS.join("|")}> <${[...DECISIONS, "usual"].join("|")}>`);
+    setTopic(permissionsRoot(), topic, decision ?? null);
+    console.log(`${TOPIC_WORDS[topic].label}: ${topicSays(loadConfig(mandrillPaths(permissionsRoot()).config).work.shell, topic)}${autoHint()}`);
+  });
+permissionsCommand
+  .command("guide")
+  .description("Tells Vervet in your own words what may run in auto mode, topic first. mandrill permissions remove takes a line back.")
+  .argument("<line...>", 'e.g. "services: docker compose up is fine"')
+  .action((words: string[]) => {
+    const line = words.join(" ").trim();
+    if (!GUIDE_LINE.test(line)) throw new UsageError(`Start with what it is about, e.g. "services: docker compose up is fine". The topics: ${TOPICS.join(", ")}.`);
+    addGuide(permissionsRoot(), line);
+    console.log(`guide ${line}${autoHint()}`);
+  });
+permissionsCommand
+  .command("recent")
+  .description("What became of the commands Vervet looked at here, newest first, and why.")
+  .action(() => {
+    const seen = readLooks(permissionsRoot()).slice(-15).reverse();
+    if (!seen.length) return console.log("Vervet has not looked at any command here yet; it does in auto mode.");
+    for (const e of seen) console.log(plain(`${e.decision === "allow" ? "ran" : e.decision === "deny" ? "refused" : e.answer === "yes" ? "asked, yes" : "asked, no"}`.padEnd(12) + `${e.command.split("\n")[0]!.slice(0, 100)}\n${"".padEnd(12)}${e.label}: ${e.look.reason}`));
+    console.log(`\nTo have one go otherwise: mandrill permissions allow|ask|deny <command>, or topic <topic> <allow|ask|deny>.`);
   });
 permissionsCommand
   .command("model")

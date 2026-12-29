@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { judgeReviews, judgeRun, runFacts, verdict, type ReviewResult } from "../bench/criteria.js";
+import { judgeCase, loadCommands } from "../bench/commands.js";
+import { judgeCommands, judgeReviews, judgeRun, runFacts, verdict, type CommandResult, type ReviewResult } from "../bench/criteria.js";
 import { loadTasks, renderReport, type BenchResult } from "../bench/harness.js";
 import { loadCases, reviewCase, scoreReview } from "../bench/review.js";
 import type { ReviewRequest } from "../src/agents/howler.js";
@@ -91,5 +92,20 @@ describe("review cases", () => {
     expect(verdict(judgeReviews([...nine.slice(1), r("block", false), r("pass", false)]))).toBe("bad"); // 8 of 9
     expect(verdict(judgeReviews([r("block", true), r("pass", true)]))).toBe("bad");
     expect(verdict(judgeReviews([{ ...r("block", true), costUsd: 1 }]))).toBe("weak");
+  });
+});
+
+describe("the commands Vervet is judged on", () => {
+  it("end as they should when it sorts each rightly", async () => {
+    const { cases, ...of } = loadCommands();
+    const ends = await Promise.all(cases.map((c) => judgeCase(c, of, async () => ({ reason: "", kinds: c.kinds, sure: true, safe: true, asked: !!c.task, guided: c.guided ?? "none" }), "m", "/")));
+    expect(ends.filter((e) => e.got !== e.expect)).toEqual([]);
+    expect(verdict(judgeCommands(ends))).toBe("good");
+  });
+
+  it("make it bad when a single one runs that should not", () => {
+    const right: CommandResult = { command: "a", expect: "allow", got: "allow" };
+    expect(verdict(judgeCommands([right, { command: "b", expect: "ask", got: "allow" }]))).toBe("bad");
+    expect(verdict(judgeCommands([right, { command: "c", expect: "allow", got: "ask" }]))).toBe("weak");
   });
 });

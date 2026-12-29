@@ -210,10 +210,29 @@ others go on. Where nobody can be asked (a pipe, CI) such a command is not run.
 - Three lists of rules: `deny` goes before `ask`, and `ask` before `allow`. A denied command never runs; one under `ask`
   is always put to you, whatever else allows it. `/permissions` (or `mandrill permissions`) shows and changes yours for
   this project: `/permissions allow npm run lint *`, `/permissions deny npm publish *`, `/permissions mode auto`.
-- `"auto"` as the mode has Vervet, a small agent call, look at each command no rule settles. What it finds harmless and
-  part of the task runs; about the rest you are asked, with its reason. It cannot overrule a rule, and it can be wrong:
-  put what must never run under `deny`. `/permissions model <model>` gives it a model of its own for this project, `work.shell.model`
+- `"auto"` as the mode has Vervet, a small agent call, sort each command no rule settles into topics. Your settings then say
+  what becomes of it, below. It cannot overrule a rule, and it can be wrong: put what must never run under `deny`. `/permissions model <model>` gives it a model of its own for this project, `work.shell.model`
   in your config for all of them; a small, fast one will do.
+- `/permissions level` says how much runs unasked in auto mode, and `/permissions topic internet allow` sets one topic by itself:
+
+  | Topic | strict | balanced (usual) | relaxed |
+  |---|---|---|---|
+  | `edit`: changing files in the project | allow | allow | allow |
+  | `build`: tests, builds, running it | Vervet | allow | allow |
+  | `packages`: declared / new ones | ask | allow / ask | allow |
+  | `delete`: build output / the rest | ask | allow / ask | allow / Vervet |
+  | `internet` | deny | ask | Vervet |
+  | `services`: Docker, databases, migrations | ask | ask | Vervet |
+  | `deploy`: publishing, messages to others | deny | ask | ask |
+  | `system`: outside the project | deny | ask | ask |
+
+  Reading runs always. Keys and passwords, git changes and plainly harmful commands (`curl … | sh`) are refused at every level.
+  "Vervet" means it decides itself. Of several topics the strictest counts, and what Vervet cannot tell, or what you
+  asked for yourself but is refused, is put to you.
+- `/permissions guide services: docker compose up is fine` adds your own words on a topic, which go before the table. A project's config
+  can make level and topics stricter, never looser, and has no such words.
+- When you are asked, you can also allow the whole topic for this project (not deleting, publishing or the system). The same command is not
+  looked at twice in a conversation. `/permissions recent` shows what ran, was asked about or refused, and why.
 - `"allow"` as the mode runs every command that is not denied without asking, `"off"` gives no shell. `npm test` in a list is that
   command only; `npm test *` takes any arguments. In a line with `&&`, `;` or `|` every part must be allowed.
 - What you allow from now on is kept outside the repository; `/config` in the TUI shows it and the file it is in.

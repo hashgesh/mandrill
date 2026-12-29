@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { TOPIC_WORDS } from "../../../src/core/topics.js";
 import type { MenuItem, PermissionAnswer, Project } from "../shared.js";
 import { AtWork } from "./graph.js";
 
@@ -136,6 +137,7 @@ export function Permit({ permit }: { permit: NonNullable<Project["permit"]> }) {
       <div className="options">
         <button className="primary" disabled={!ready} onClick={() => settle({ allow: true })}>Run it</button>
         {q.rules && <button disabled={!ready} onClick={() => settle({ allow: true, remember: true })}>Always allow <code>{q.rules.join(", ")}</code></button>}
+        {q.topic && <button disabled={!ready} onClick={() => settle({ allow: true, remember: "topic" })}>Always allow all of “{TOPIC_WORDS[q.topic].label}”</button>}
       </div>
       <form onSubmit={(e) => (e.preventDefault(), settle({ allow: false, note }))}>
         <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Or say what to do instead" aria-label="What to do instead" />

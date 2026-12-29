@@ -1,6 +1,8 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
-import { addRules, readPermissions, type ShellMode } from "../core/permissions.js";
+import { addRules, readPermissions, setTopic, type PermissionRules, type ShellMode } from "../core/permissions.js";
+import type { Topic } from "../core/topics.js";
+import { looksOf, type Looks } from "./looks.js";
 
 export { permissionsFile } from "../core/permissions.js";
 import type { WriteGuard } from "./contract.js";
@@ -219,13 +221,20 @@ export interface PermissionQuestion {
   /** The agent's own words for what the command is for. */
   why?: string;
   rules: string[] | null;
+  /** What it is about, when all of that may be allowed from now on. */
+  topic?: Topic;
 }
-export type PermissionAnswer = { allow: true; remember?: boolean } | { allow: false; note?: string };
+/** remember: this command from now on, or "topic" for all that is about the same. */
+export type PermissionAnswer = { allow: true; remember?: true | "topic" } | { allow: false; note?: string };
 export type Asker = (q: PermissionQuestion, signal?: AbortSignal) => Promise<PermissionAnswer>;
 
 /** The user's word on commands: the rules they gave for this project, and a way to ask when somebody is there. */
 export interface Permissions {
   rules(): string[];
+  /** All they set for this project, as it is now. */
+  own(): PermissionRules;
+  /** What Vervet said of commands here. */
+  looks: Looks;
   /** Whether somebody can be asked. */
   asks: boolean;
   /** Asks one question at a time; `settled` is tried again first, since the last answer may cover this one. */
@@ -237,6 +246,8 @@ export function permissions(root: string, ask: Asker | null): Permissions {
   let last: Promise<unknown> = Promise.resolve();
   return {
     rules,
+    own: () => readPermissions(root),
+    looks: looksOf(root),
     asks: ask !== null,
     request(q, settled, signal) {
       const turn = last.then(async (): Promise<PermissionAnswer> => {
@@ -244,7 +255,8 @@ export function permissions(root: string, ask: Asker | null): Permissions {
         if (settled()) return { allow: true };
         if (!ask) return { allow: false };
         const a = await ask(q, signal);
-        if (a.allow && a.remember && q.rules) addRules(root, "allow", q.rules);
+        if (a.allow && a.remember === "topic" && q.topic) setTopic(root, q.topic, "allow");
+        else if (a.allow && a.remember === true && q.rules) addRules(root, "allow", q.rules);
         return a;
       });
       last = turn.catch(() => {});

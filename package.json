@@ -30,6 +30,7 @@
     "test": "vitest run",
     "bench": "tsx bench/run.ts",
     "bench:review": "tsx bench/review.ts",
+    "bench:commands": "tsx bench/commands.ts",
     "bench:report": "tsx bench/report.ts",
     "prepublishOnly": "npm run typecheck && npm test && npm run build"
   },

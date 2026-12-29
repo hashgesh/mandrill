@@ -5,6 +5,7 @@ import { z } from "zod";
 import { SEVERITIES } from "../review/findings.js";
 import { sessionsDir, userConfigFile } from "./paths.js";
 import { readPermissions, SHELL_MODES, type ShellMode } from "./permissions.js";
+import { DECISIONS, GUIDE_LINE, LEVELS, tightened, TOPICS, type Level, type Policy, type Topic } from "./topics.js";
 import { configureNetwork, modelNow, NetworkSchema, networkProblems, offlineProblems, settleNetwork } from "./network.js";
 import { configureProviders, modelProblems, providerProblems, ProvidersSchema } from "./providers.js";
 
@@ -123,6 +124,10 @@ export const ConfigSchema = z.object({
           allow: z.array(z.string().trim().min(1)).default([]),
           ask: z.array(z.string().trim().min(1)).default([]),
           deny: z.array(z.string().trim().min(1)).default([]),
+          /** In auto mode: how much runs unasked (src/core/topics.ts), a topic set by itself, and the user's own words on some. */
+          level: z.enum(LEVELS).default("balanced"),
+          topics: z.object(Object.fromEntries(TOPICS.map((t) => [t, z.enum(["usual", ...DECISIONS]).default("usual")])) as Record<Topic, z.ZodDefault<z.ZodEnum<{ usual: "usual"; deny: "deny"; ask: "ask"; vervet: "vervet"; allow: "allow" }>>>).prefault({}),
+          guide: z.array(z.string().trim().regex(GUIDE_LINE, { error: `each line starts with what it is about, e.g. "services: docker compose up is fine" (${TOPICS.join(", ")})` })).default([]),
           /** Longest a command may take; an agent may ask for less. */
           timeoutSec: z.number().int().positive().default(300),
         })
@@ -280,6 +285,12 @@ function together(user: Json, project: Json): Json {
   const shell = (c: Json): Json => (isObject(c.work) && isObject(c.work.shell) ? c.work.shell : {});
   const [mine, theirs] = [shell(user), shell(all)];
   for (const k of ["ask", "deny"]) if (Array.isArray(mine[k])) theirs[k] = [...new Set([...mine[k], ...(Array.isArray(theirs[k]) ? theirs[k] : [])])];
+  // What agents may do unasked: a project may only make it less, and its words are not the user's.
+  if (project.work !== undefined) {
+    const asked = shell(project) as Partial<Pick<Policy, "level" | "topics">>;
+    if (theirs.guide !== undefined) theirs.guide = mine.guide ?? [];
+    if (asked.level || asked.topics) Object.assign(theirs, tightened({ level: (mine.level as Level) ?? "balanced", topics: (mine.topics as Policy["topics"]) ?? {} }, asked));
+  }
   const strict = (m: unknown) => SHELL_MODES.indexOf(m as ShellMode);
   if (typeof mine.mode === "string" && strict(mine.mode) < strict(theirs.mode)) theirs.mode = mine.mode;
   return all;
@@ -392,7 +403,7 @@ export function loadConfig(file: string): MandrillConfig {
   // What the user said of commands in this project; the allowed ones are read anew for each command (permissions()).
   const own = readPermissions(root);
   const { shell } = config.work;
-  config.work.shell = { ...shell, mode: own.mode ?? shell.mode, ...(own.model ? { model: own.model } : {}), ask: [...new Set([...shell.ask, ...own.ask])], deny: [...new Set([...shell.deny, ...own.deny])] };
+  config.work.shell = { ...shell, mode: own.mode ?? shell.mode, ...(own.model ? { model: own.model } : {}), level: own.level ?? shell.level, topics: { ...shell.topics, ...own.topics }, ask: [...new Set([...shell.ask, ...own.ask])], deny: [...new Set([...shell.deny, ...own.deny])] };
   const model = process.env[MODEL_ENV];
   return { ...config, ...picked(root), ...(model ? { model } : {}) };
 }

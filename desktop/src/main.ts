@@ -326,7 +326,7 @@ const text = (v: unknown): string => {
 };
 const answer = (v: unknown): PermissionAnswer => {
   const a = v as { allow?: unknown; remember?: unknown; note?: unknown } | null;
-  if (a?.allow === true) return { allow: true, ...(a.remember === true ? { remember: true } : {}) };
+  if (a?.allow === true) return { allow: true, ...(a.remember === true || a.remember === "topic" ? { remember: a.remember } : {}) };
   return { allow: false, ...(typeof a?.note === "string" && a.note.trim() ? { note: a.note.trim() } : {}) }; // anything unclear is a no
 };
 const tab = (v: unknown): Tab => {

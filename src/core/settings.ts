@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { ConfigSchema, configLayers, loadConfig, updateConfigFile, USER_ONLY, type Json } from "./config.js";
 import { readCertificates } from "./network.js";
+import { TOPICS, TOPIC_WORDS } from "./topics.js";
 import { userConfigFile, type MandrillPaths } from "./paths.js";
 
 /**
@@ -65,7 +66,10 @@ const WORDS: [string, [string, string, string][]][] = [
     ["work.contextBytes", "Files given up front", "Bytes of a plan node's files put into its prompt; 0 = none"],
   ]],
   ["Commands", [
-    ["work.shell.mode", "Commands agents run", "ask: you are asked about those no rule covers · auto: a model looks first · allow: all run · off: none"],
+    ["work.shell.mode", "Commands agents run", "ask: you are asked about those no rule covers · auto: a model sorts them by the topics below · allow: all run · off: none"],
+    ["work.shell.level", "How much runs unasked", "In auto mode. strict: you are asked about most · balanced: tests, builds and declared packages run · relaxed: only what reaches others or the system is asked about"],
+    ...TOPICS.map((t): [string, string, string] => [`work.shell.topics.${t}`, TOPIC_WORDS[t].label, `${TOPIC_WORDS[t].help} · usual: as the level says · vervet: it decides`]),
+    ["work.shell.guide", "In your own words", "In auto mode, each line with its topic first, e.g. services: docker compose up is fine"],
     ["work.shell.model", "Model that looks at them", "In auto mode. Empty = the model for every agent"],
     ["work.shell.allow", "Run without asking", "A command, or its start and *, e.g. npm run lint *"],
     ["work.shell.ask", "Always ask", "Whatever else allows it"],
@@ -171,7 +175,7 @@ function kindOf(path: string, leaf: Leaf): Kind {
   return leaf.enum ? "choice" : leaf.type === "boolean" ? "yes" : leaf.type === "integer" || leaf.type === "number" ? "number" : leaf.type === "array" ? "list" : "text";
 }
 
-const isUserOnly = (path: string) => USER_ONLY.includes(path.split(".")[0]!);
+const isUserOnly = (path: string) => path === "work.shell.guide" || USER_ONLY.includes(path.split(".")[0]!);
 const orNull = (v: unknown): Value | null => (v === undefined ? null : (v as Value));
 
 /** The settings as they are for this folder. Throws when a config file cannot be read, naming it. */
@@ -221,7 +225,7 @@ function put(config: Json, keys: string[], value: Value | null): Json {
 export function saveSetting(paths: MandrillPaths, scope: Scope, path: string, value: Value | null): string {
   if (!wordedPaths().includes(path)) throw new Error(`There is no setting ${path}.`);
   const kind = kindOf(path, leafAt(path)!);
-  if (scope === "project" && isUserOnly(path)) throw new Error(`${path.startsWith("network.") ? "How this computer reaches the internet" : "The status line"} is set for you, never by a project.`);
+  if (scope === "project" && isUserOnly(path)) throw new Error(`${path.startsWith("network.") ? "How this computer reaches the internet" : path === "work.shell.guide" ? "What agents may do in your own words" : "The status line"} is set for you, never by a project.`);
   if (scope === "project" && paths.plain) throw new Error("This folder is no project; set it for yourself.");
   if (path === "network.caFile" && value !== null) readCertificates(String(value));
   updateConfigFile(scope === "user" ? userConfigFile() : paths.config, (c) => put(c, path.split("."), value));

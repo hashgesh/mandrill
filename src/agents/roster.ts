@@ -98,7 +98,7 @@ export const ROSTER = {
   vervet: {
     name: "Vervet",
     animal: "Vervet maymunu",
-    role: "Gözcü: auto modunda, kuralların açık bıraktığı kabuk komutuna bakar; zararsızsa geçirir, emin değilse kullanıcıya sordurur.",
+    role: "Gözcü: auto modunda, kuralların açık bıraktığı kabuk komutunun hangi konulara girdiğini söyler; çalışır mı, sorulur mu, reddedilir mi kullanıcının seviye ve konu ayarları belirler.",
     llm: true,
     status: "available",
   },

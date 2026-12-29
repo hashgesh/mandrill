@@ -20,7 +20,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - CI also runs the free benchmark check:
   `npm run bench -- --self-check --tasks add-slugify,fix-csv,rename-api,three-modules`.
 - `npm run bench` without `--self-check` makes real, paid agent calls and asks on a TTY.
-  Don't run it unsolicited; only `--self-check` is free. The same goes for `npm run bench:review`.
+  Don't run it unsolicited; only `--self-check` is free. The same goes for `npm run bench:review` and `npm run bench:commands` (Vervet).
   Judge runs by the fixed criteria in `bench/criteria.ts`, not by feature on against off. Replay tasks need network and
   `npm ci` for their fixtures.
 - The desktop app is a package of its own in `desktop/` (`npm install` there first): `npm start -- <folder>` runs it from source, `npm test`
@@ -100,8 +100,10 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 - Only Capuchin and Macaque have a shell. `judgeCommand` (`src/work/shell.ts`) decides what runs, asks or is refused;
   what it cannot parse is asked, never guessed. Deny goes before ask, and ask before allow. Git changes are always refused, since snapshots
   depend on HEAD; only `mandrill skill run` may make them, and each is asked about in every mode.
-  In `auto` mode `mayRun` (`src/work/permit.ts`) has Vervet look at what the rules leave open. It may only spare the user a question: it never
-  overrules a rule, and when it doubts or fails the user is asked.
+  In `auto` mode `mayRun` (`src/work/permit.ts`) has Vervet sort what the rules leave open into kinds; `decide` (`src/core/topics.ts`) reads off
+  level, topics and the user's guide what becomes of it. The model never decides where a topic says allow, ask or deny, never overrules a rule, and when it
+  doubts or fails the user is asked. `plainKinds` adds what code sees itself. A project's config may only tighten these (`tightened`) and has no guide.
+  What Vervet said is kept outside the repository (`src/work/looks.ts`).
   The user is asked by `src/cli-ask.ts` (terminal, or IPC to the TUI); rules they keep live outside the repository.
 - The npm package is `mandrill-cli`, the command `mandrill`. Every published build gets its own version.
   `.github/workflows/publish.yml` publishes when `main` gets a new version in `package.json`; so change it only to release.

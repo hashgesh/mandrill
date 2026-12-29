@@ -398,7 +398,7 @@ async function runWorkInner(
         denied.push(`Bash ${command.split("\n")[0]!.slice(0, 200)}: ${reason}`);
         return { text: `Not run: ${reason}`, isError: true };
       };
-      const refused = await mayRun(judge, { root: paths.root, agent: nameOf(role), command, why, task: goal, mode, model: config.work.shell.model ?? config.model, permissions: agents.permissions, look: agents.look, signal: opts.signal, onEvent: opts.onEvent });
+      const refused = await mayRun(judge, { root: paths.root, agent: nameOf(role), command, why, task: goal, mode, model: config.work.shell.model ?? config.model, shell: config.work.shell, permissions: agents.permissions, look: agents.look, signal: opts.signal, onEvent: opts.onEvent });
       if (refused !== null) return no(refused);
       opts.signal?.throwIfAborted();
       const gate = commands.includes(command);

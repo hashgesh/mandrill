@@ -816,6 +816,7 @@ describe("a command to allow", () => {
   it("answers as picked, with what was typed on the no row", () => {
     expect([0, 1, 2].map((picked) => answerOf({ ...permit, picked, note: " use npm test " }))).toEqual([{ allow: true }, { allow: true, remember: true }, { allow: false, note: "use npm test" }]);
     expect(answerOf({ ...permit, question: { ...question, rules: null }, picked: 1 })).toEqual({ allow: false });
+    expect(answerOf({ ...permit, question: { ...question, topic: "internet" }, picked: 2 })).toEqual({ allow: true, remember: "topic" });
   });
 
   it("shows the command whole, or says that some of it does not fit", () => {
@@ -840,6 +841,8 @@ describe("skills, permissions and providers in the input", () => {
     expect(args("/skills")).toEqual(["skill", "list"]);
     expect(args("/skills add a/b")).toEqual(["skill", "add", "--", "a/b"]);
     expect(args("/permissions deny rm -rf *")).toEqual(["permissions", "deny", "--", "rm -rf *"]);
+    expect(args("/permissions topic internet allow")).toEqual(["permissions", "topic", "--", "internet allow"]);
+    expect([args("/permissions recent"), args("/permissions level")]).toEqual([["permissions", "recent"], "error"]);
     expect(args("/permissions mode auto")).toEqual(["permissions", "mode", "--", "auto"]);
     expect(args("/permissions model ollama/x")).toEqual(["permissions", "model", "--", "ollama/x"]);
     expect([args("/skills add"), args("/permissions nope"), args("/skill"), args("/providers")]).toEqual(["error", "error", "error", "providers"]);
@@ -851,6 +854,10 @@ describe("skills, permissions and providers in the input", () => {
     const skills = [{ id: "git:commit", name: "commit", description: "Commits.", from: "user" as const, dir: "/x" }];
     expect(realMenu("/skill com", { ...ctx, skills }).map((i) => [i.complete, i.submit])).toEqual([["/skill git:commit ", null]]);
     expect(realMenu("/skill ", ctx)[0]!.complete).toBe("/skills add ");
+    expect(realMenu("/permissions level ", ctx).map((i) => i.submit)).toEqual(["/permissions level strict", "/permissions level balanced", "/permissions level relaxed"]);
+    expect(realMenu("/permissions topic de", ctx).map((i) => i.complete)).toEqual(["/permissions topic delete ", "/permissions topic deploy "]);
+    expect(realMenu("/permissions topic deploy ", ctx).map((i) => i.submit)).toEqual(["allow", "ask", "deny", "vervet", "usual"].map((d) => `/permissions topic deploy ${d}`));
+    expect(realMenu("/permissions guide serv", ctx).map((i) => i.complete)).toEqual(["/permissions guide services: "]);
     expect(realMenu("/permissions mode a", ctx).map((i) => i.submit)).toEqual(["/permissions mode ask", "/permissions mode auto", "/permissions mode allow"]);
     const models = [{ name: "claude", loading: false, problem: null, models: [{ value: "small", displayName: "Small", description: "" }, { value: "big", displayName: "Big", description: "" }] }];
     expect(realMenu("/permissions model sm", { ...ctx, models, model: "small" }).map((i) => [i.label, i.submit])).toEqual([["  Small", "/permissions model small"]]);

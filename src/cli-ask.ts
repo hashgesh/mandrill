@@ -3,6 +3,7 @@ import { NOT_ANSWERED } from "./tui/question.js";
 import type { Working } from "./tui/agents.js";
 import type { Asked } from "./tui/commands.js";
 import { plain } from "./work/plain.js";
+import { TOPIC_WORDS, type Topic } from "./core/topics.js";
 import type { Asker, PermissionAnswer, PermissionQuestion } from "./work/shell.js";
 
 /** How a command an agent wants to run is put to the user: in the terminal, or through the TUI that started this process. */
@@ -38,13 +39,16 @@ export interface PermissionReply {
   answer: PermissionAnswer;
 }
 
+/** Offered beside "from now on" for the one command. */
+export const topicOffer = (topic: Topic) => `everything about "${TOPIC_WORDS[topic].label}" in this project`;
 const again = (rules: string[]) => `don't ask again for ${rules.join(", ")}`;
 
 /** "y", "a" (when there is a rule to keep), or no: anything else typed tells the agent what to do instead. */
-export function readAnswer(typed: string, rules: string[] | null): PermissionAnswer | null {
+export function readAnswer(typed: string, rules: string[] | null, topic?: Topic): PermissionAnswer | null {
   const t = typed.trim();
   if (/^(?:y|yes|e|evet)$/i.test(t)) return { allow: true };
   if (/^(?:a|always)$/i.test(t)) return rules ? { allow: true, remember: true } : null;
+  if (topic && /^(?:t|topic)$/i.test(t)) return { allow: true, remember: "topic" };
   if (/^(?:n|no|h|hay[ıi]r)$/i.test(t)) return { allow: false };
   return t ? { allow: false, note: t } : null;
 }
@@ -55,7 +59,7 @@ const inTerminal: Asker = async (q, signal) => {
   try {
     console.error(`\n${q.agent} wants to run a command${q.why ? ` (${plain(q.why)})` : ""}:\n\n  ${plain(q.command).replaceAll("\n", "\n  ")}\n`);
     for (;;) {
-      const a = readAnswer(await rl.question(`Run it? [y]es${q.rules ? ` · [a]lways: ${again(q.rules)}` : ""} · [n]o, or say what to do instead: `, { signal }), q.rules);
+      const a = readAnswer(await rl.question(`Run it? [y]es${q.rules ? ` · [a]lways: ${again(q.rules)}` : ""}${q.topic ? ` · [t]opic: always allow ${topicOffer(q.topic)}` : ""} · [n]o, or say what to do instead: `, { signal }), q.rules, q.topic);
       if (a) return a;
     }
   } finally {

@@ -20,6 +20,7 @@ import { renderPlanMarkdown } from "../graph/render.js";
 import type { Graph, GraphState } from "../graph/schema.js";
 import { summarize } from "../graph/troop.js";
 import { SESSION_ENV, spentIn } from "../obs/ledger.js";
+import { TOPIC_WORDS } from "../core/topics.js";
 import type { PermissionAnswer, PermissionQuestion } from "../work/shell.js";
 import { plain } from "../work/plain.js";
 import type { Working } from "./agents.js";
@@ -658,7 +659,7 @@ export class Conversation {
     this.set({ permit: null });
     this.child?.send?.({ type: "permission", id: p.id, answer } satisfies PermissionReply, () => {}); // it may be gone already
     const command = p.question.command.split("\n")[0]!;
-    this.info(answer.allow ? `Allowed${answer.remember ? ` from now on (${p.question.rules!.join(", ")})` : ""}: ${command}` : `Not allowed: ${command}${answer.note ? `\nInstead: ${answer.note}` : ""}`);
+    this.info(answer.allow ? `Allowed${answer.remember === "topic" && p.question.topic ? `, and everything about "${TOPIC_WORDS[p.question.topic].label}" from now on (/permissions topic ${p.question.topic} usual takes it back)` : answer.remember ? ` from now on (${p.question.rules!.join(", ")})` : ""}: ${command}` : `Not allowed: ${command}${answer.note ? `\nInstead: ${answer.note}` : ""}`);
   }
 
   /** Leaves what is being asked or followed up, when nothing runs. */

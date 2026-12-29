@@ -93,7 +93,7 @@ export function freeShell(paths: MandrillPaths, config: MandrillConfig, agents: 
     }
     // Gates run unasked in a repository; elsewhere none do, so their commands are like any other.
     const judge = () => judgeCommand(command, o.guard, { mode: mode === "off" ? "ask" : mode, allow: given(), ask, deny, gates: paths.plain ? [] : config.work.gates, asksGit: true });
-    const refused = await mayRun(judge, { root, agent: o.agent, command, why, task: o.task, mode, model: config.work.shell.model ?? config.model, permissions: agents.permissions, look: agents.look, signal: o.signal, onEvent: o.onEvent });
+    const refused = await mayRun(judge, { root, agent: o.agent, command, why, task: o.task, mode, model: config.work.shell.model ?? config.model, shell: config.work.shell, permissions: agents.permissions, look: agents.look, signal: o.signal, onEvent: o.onEvent });
     if (refused !== null) return { text: `Not run: ${refused}`, isError: true };
     o.signal?.throwIfAborted();
     const res = await agents.command(command, root, Math.min(timeoutMs ?? Infinity, timeoutSec * 1000), o.signal, shellEnv());

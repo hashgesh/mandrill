@@ -1,4 +1,5 @@
 import { planMark, planTime, type PlanRow } from "./data.js";
+import { LEVELS, TOPICS, TOPIC_WORDS, type Decision, type Level } from "../core/topics.js";
 import { TABS, type Tab } from "./panel.js";
 import type { SessionEntry, SessionInfo } from "./session.js";
 import { EFFORTS, type MandrillConfig } from "../core/config.js";
@@ -83,7 +84,7 @@ export const COMMANDS: SlashCommand[] = [
   { name: "providers", description: "add model providers and their API keys, and see whether they answer" },
   { name: "skill", args: "[skill] [request]", description: "have Mandrill carry out a skill, such as a commit or a release" },
   { name: "skills", args: "[add|install|marketplace|…]", description: "the skills there are; add those of a repository, a folder or a marketplace's plugin" },
-  { name: "permissions", args: "[allow|ask|deny|mode|model]", description: "which commands agents may run without asking you" },
+  { name: "permissions", args: "[level|topic|guide|recent|…]", description: "which commands agents may run without asking you" },
   { name: "statusline", args: "[ccstatusline|claude|<command>|…]", description: "the line under the input: Mandrill's own, or what a command prints, as in Claude Code" },
   { name: "undo", description: "take back your last message: the files Mandrill edited for it, and the conversation since" },
   { name: "compact", description: "sum up the conversation so far, to make room" },
@@ -210,9 +211,13 @@ const PARTS: Record<string, { word: string; detail: string; more: boolean }[]> =
   ],
   permissions: [
     { word: "mode ask", detail: "you are asked about commands no rule covers", more: false },
-    { word: "mode auto", detail: "Vervet looks at them first; you are asked when it is not sure", more: false },
+    { word: "mode auto", detail: "Vervet sorts them by topic; the level says which run, are asked about or refused", more: false },
     { word: "mode allow", detail: "everything that is not denied runs", more: false },
     { word: "mode off", detail: "agents run no commands", more: false },
+    { word: "level", detail: "how much runs unasked in auto mode: strict, balanced or relaxed", more: true },
+    { word: "topic", detail: "one thing by itself: packages, internet, deploying, …", more: true },
+    { word: "guide", detail: "in your own words, e.g. services: docker compose up is fine", more: true },
+    { word: "recent", detail: "what Vervet let run, asked about or refused, and why", more: false },
     { word: "model", detail: "which model looks at them in auto mode", more: true },
     { word: "allow", detail: 'run it without asking, e.g. npm run lint *', more: true },
     { word: "ask", detail: "always ask, whatever else allows it", more: true },
@@ -226,6 +231,19 @@ const PARTS: Record<string, { word: string; detail: string; more: boolean }[]> =
     { word: "off", detail: "none", more: false },
   ],
 };
+
+const LEVEL_WORDS: Record<Level, string> = {
+  strict: "you are asked about most; the internet and publishing are refused",
+  balanced: "tests, builds and declared packages run; new packages, deleting and the internet are asked about",
+  relaxed: "Vervet decides on most; publishing and what is outside the project are asked about",
+};
+const TOPIC_PICKS: [Decision | "usual", string][] = [
+  ["allow", "run without asking"],
+  ["ask", "always ask you"],
+  ["deny", "refuse"],
+  ["vervet", "Vervet decides, by what the command does"],
+  ["usual", "as the level says"],
+];
 
 const EFFORT_WORDS: Record<MandrillConfig["effort"], string> = {
   auto: "as the work needs: high, or what Mandrill chooses for an agent it writes",
@@ -288,6 +306,16 @@ export function menuItems(text: string, ctx: MenuContext, now = Date.now()): Men
       .sort((a, b) => Number(!a.id.toLowerCase().startsWith(q)) - Number(!b.id.toLowerCase().startsWith(q)))
       .map((p) => ({ key: p.id, label: `${p.installed ? "✓" : " "} ${p.id}`, detail: p.description, complete: `${command}${p.id}`, submit: `${command}${p.id}` }));
   }
+  const level = /^\/permissions level (.*)$/i.exec(text);
+  if (level) return LEVELS.filter((l) => l.startsWith(level[1]!.trim().toLowerCase())).map((l) => ({ key: l, label: l, detail: LEVEL_WORDS[l], complete: `/permissions level ${l}`, submit: `/permissions level ${l}` }));
+  const topic = /^\/permissions topic (\S*)( ?)(.*)$/i.exec(text);
+  if (topic) {
+    const name = TOPICS.find((t) => t === topic[1]!.toLowerCase());
+    if (!name || !topic[2]) return TOPICS.filter((t) => t.startsWith(topic[1]!.toLowerCase())).map((t) => ({ key: t, label: t, detail: `${TOPIC_WORDS[t].label}: ${TOPIC_WORDS[t].help}`, complete: `/permissions topic ${t} `, submit: null }));
+    return TOPIC_PICKS.filter(([d]) => d.startsWith(topic[3]!.trim().toLowerCase())).map(([d, detail]) => ({ key: d, label: d, detail, complete: `/permissions topic ${name} ${d}`, submit: `/permissions topic ${name} ${d}` }));
+  }
+  const guide = /^\/permissions guide (\S*)$/i.exec(text);
+  if (guide && !guide[1]!.includes(":")) return TOPICS.filter((t) => t.startsWith(guide[1]!.toLowerCase())).map((t) => ({ key: t, label: `${t}:`, detail: TOPIC_WORDS[t].help, complete: `/permissions guide ${t}: `, submit: null }));
   const parts = /^\/(skills|plugin|permissions|statusline) (.*)$/i.exec(text);
   if (parts) {
     const command = parts[1]!.toLowerCase();
@@ -424,8 +452,8 @@ export function parseInput(text: string, shownPlan: string | null): Action | nul
     }
     case "permissions": {
       const [what = "list", ...of] = rest;
-      if (!["list", "allow", "ask", "deny", "remove", "mode", "model"].includes(what)) return { kind: "error", message: "/permissions takes allow, ask, deny, remove, mode or model, or nothing." };
-      if (what !== "list" && !of.length) return { kind: "error", message: what === "mode" ? "/permissions mode takes ask, auto, allow, off or config." : what === "model" ? "/permissions model needs a model, or config; type a space after it to pick one." : `/permissions ${what} needs a command, e.g. npm run lint *` };
+      if (!["list", "recent", "allow", "ask", "deny", "remove", "mode", "model", "level", "topic", "guide"].includes(what)) return { kind: "error", message: "/permissions takes level, topic, guide, recent, allow, ask, deny, remove, mode or model, or nothing." };
+      if (!["list", "recent"].includes(what) && !of.length) return { kind: "error", message: what === "level" ? "/permissions level takes strict, balanced, relaxed or config." : what === "topic" ? "/permissions topic needs a topic and what to do, e.g. internet allow; type a space after it to pick." : what === "guide" ? "/permissions guide needs a topic and your words, e.g. services: docker compose up is fine" : what === "mode" ? "/permissions mode takes ask, auto, allow, off or config." : what === "model" ? "/permissions model needs a model, or config; type a space after it to pick one." : `/permissions ${what} needs a command, e.g. npm run lint *` };
       return { kind: "cli", args: ["permissions", what, ...(of.length ? ["--", of.join(" ")] : [])] };
     }
     case "mode": {
