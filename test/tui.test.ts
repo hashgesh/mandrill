@@ -584,6 +584,20 @@ describe("View", () => {
     expect(view({ ...busy("Read b.ts"), verbose: true })).toContain("Mandrill Read a.ts"); // every call
   });
 
+  it("keeps a free row between what comes out and who is at work, with verbose on too", () => {
+    const text = Array.from({ length: 60 }, (_, i) => `line ${i}`).join("\n");
+    for (const verbose of [false, true]) {
+      const busy = (over: object) => view({ busy: { label: "Bash a\nb", since: 0 }, crew: ["Mandrill"], entries: [{ kind: "out", text }], verbose, ...over }).split("\n");
+      const out = busy({});
+      const at = out.findIndex((l) => l.includes("to interrupt"));
+      expect([out[at - 1]!.trim(), out[at - 2]!.trim()]).toEqual(["", "line 59"]);
+      expect(out).toHaveLength(30);
+      const steps = busy({ todo: [{ text: "first", status: "now" }] });
+      expect(steps.slice(steps.findIndex((l) => l.includes("first")) - 1).map((l) => l.trim()).slice(0, 2)).toEqual(["", "☐ first"]);
+      expect(busy({ height: 14 })).toHaveLength(14);
+    }
+  });
+
   it("lets the input grow with what is typed, within the screen", () => {
     const text = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
     const out = view({ editor: textAt(text) });

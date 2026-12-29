@@ -37,4 +37,5 @@
 - [x] Yazı yazılan yer sürekli ilerlemesin, Claude Code gibi alt satıra geçsin
 - [x] "Mandrill thinking" derken ne yaptığı anlaşılsın
 - [x] Effort xhigh seçiliyken modele high gitmesin
+- [x] Verbose ekranında çıktılar çalışan ajanın satırının üstüne düşmesin, Claude Code'daki gibi boşluklu olsun
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

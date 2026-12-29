@@ -572,7 +572,7 @@ function Activity({ busy, at, now, frame, width }: { busy: Busy | null; at: Retu
           ))}
           <Text color={MUTED}>
             {names.length ? "  " : ""}
-            {doing ?? (busy.label === "run" ? "executing the plan" : busy.label)} · {duration(now - busy.since)} · esc to interrupt
+            {(doing ?? (busy.label === "run" ? "executing the plan" : busy.label)).split("\n")[0]} · {duration(now - busy.since)} · esc to interrupt
           </Text>
         </Text>
       )}
@@ -603,7 +603,10 @@ export function View(p: ViewProps) {
   const status = p.status?.lines ?? [];
   const steps = p.permit || asked ? [] : todoRows(p.todo ?? []);
   const fixed = 1 + steps.length + (p.permit ? permitRows : p.panel || p.providers || p.settings || p.themes ? size.height : asked ? questions.length : inputRows + status.length + 1 + sugg); // activity, then the panel, or input box, status line and menu
-  const rows = Math.max(0, body - fixed);
+  const room = Math.max(0, body - fixed);
+  // Who is at work stands apart from what comes out above it, as in Claude Code; not where every row counts.
+  const gap = p.busy && room >= 6 ? 1 : 0;
+  const rows = room - gap;
   // What is being written reads as what was said; what waits stands under it, greyed.
   const running = p.busy && p.steers && !p.writing?.trim() ? runningTool(p.busy.label, !!p.permit) : null;
   const live = p.writing?.trim() ? { kind: "answer" as const, text: p.writing } : running;
@@ -645,6 +648,7 @@ export function View(p: ViewProps) {
         ) : (
           <Welcome width={p.width} height={rows} plan={last ?? undefined} />
         )}
+        {gap > 0 && <Text> </Text>}
         {steps}
         <Activity busy={p.busy && !graphOn && !p.verbose ? { ...p.busy, label: quietLabel(p.busy.label) } : p.busy} at={atWork(graphOn || p.verbose ? p.working : quietWorking(p.working), p.crew)} now={p.now} frame={p.frame} width={p.width} />
         {p.permit ? (
@@ -1287,5 +1291,9 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
 export async function runTui(props: LiveProps): Promise<void> {
   applyTheme(currentTheme(props.paths.config));
   // Incremental: only changed lines are rewritten. 60: a key typed shows without waiting for the next of 30 frames.
+  // Terminals differ in how wide some signs are. A row that turns out too wide is cut, instead of going on over the one below.
+  const wrap = (on: boolean) => process.stdout.write(on ? "\x1b[?7h" : "\x1b[?7l");
+  wrap(false);
+  process.once("exit", () => wrap(true));
   await render(<Live {...props} />, { alternateScreen: true, incrementalRendering: true, maxFps: 60, exitOnCtrlC: false }).waitUntilExit();
 }
