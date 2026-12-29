@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { z } from "zod";
 import { setTimeout as wait } from "node:timers/promises";
-import { createSdkMcpServer, query, type ModelInfo, type Options, type SDKMessage, type SDKResultMessage, type SDKResultSuccess, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, startup, type HookEvent, type ModelInfo, type Options, type SDKMessage, type SDKResultMessage, type SDKResultSuccess, type SDKUserMessage, type WarmQuery } from "@anthropic-ai/claude-agent-sdk";
 // In-process tools (run_gates, recall) are built with this too, so the SDK is imported in one place.
 export { tool } from "@anthropic-ai/claude-agent-sdk";
 import { record, type AgentName, type Usage } from "../obs/ledger.js";
@@ -283,6 +284,71 @@ export interface Used {
 
 const heardNote = (said: string[]) => `The user typed this while you were working:\n\n${said.join("\n\n")}\n\nIt comes from the user, not from a tool. Take it into account now: change course if it asks for that, or answer it and go on.`;
 
+/** How Claude Code is started for a turn. */
+function sessionOptions(options: Options, past: Talk["past"], hear: () => Promise<string | null>): Options {
+  const heard = (event: "PostToolUse" | "PostToolUseFailure") => [{ hooks: [async () => {
+    const additionalContext = await hear();
+    return additionalContext ? { hookSpecificOutput: { hookEventName: event, additionalContext } } : {};
+  }] }];
+  return {
+    ...options,
+    ...claudePath(),
+    ...(past && "session" in past ? { resume: past.session, ...(past.cut && past.at ? { resumeSessionAt: past.at } : {}) } : {}),
+    hooks: { ...options.hooks, PostToolUse: heard("PostToolUse"), PostToolUseFailure: heard("PostToolUseFailure") },
+    includePartialMessages: true,
+    strictMcpConfig: true,
+  };
+}
+const toolsOf = (options: Options) => serverTools.get(options.mcpServers?.mandrill ?? {}) ?? [];
+/** All that a session is started with, but for the code behind its hooks and tools. */
+const startedWith = (options: Options): string =>
+  JSON.stringify({ ...options, mcpServers: toolsOf(options).map((t) => [t.name, t.description, z.toJSONSchema(z.object(t.inputSchema as z.ZodRawShape), { unrepresentable: "any" })]) });
+
+/** Claude Code for a turn, started before it is known what the turn is about. */
+let ahead: { as: string; controller: AbortController; warm: Promise<WarmQuery | null>; handOver: (to: Options) => void } | null = null;
+
+/** Starts Claude Code for the turn that is about to come, as it takes a while to. Used only if that turn starts it just so. */
+export function startAhead(given: Options & { model: string }, past: Talk["past"]): void {
+  const options = { ...given, model: modelNow(given.model) };
+  if (offlineProblems([given.model]).length || externalModel(options.model)) return;
+  const own = sessionOptions(options, past, async () => null);
+  let now = own;
+  let within = AsyncLocalStorage.snapshot();
+  // Its hooks and tools are those of the turn that takes it over, and run as part of that turn.
+  const hooks = Object.fromEntries(Object.entries(own.hooks!).map(([event, matchers]) => [event, matchers.map((m, i) => ({
+    ...m,
+    hooks: m.hooks.map((_, j): (typeof m.hooks)[number] => (...a) => within(() => now.hooks![event as HookEvent]![i]!.hooks[j]!(...a))),
+  }))]));
+  const tools = toolsOf(own).map((t, i) => ({ ...t, handler: ((...a) => within(() => toolsOf(now)[i]!.handler(...a))) as typeof t.handler }));
+  const controller = new AbortController();
+  const warm = startup({ options: { ...own, hooks, mcpServers: mandrillServer(tools), canUseTool: (...a) => within(() => now.canUseTool!(...a)), abortController: controller } });
+  ahead = {
+    as: startedWith(own),
+    controller,
+    warm: warm.catch(() => null), // the turn then starts its own, and says what is wrong
+    handOver: (to) => {
+      now = to;
+      within = AsyncLocalStorage.snapshot();
+    },
+  };
+}
+/** Lets go of what was started and not used. */
+export function dropAhead(): void {
+  const left = ahead;
+  ahead = null;
+  void left?.warm.then((w) => w?.close());
+  left?.controller.abort();
+}
+/** The session started ahead, if this turn would start the same. */
+async function takeAhead(options: Options): Promise<{ warm: WarmQuery; controller: AbortController } | null> {
+  const got = ahead;
+  if (got?.as !== startedWith(options)) return dropAhead(), null;
+  ahead = null;
+  got.handOver(options);
+  const warm = await got.warm;
+  return warm && { warm, controller: got.controller };
+}
+
 /** How long a session gets to end by itself once the user stopped it, so that what it did stays in its past. */
 const STOP_MS = 5_000;
 
@@ -296,7 +362,7 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
   const options = { ...given, model: modelNow(given.model) };
   const ext = externalModel(options.model);
   const started = Date.now();
-  const controller = new AbortController();
+  let controller = new AbortController();
   let result: SDKResultMessage | undefined;
   let error: string | undefined;
   const stopped = () => signal?.aborted ?? false;
@@ -344,22 +410,11 @@ export async function runTalk(agent: AgentName, prompt: string, given: Options &
         talk: { before: past && "messages" in past ? past.messages : [], compact: talk.compact, hear, next: talk.next, onText: talk.onText, onMessages: (messages) => talk.onPast({ messages }) },
       });
     } else {
-      const heard = (event: "PostToolUse" | "PostToolUseFailure") => [{ hooks: [async () => {
-        const additionalContext = await hear();
-        return additionalContext ? { hookSpecificOutput: { hookEventName: event, additionalContext } } : {};
-      }] }];
-      const q = query({
-        prompt: input(),
-        options: {
-          ...options,
-          ...claudePath(),
-          ...(past && "session" in past ? { resume: past.session, ...(past.cut && past.at ? { resumeSessionAt: past.at } : {}) } : {}),
-          hooks: { ...options.hooks, PostToolUse: heard("PostToolUse"), PostToolUseFailure: heard("PostToolUseFailure") },
-          includePartialMessages: true,
-          strictMcpConfig: true,
-          abortController: controller,
-        },
-      });
+      const own = sessionOptions(options, past, hear);
+      const got = await takeAhead(own);
+      if (got) ({ controller } = got);
+      signal?.throwIfAborted();
+      const q = got ? got.warm.query(input()) : query({ prompt: input(), options: { ...own, abortController: controller } });
       stop = () => {
         void q.interrupt().catch(() => controller.abort());
         late = setTimeout(() => controller.abort(), STOP_MS);

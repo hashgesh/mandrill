@@ -34,7 +34,7 @@ import { Updates } from "./update.js";
 /** The main process: a window for each folder, and the conversation it shows. */
 
 const load = createRequire(import.meta.url);
-const CLI = load.resolve("mandrill-cli/dist/cli.js");
+const CLI = load.resolve("mandrill-cli/dist/bin.js");
 const { name: packageName, version } = load("mandrill-cli/package.json") as { name: string; version: string };
 const PAGE = path.join(import.meta.dirname, "window", "index.html");
 
@@ -460,6 +460,7 @@ const calls: Record<string, (desk: Desk, value: unknown) => unknown> = {
   pickFile: async (d) => (await dialog.showOpenDialog(d.settings ?? d.window, { title: "Choose a certificate", properties: ["openFile", "showHiddenFiles"], filters: [{ name: "Certificates", extensions: ["pem", "crt", "cer", "ca-bundle"] }, { name: "All files", extensions: ["*"] }] })).filePaths[0] ?? null,
   openHome: (d) => openFolder(d, homedir()),
   open: (d, v) => openFolder(d, v === undefined ? undefined : text(v)),
+  typing: (d, v) => d.talk?.typing(text(v)),
   submit: (d, v) => d.talk?.submit(text(v)),
   answer: (d, v) => d.talk?.answer(Array.isArray(v) ? v.slice(0, 10).map(text) : []),
   interrupt: (d) => d.talk?.interrupt(),

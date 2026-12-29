@@ -1,7 +1,7 @@
 import type { EFFORT_LEVELS } from "../core/config.js";
 import type { WriteGuard } from "../work/contract.js";
 import { enforcePolicy, GATE_TOOL, RECALL_TOOL, SHELL_TOOL, SKILL_TOOL } from "./policy.js";
-import { mandrillServer, runTalk, type Talk } from "./sdk.js";
+import { mandrillServer, runTalk, startAhead, type Talk } from "./sdk.js";
 import { READ_TOOLS, WRITE_TOOLS } from "./worker.js";
 
 /**
@@ -56,26 +56,28 @@ export const PLAN_MODE = `<plan_mode>
 The user has plan mode on: look, think and propose, but change nothing. Files cannot be written and only commands that read run. End with what you would do, and ask whether to go on; to make the changes they leave plan mode with shift+tab. For a goal that calls for a graph of parts, plan it with the plan tool.
 </plan_mode>`;
 
-export const talkWith: TalkRunner = (req) => {
+/** What the agent is started with. */
+function optionsOf(req: Omit<TalkRequest, "prompt">) {
   const names = req.tools.map((t) => `mcp__mandrill__${t.name}`);
   const has = (tool: string) => names.includes(tool);
   const policy = enforcePolicy(req.guard, { allowWrites: true, largeFileBytes: req.largeFileBytes, maxRangeLines: req.maxRangeLines, gateTool: has(GATE_TOOL), shellTool: has(SHELL_TOOL), recallTool: has(RECALL_TOOL), skillTool: has(SKILL_TOOL), crewTools: names }, []);
-  return runTalk(
-    "mandrill",
-    req.prompt,
-    {
-      cwd: req.cwd,
-      model: req.model,
-      effort: req.effort,
-      systemPrompt: req.systemPrompt,
-      tools: [...READ_TOOLS, ...WRITE_TOOLS],
-      mcpServers: mandrillServer(req.tools),
-      permissionMode: "default",
-      hooks: policy.hooks,
-      canUseTool: policy.canUseTool,
-      settingSources: [],
-    },
-    req.talk,
-    req.signal,
-  );
+  return {
+    cwd: req.cwd,
+    model: req.model,
+    effort: req.effort,
+    systemPrompt: req.systemPrompt,
+    tools: [...READ_TOOLS, ...WRITE_TOOLS],
+    mcpServers: mandrillServer(req.tools),
+    permissionMode: "default" as const,
+    hooks: policy.hooks,
+    canUseTool: policy.canUseTool,
+    settingSources: [],
+  };
+}
+
+export const talkWith: TalkRunner = (req) => runTalk("mandrill", req.prompt, optionsOf(req), req.talk, req.signal);
+/** Has the agent started for a turn that is about to come. */
+export const talkAhead: TalkRunner = async (req) => {
+  startAhead(optionsOf(req), req.talk.past);
+  return { stopped: false, costUsd: 0 };
 };

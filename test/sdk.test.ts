@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // runQuery is the only code that talks to the Agent SDK; fake the SDK's stream.
 let messages: unknown[] = [];
@@ -16,8 +16,26 @@ vi.mock("node:timers/promises", () => ({
     o.signal?.throwIfAborted();
   },
 }));
+const started: Record<string, unknown>[] = [];
+const warmPrompts: string[] = [];
+let startFails = false;
+let closed = 0;
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   createSdkMcpServer: (o: unknown) => o,
+  tool: (name: string, description: string, inputSchema: unknown, handler: unknown) => ({ name, description, inputSchema, handler }),
+  startup: async (p: { options: Record<string, unknown> }) => {
+    started.push(p.options);
+    if (startFails) throw new Error("no program");
+    return {
+      query: async function* (prompt: AsyncIterable<{ message: { content: string } }>) {
+        for await (const m of prompt) {
+          warmPrompts.push(m.message.content);
+          for (const m of messages) yield m;
+        }
+      },
+      close: () => void closed++,
+    };
+  },
   query: (q: { prompt: string; options: Record<string, unknown> }) =>
     (async function* () {
       lastOptions = q.options;
@@ -34,7 +52,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 }));
 
 const sdk = await import("../src/agents/sdk.js");
-const { runQuery, runTalk } = sdk;
+const { runQuery, runTalk, startAhead, dropAhead, mandrillServer, tool } = sdk;
 const { AgentError } = await import("../src/agents/errors.js");
 const { configureLedger, memorySink, withCtx } = await import("../src/obs/ledger.js");
 
@@ -242,5 +260,55 @@ describe("runTalk", () => {
     const ac = new AbortController();
     ac.abort();
     expect(await runTalk("mandrill", "hi", { model: "m" }, talk(), ac.signal)).toMatchObject({ stopped: true });
+  });
+});
+
+describe("startAhead", () => {
+  const said: string[] = [];
+  const talk = (past?: { session: string }) => ({ past, heard: () => [], next: async () => null, onText() {}, onSaid: (t: string) => said.push(t), onCall() {}, onResult() {}, onPast() {}, onCompacted() {} });
+  /** What a turn starts Claude Code with; its tool, hook and permission answer with `who`. */
+  const given = (who: string, over: Record<string, unknown> = {}) => ({
+    model: "m",
+    systemPrompt: "s",
+    mcpServers: mandrillServer([tool("where", "Says whose it is.", {}, async () => ({ content: [{ type: "text" as const, text: who }] }))]),
+    hooks: { PreToolUse: [{ hooks: [async () => ({ systemMessage: who })] }] },
+    canUseTool: async () => ({ behavior: "deny" as const, message: who }),
+    ...over,
+  });
+  beforeEach(() => {
+    said.length = started.length = warmPrompts.length = closed = 0;
+    startFails = false;
+    messages = [{ type: "assistant", message: { content: [{ type: "text", text: "hi" }] } }, result()];
+  });
+  afterEach(() => dropAhead());
+
+  it("gives the next turn a session that waits, with the turn's own tools, hooks and permissions", async () => {
+    startAhead(given("ahead"), { session: "a" });
+    await runTalk("mandrill", "do it", given("turn"), talk({ session: "a" }));
+    expect([warmPrompts, prompts, said]).toEqual([["do it"], [], ["hi"]]);
+    const o = started[0] as never as { resume: string; mcpServers: { mandrill: { tools: { handler: (...a: unknown[]) => unknown }[] } }; hooks: Record<string, { hooks: (() => unknown)[] }[]>; canUseTool: () => unknown };
+    expect(o.resume).toBe("a");
+    expect(await o.mcpServers.mandrill.tools[0]!.handler({}, {})).toMatchObject({ content: [{ text: "turn" }] });
+    expect(await o.hooks.PreToolUse![0]!.hooks[0]!()).toEqual({ systemMessage: "turn" });
+    expect(await o.canUseTool()).toMatchObject({ message: "turn" });
+  });
+
+  it.each([
+    ["another model", { model: "n" }, "a"],
+    ["other instructions", { systemPrompt: "t" }, "a"],
+    ["other tools", { mcpServers: mandrillServer([tool("where", "Says more.", {}, async () => ({ content: [] }))]) }, "a"],
+    ["another past", {}, "b"],
+  ])("starts afresh for a turn with %s", async (_, over, session) => {
+    startAhead(given("ahead"), { session: "a" });
+    await runTalk("mandrill", "do it", given("turn", over), talk({ session }));
+    expect([warmPrompts, prompts.length, said]).toEqual([[], 1, ["hi"]]);
+    await vi.waitFor(() => expect(closed).toBe(1));
+  });
+
+  it("starts afresh when the session could not be started", async () => {
+    startFails = true;
+    startAhead(given("ahead"), undefined);
+    await runTalk("mandrill", "do it", given("turn"), talk());
+    expect([prompts.length, said]).toEqual([1, ["hi"]]);
   });
 });

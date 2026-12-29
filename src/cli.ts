@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline/promises";
 import { homedir } from "node:os";
@@ -317,7 +316,8 @@ program
   .argument("[message...]", "what you want, in plain words")
   .option("--session <id>", "the conversation to go on with; a new name starts one")
   .option("--plan-mode", "look and think, but change nothing")
-  .action(async (message: string[], flags: { session?: string; planMode?: boolean }) => {
+  .addOption(new Option("--ahead", "get ready for a message that a screen will send").hideHelp())
+  .action(async (message: string[], flags: { session?: string; planMode?: boolean; ahead?: boolean }) => {
     const text = message.join(" ").trim();
     const screen = !text && !!process.send && !!flags.session;
     if (!text && !screen) throw new UsageError("Say what you want, or type mandrill alone for a conversation.");
@@ -327,7 +327,7 @@ program
     // Loaded only here: it brings the crew's tools along.
     const { chatInTerminal, chatThroughScreen } = await import("./chat/cli.js");
     try {
-      if (screen) await chatThroughScreen(paths, config, flags.session!);
+      if (screen) await chatThroughScreen(paths, config, flags.session!, flags.ahead ? { planMode: !!flags.planMode } : null);
       else await chatInTerminal(paths, config, flags.session ?? newSessionId(), { text, talk: "", since: "", planMode: flags.planMode });
     } finally {
       if (process.connected) process.disconnect(); // else listening to the screen keeps this process

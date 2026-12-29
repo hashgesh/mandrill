@@ -90,6 +90,8 @@ export interface Bridge {
   open(folder?: string): Promise<string | null>;
   /** The user's home folder, for work that belongs to no project. */
   openHome(): Promise<string | null>;
+  /** What stands in the input, so that a turn can get ready for it. */
+  typing(text: string): Promise<void>;
   submit(text: string): Promise<void>;
   /** To what is asked, one for each question. */
   answer(answers: string[]): Promise<void>;

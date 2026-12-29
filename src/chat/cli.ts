@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { runCommandGate } from "../work/gates.js";
 import { permissions } from "../work/shell.js";
-import { talkWith } from "../agents/talk.js";
+import { dropAhead } from "../agents/sdk.js";
+import { talkAhead, talkWith } from "../agents/talk.js";
 import { vervet } from "../agents/vervet.js";
 import { ASK_ENV, askInTerminal, asker, type ApartMessage, type PermissionMessage, type PermissionReply, type WorkingMessage } from "../cli-ask.js";
-import type { MandrillConfig } from "../core/config.js";
+import { loadConfig, readyModels, type MandrillConfig } from "../core/config.js";
 import type { MandrillPaths } from "../core/paths.js";
 import type { ChatEvent, ChatMessage, ToChat, TurnAsked } from "./events.js";
 import type { Asked } from "../tui/commands.js";
@@ -60,16 +61,21 @@ function runSelf(root: string, signal: AbortSignal, tell: (e: ChatEvent) => void
 
 const deps = (paths: MandrillPaths, ac: AbortController) => ({ talk: talkWith, command: runCommandGate, permissions: permissions(paths.root, asker()), look: vervet, signal: ac.signal });
 
-/** With a screen at the other end. What the user types meanwhile comes in at any time. */
-export async function chatThroughScreen(paths: MandrillPaths, config: MandrillConfig, session: string): Promise<void> {
+/**
+ * With a screen at the other end. What the user types meanwhile comes in at any time. `ahead`: the user has only begun
+ * to type, so all that a turn needs is made ready, and what they sent comes later.
+ */
+export async function chatThroughScreen(paths: MandrillPaths, config: MandrillConfig, session: string, ahead: { planMode: boolean } | null = null): Promise<void> {
   const ac = new AbortController();
   process.on("SIGINT", () => ac.abort());
   process.on("disconnect", () => ac.abort()); // the screen is gone
+  if (!process.connected) ac.abort();
   const tell = (event: ChatEvent) => void (process.connected && process.send?.({ type: "chat", event } satisfies ChatMessage, () => {}));
   let heard: string[] = [];
   let asks = 0;
   const waiting = new Map<number, (answers: string[]) => void>();
   const turn = await new Promise<TurnAsked | null>((begin) => {
+    if (ac.signal.aborted) begin(null);
     ac.signal.addEventListener("abort", () => begin(null), { once: true });
     process.on("message", (m: ToChat) => {
       if (m?.type === "start") begin(m.turn);
@@ -78,8 +84,20 @@ export async function chatThroughScreen(paths: MandrillPaths, config: MandrillCo
       else if (m?.type === "answer") waiting.get(m.id)?.(m.answers);
     });
     tell({ kind: "ready" });
+    if (ahead && !ac.signal.aborted)
+      void runTurn(paths, config, { ...deps(paths, ac), talk: talkAhead, cli: async () => ({ code: 2, stdout: "", said: "" }), ask: async () => [], tell: () => {}, heard: () => [] }, { text: "", talk: "", since: "", planMode: ahead.planMode }, { session, ahead: true })
+        .catch(() => {}); // the turn itself says what is wrong
   });
-  if (!turn) return;
+  if (!turn) return dropAhead();
+  if (ahead) {
+    // The settings as they are now.
+    const now = loadConfig(paths.config);
+    if (JSON.stringify(now) !== JSON.stringify(config)) {
+      dropAhead();
+      config = now;
+      await readyModels(config, "chat", (l) => console.error(l));
+    }
+  }
   const ask = (asked: Asked) =>
     new Promise<string[]>((resolve) => {
       const id = ++asks;
@@ -91,7 +109,7 @@ export async function chatThroughScreen(paths: MandrillPaths, config: MandrillCo
       ac.signal.addEventListener("abort", () => answer(asked.questions.map(() => "(the user stopped the work)")), { once: true });
       tell({ kind: "ask", id, asked });
     });
-  const { stopped } = await runTurn(paths, config, { ...deps(paths, ac), cli: runSelf(paths.root, ac.signal, tell), ask, tell, heard: () => heard.splice(0) }, turn, { session, signal: ac.signal });
+  const { stopped } = await runTurn(paths, config, { ...deps(paths, ac), cli: runSelf(paths.root, ac.signal, tell), ask, tell, heard: () => heard.splice(0) }, turn, { session, signal: ac.signal }).finally(dropAhead);
   if (stopped) process.exitCode = 130;
 }
 

@@ -777,7 +777,7 @@ function List({ held, paths, version }: { held: Held; paths: MandrillPaths; vers
     if (key.ctrl && ch === "c" && !s.editor.text && !s.peek && !s.keys && !s.naming) {
       if (quitArmed) return exit();
       setQuitArmed(true);
-      return void setTimeout(() => setQuitArmed(false), CTRL_C_WINDOW_MS);
+      return void setTimeout(() => setQuitArmed(false), CTRL_C_WINDOW_MS).unref();
     }
     const { state, wish } = sessionsKey(s, rows, ch, key);
     setS(state);
@@ -971,6 +971,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
     return () => void stdin.off("data", onData);
   }, [stdin]);
   useEffect(() => setMenuIdx(0), [editor.text]);
+  useEffect(() => talk.typing(editor.text), [talk, editor.text]);
   // The session list is read when the /resume picker opens, not every tick.
   const picking = editor.text.startsWith("/resume ");
   useEffect(() => {
@@ -1176,7 +1177,7 @@ function Talk({ talk, held, onScreen, paths, version }: { talk: Conversation; he
       else if (quitArmed) exit();
       else {
         setQuitArmed(true);
-        setTimeout(() => setQuitArmed(false), CTRL_C_WINDOW_MS);
+        setTimeout(() => setQuitArmed(false), CTRL_C_WINDOW_MS).unref();
       }
       return;
     }

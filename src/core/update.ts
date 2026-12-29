@@ -53,6 +53,24 @@ const askNpm: Npm = (args) =>
     execFile("npm", npmArgs(args), { ...npmOptions, timeout: 20_000 }, (err, stdout, stderr) => (err ? reject(new Error(stderr.trim() || err.message)) : resolve(stdout))),
   );
 
+/** Asks beside other work: a network that does not answer never keeps this program from ending. */
+const askBeside: Npm = (args) =>
+  new Promise((resolve, reject) => {
+    const npm = spawn("npm", npmArgs(args), { ...npmOptions, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    const stop = () => void npm.kill();
+    const late = setTimeout(stop, 20_000).unref();
+    process.once("exit", stop);
+    let out = "";
+    npm.stdout.on("data", (d) => (out += d));
+    npm.unref();
+    (npm.stdout as unknown as { unref: () => void }).unref();
+    npm.on("error", reject).on("close", (code) => {
+      clearTimeout(late);
+      process.off("exit", stop);
+      code === 0 ? resolve(out) : reject(new Error(`npm ended with ${code}`));
+    });
+  });
+
 export async function latestVersion(name: string, npm: Npm = askNpm): Promise<string> {
   let out: string;
   try {
@@ -103,7 +121,7 @@ const stateDir = () => path.join(process.env.XDG_STATE_HOME || path.join(homedir
  * The newer version to tell the user about, or null. Asks npm at most once a day and never fails.
  * NO_UPDATE_NOTIFIER, as other npm tools take it, and CI turn it off.
  */
-export async function updateNotice(name: string, current: string, npm: Npm = askNpm, now = Date.now()): Promise<string | null> {
+export async function updateNotice(name: string, current: string, npm: Npm = askBeside, now = Date.now()): Promise<string | null> {
   if (process.env.NO_UPDATE_NOTIFIER || process.env.CI) return null;
   const file = path.join(stateDir(), "update.json");
   let known: { at?: number; latest?: string | null } = {};
@@ -113,13 +131,18 @@ export async function updateNotice(name: string, current: string, npm: Npm = ask
     // Not asked before.
   }
   if (typeof known.at !== "number" || now - known.at >= CHECK_EVERY_MS || known.at > now) {
-    known = { at: now, latest: await latestVersion(name, npm).catch(() => null) };
-    try {
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, JSON.stringify(known) + "\n");
-    } catch {
-      // Asked again next time.
-    }
+    const keep = () => {
+      try {
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, JSON.stringify(known) + "\n");
+      } catch {
+        // Asked again next time.
+      }
+    };
+    known = { at: now, latest: null };
+    keep(); // first, as it may be quit before the answer
+    known.latest = await latestVersion(name, npm).catch(() => null);
+    keep();
   }
   return typeof known.latest === "string" && newer(known.latest, current) ? known.latest : null;
 }

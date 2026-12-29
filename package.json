@@ -15,7 +15,7 @@
   ],
   "type": "module",
   "bin": {
-    "mandrill": "dist/cli.js"
+    "mandrill": "dist/bin.js"
   },
   "files": [
     "dist"

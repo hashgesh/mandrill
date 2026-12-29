@@ -31,6 +31,7 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
 
 ## Layout
 
+- `src/bin.ts` — what the `mandrill` command starts: turns on Node's compile cache, then loads `cli.ts`.
 - `src/cli.ts` — commander entry and all commands. Exit codes are contractual: `0`
   ok/gate passed, `1` gate failed, `2` usage or runtime error.
 - `src/agents/` — monkey-named roles (Bonobo answers `mandrill ask`, Howler review, Tarsier index, Silverback plan,
@@ -115,6 +116,9 @@ npm run build       # tsconfig.build.json -> dist/ (gitignored; package bin targ
   `desktop.yml` releases the desktop installers for the same version; installed apps update from that release.
 - In a conversation Mandrill calls its crew only through `src/chat/tools.ts`, which runs the CLI's own commands. Running a plan, merging and
   changing settings wait for the user's plain yes, asked by that code, never by the agent's word. Its edits are not asked about, so each file is copied first (`TalkGuard`).
+- A turn is made ready while the user types (`Conversation.typing`, `mandrill chat --ahead`, `startAhead` in `sdk.ts`), since starting its process and Claude Code
+  takes longer than reaching the model. What was made ready is only used if the turn would start the very same (`startedWith`); else it is dropped and the turn starts afresh.
+  It must do nothing but wait: no model call, no lock, no write. What the screens start beside their work is `unref`ed, so that quitting never waits for it.
 - `runTalk` (`src/agents/sdk.ts`) is the one call that is a conversation rather than single-use; what the user types meanwhile goes in after a tool call.
 - Bonobo (`mandrill ask`) only picks among the intents it is offered; it starts nothing.
 - Several Mandrills may work in one project. `src/core/lock.ts` says who holds what (`.mandrill/cache/locks/`): the checkout, a plan or

@@ -33,4 +33,5 @@
 - [x] Classifier'a rota: neleri soracağı, neye izin verip neyi reddedeceği belli olsun, yorum payı da kalsın
 - [x] Claude Code gibi sessionlar arası sol oka basınca geçiş ekranı
 - [x] Theme ayarlama ekranı (/theme)
+- [x] Performans çok iyi hale gelsin, insanın kullanma isteği kaçmasın
 - [ ] Masaüstü uygulaması imzalı olsun (altyapı hazır, sertifika bekliyor)

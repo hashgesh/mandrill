@@ -32,6 +32,8 @@ export function Composer({ project, waiting, text, setText, onChanges }: { proje
     return () => void (current = false);
   }, [text, models, waiting]);
 
+  useEffect(() => void (text && mandrill.typing(text)), [text]);
+
   const send = (t: string) => {
     if (!t.trim() || (waiting && !free(t))) return;
     recall.current = null;

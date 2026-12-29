@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { homedir } from "node:os";
+import type { Socket } from "node:net";
 import path from "node:path";
 import { modelSources, type ModelSource } from "../agents/models.js";
 import { ASK_ENV, type ApartMessage, type PermissionMessage, type PermissionReply, type WorkingMessage } from "../cli-ask.js";
@@ -254,6 +255,9 @@ export async function testProvider(name: string, sources: ModelSource[]): Promis
 /** Whether it has to wait until nothing is at work; what only shows or sets something does not. */
 const waits = (a: Action | null): boolean => !!a && ["ask", "shell", "cli", "skill", "compact"].includes(a.kind);
 
+/** How long a turn made ready waits for a user who types no further; it holds memory. */
+const AHEAD_MS = 5 * 60_000;
+
 const effortHere = (paths: MandrillPaths): MandrillConfig["effort"] => {
   try {
     return loadConfig(paths.config).effort;
@@ -330,7 +334,8 @@ export class Conversation {
     this.tick();
     this.counted();
     this.timer = setInterval(() => (this.shown || this.child) && this.tick(), TICK_MS);
-    if (!this.o.ownInstaller && !offlineChosen()) void updateNotice(this.o.packageName, this.o.version).then((latest) => this.set({ latest }));
+    if (!this.o.ownInstaller && !offlineChosen())
+      setTimeout(() => this.live && void updateNotice(this.o.packageName, this.o.version).then((latest) => latest && this.set({ latest })), 3000).unref(); // starting comes first
   }
   stop(): void {
     if (this.timer) clearInterval(this.timer);
@@ -338,6 +343,7 @@ export class Conversation {
     this.live = false;
     clearTimeout(this.due);
     this.drawing?.abort();
+    this.dropAhead();
     this.interrupt();
   }
 
@@ -721,6 +727,8 @@ export class Conversation {
     shell?: boolean;
     /** A turn of Mandrill's, told over the channel. */
     turn?: TurnAsked;
+    /** Its process, started before; `ready` when it has said that it can begin. */
+    ahead?: { proc: ChildProcess; ready: boolean } | null;
   }): void {
     if (this.child) return this.info("Busy with the last command; esc interrupts it.");
     const echo = p.echoStdout ?? true;
@@ -728,13 +736,7 @@ export class Conversation {
     const started = Date.now();
     if (p.label) this.add({ kind: "step", text: p.label, ...(p.shown ? { command: p.shown } : {}) });
     this.set({ busy: { label: p.busy, since: started }, crew: p.lead ?? [], working: null, steers: !!p.turn, ...(run ? { graphShown: true } : {}) }); // a plan at work shows its graph
-    const proc = spawn(p.command, p.args, {
-      cwd: this.o.paths.root,
-      shell: p.shell ?? false,
-      windowsHide: true, // else each command flashes a console over the desktop app
-      env: { ...process.env, NO_COLOR: "1", [MODEL_ENV]: this.state.model, ...(p.own ? { ...this.o.cli.env, [ASK_ENV]: "1", [SESSION_ENV]: this.state.session } : {}) },
-      stdio: ["pipe", "pipe", "pipe", ...(p.own ? (["ipc"] as const) : [])],
-    }) as ChildProcessWithoutNullStreams;
+    const proc = (p.ahead?.proc ?? this.spawn(p)) as ChildProcessWithoutNullStreams;
     this.apart = null;
     this.talking = !!p.turn;
     this.crewing = false;
@@ -747,6 +749,7 @@ export class Conversation {
       if (m?.type === "permission") this.set({ permit: { id: m.id, question: m.question, since: Date.now() } });
     });
     this.child = proc;
+    if (p.ahead?.ready) this.hear({ kind: "ready" }, p.turn);
     let stdout = "";
     for (const stream of [proc.stdout, proc.stderr]) {
       let rest = "";
@@ -781,6 +784,58 @@ export class Conversation {
       this.nextQueued();
     });
     proc.on("error", (err) => this.bad(err.message));
+  }
+
+  private spawn(p: { command: string; args: string[]; own?: boolean; shell?: boolean }): ChildProcess {
+    return spawn(p.command, p.args, {
+      cwd: this.o.paths.root,
+      shell: p.shell ?? false,
+      windowsHide: true, // else each command flashes a console over the desktop app
+      env: { ...process.env, NO_COLOR: "1", [MODEL_ENV]: this.state.model, ...(p.own ? { ...this.o.cli.env, [ASK_ENV]: "1", [SESSION_ENV]: this.state.session } : {}) },
+      stdio: ["pipe", "pipe", "pipe", ...(p.own ? (["ipc"] as const) : [])],
+    });
+  }
+
+  /** The process of the next turn, which starts while the user types: starting it takes longer than the way to the model. */
+  private ahead: { proc: ChildProcess; of: string; ready: boolean; gone: boolean; idle: NodeJS.Timeout } | null = null;
+  private turnArgs = () => [...this.o.cli.args, "chat", "--session", this.state.session];
+  /** What it is started with that may change before it is needed. */
+  private turnOf = () => JSON.stringify([this.state.session, this.state.model, this.state.effort, this.state.mode]);
+  /** The user is typing this. A message to Mandrill is on its way, unless it is a command. */
+  typing(text: string): void {
+    if (this.child || !this.live || !text.trim() || /^\s*[/!]/.test(text)) return;
+    const of = this.turnOf();
+    if (this.ahead?.of === of) return void this.ahead.idle.refresh(); // also one that ended: it would again
+    this.dropAhead();
+    const proc = this.spawn({ command: this.o.cli.command, args: [...this.turnArgs(), "--ahead", ...(this.state.mode === "plan" ? ["--plan-mode"] : [])], own: true });
+    const ahead = { proc, of, ready: false, gone: false, idle: setTimeout(() => this.dropAhead(), AHEAD_MS).unref() };
+    this.ahead = ahead;
+    proc.on("message", (m: ChatMessage) => {
+      if (m?.type === "chat" && m.event.kind === "ready") ahead.ready = true;
+    });
+    const gone = () => void (ahead.gone = true);
+    proc.on("exit", gone).on("error", gone).on("disconnect", gone);
+  }
+  /** Ends it: with its screen gone it stops by itself. */
+  private dropAhead(): void {
+    const { ahead } = this;
+    this.ahead = null;
+    if (!ahead) return;
+    clearTimeout(ahead.idle);
+    // It ends by itself; this program need not wait for that.
+    const { stdin, stdout, stderr } = ahead.proc;
+    for (const s of [stdout, stderr]) s?.resume();
+    for (const s of [stdin, stdout, stderr]) (s as Socket | null)?.unref();
+    ahead.proc.unref();
+    if (!ahead.gone) ahead.proc.disconnect();
+  }
+  private takeAhead(): { proc: ChildProcess; ready: boolean } | null {
+    const { ahead } = this;
+    if (!ahead || ahead.gone || ahead.of !== this.turnOf()) return this.dropAhead(), null;
+    this.ahead = null;
+    clearTimeout(ahead.idle);
+    for (const event of ["message", "exit", "error", "disconnect"]) ahead.proc.removeAllListeners(event);
+    return ahead;
   }
 
   private heardOf(working: Working[]): void {
@@ -928,7 +983,7 @@ export class Conversation {
       ...(compact ? { compact } : {}),
     };
     this.set({ planning: null, todo: [] });
-    this.runProcess({ label: null, busy: compact ? "summing up the conversation" : "thinking", command: this.o.cli.command, args: [...this.o.cli.args, "chat", "--session", this.state.session], own: true, echoStdout: false, lead: ["Mandrill"], turn });
+    this.runProcess({ label: null, busy: compact ? "summing up the conversation" : "thinking", command: this.o.cli.command, args: this.turnArgs(), own: true, echoStdout: false, lead: ["Mandrill"], turn, ahead: this.takeAhead() });
   }
   /** What Mandrill says and does in its turn. */
   private hear(e: ChatEvent, turn: TurnAsked | undefined): void {

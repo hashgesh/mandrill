@@ -88,7 +88,7 @@ class TalkGuard extends FolderGuard {
   }
 }
 
-export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: TurnDeps, asked: TurnAsked, o: { session: string; signal?: AbortSignal }): Promise<{ stopped: boolean }> {
+export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: TurnDeps, asked: TurnAsked, o: { session: string; signal?: AbortSignal; /** Only have the agent started: what is asked comes later. */ ahead?: boolean }): Promise<{ stopped: boolean }> {
   const { root } = paths;
   const { signal } = o;
   const runId = newRunId(new Date());
@@ -118,7 +118,7 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
   const checks = !paths.plain && !asked.planMode && gates.length > 0;
   const snapshot = () => (checks ? snapshotDirty(root) : new Map<string, string>());
   const print = (s: Map<string, string>) => JSON.stringify([...s].sort());
-  const start = snapshot();
+  const start = o.ahead ? new Map<string, string>() : snapshot();
   /** The files as they were when the checks last passed. */
   let good = print(start);
   let repairs = 0;
@@ -265,6 +265,7 @@ export async function runTurn(paths: MandrillPaths, config: MandrillConfig, d: T
         },
       },
     });
+  if (o.ahead) return go(past);
   try {
     if (asked.compact && !past) {
       d.tell({ kind: "info", text: "There is nothing to sum up yet." });
