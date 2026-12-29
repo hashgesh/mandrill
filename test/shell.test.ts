@@ -67,6 +67,10 @@ describe("judgeCommand", () => {
     }
     expect(kind("npm publish", { mode: "allow", deny: ["npm publish *"] })).toBe("refuse");
     expect(kind("npm run build", { mode: "allow" })).toBe("allow");
+    // Also in a line only a shell can read, but not as a part of another word.
+    const deny = ["rm *"];
+    for (const c of ["echo $(rm -rf x)", "echo $HOME\nrm x", "(/bin/rm x)", "echo $HOME;rm x", "bash -c $'ls\\nrm x'", "find . -exec rm {} +", "echo `rm`"]) expect(kind(c, { deny }), c).toBe("refuse");
+    expect(kind("node -e 'performance.now()' > out", { deny })).toBe("ask");
   });
 
   it("holds every part of a line to the rules", () => {

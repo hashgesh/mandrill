@@ -143,6 +143,13 @@ function onlyUndoes({ words, expands }: Segment, undoable: ShellRules["undoable"
   return files.length > 0 && files.every((f) => undoable(path.posix.normalize(f)));
 }
 
+/** Whether a line only a shell can read has these words in it anywhere: not as a part of another, as "rm" is of "performance", but also after an escape such as \\n. */
+const names = (line: string, words: string): boolean => {
+  for (let i = line.indexOf(words); i >= 0; i = line.indexOf(words, i + 1))
+    if (/(?:^|[^A-Za-z0-9_]|\\[a-z])$/.test(line.slice(0, i)) && !/^[A-Za-z0-9_]/.test(line.slice(i + words.length))) return true;
+  return false;
+};
+
 export function judgeCommand(command: string, guard: WriteGuard, rules: ShellRules): Verdict {
   const refuse = (reason: string): Verdict => ({ kind: "refuse", reason });
   const line = command.trim();
@@ -152,7 +159,7 @@ export function judgeCommand(command: string, guard: WriteGuard, rules: ShellRul
   const segments = segmentsOf(line);
   const inUndo = (s: Segment) => onlyUndoes(s, rules.undoable);
   if (segments ? segments.some((s) => /^(?:sudo|doas|su)$/.test(s.words[0]!)) : /(?:^|[\s;|&(])(?:sudo|doas|su)(?:\s|$)/.test(line)) return refuse("commands do not run as another user");
-  const hit = (rule: string) => (segments ? segments.some((s) => matches(rule, s.words)) : line.includes(rule.trim().replace(/\s\*$/, "")));
+  const hit = (rule: string) => (segments ? segments.some((s) => matches(rule, s.words)) : names(line, rule.trim().replace(/\s\*$/, "")));
   const denied = rules.deny.find(hit);
   if (denied) return refuse(`"${denied}" is refused by a deny rule`);
   // Files no agent may read are not to be read this way either.
